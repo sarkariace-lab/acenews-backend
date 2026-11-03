@@ -70,6 +70,18 @@ class EducationTest(unittest.TestCase):
         meta,questions=Generator(lambda _:(None,None),enabled=False).enrich(old)
         self.assertEqual(meta['localizations']['en']['brief'],'Available summary')
         self.assertIsNone(questions)
+    def test_editorial_headings_translate_but_acronyms_are_protected(self):
+        validate_pair('WHAT HAPPENED\nISRO launched 2 satellites.', 'क्या हुआ\nISRO ने 2 उपग्रह प्रक्षेपित किए।', 'content')
+        with self.assertRaises(ValidationError):validate_pair('ISRO launched 2 satellites.', 'संस्था ने 2 उपग्रह प्रक्षेपित किए।', 'content')
+    def test_composed_hindi_body_keeps_all_section_numbers(self):
+        en={k:'ISRO selected 2 sites.' for k in TEXT_FIELDS}
+        en.update(key_facts=['ISRO selected 2 sites.'],revision_points=['ISRO selected 2 sites.'])
+        en['content']=compose_localized_content(en)
+        hi={k:'ISRO ने 2 स्थल चुने।' for k in TEXT_FIELDS}
+        hi.update(key_facts=['ISRO ने 2 स्थल चुने।'],revision_points=['ISRO ने 2 स्थल चुने।'])
+        hi['content']=compose_localized_content(hi,True)
+        validate_translation(en,hi)
+        self.assertEqual(numbers(en['content']),numbers(hi['content']))
     def test_valid_translation(self):validate_translation(english(self.a),self.hi)
     def test_point_count(self):
         self.hi['revision_points'].pop()
