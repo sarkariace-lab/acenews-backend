@@ -38,7 +38,8 @@ def normalize(s):
     return ' '.join(unicodedata.normalize('NFKC', s).casefold().split())
 
 def english(article):
-    return {**{k: article.get(k, '') for k in TEXT_FIELDS}, **{k: article.get(k, []) for k in LIST_FIELDS}}
+    return {**{k: article.get(k) if isinstance(article.get(k), str) else '' for k in TEXT_FIELDS},
+            **{k: [v for v in article.get(k, []) if text(v)] if isinstance(article.get(k), list) else [] for k in LIST_FIELDS}}
 
 def digest(article):
     return hashlib.sha256(json.dumps({'en': english(article), 'category': article.get('category', ''),

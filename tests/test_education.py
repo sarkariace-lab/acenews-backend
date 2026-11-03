@@ -65,6 +65,11 @@ def transactional(fn):
 
 class EducationTest(unittest.TestCase):
     def setUp(self):self.a,self.hi,self.qs=fixture()
+    def test_malformed_legacy_fields_remain_readable(self):
+        old={'title':'Legacy','brief':'Available summary','content':None,'revision_points':'invalid','key_facts':None}
+        meta,questions=Generator(lambda _:(None,None),enabled=False).enrich(old)
+        self.assertEqual(meta['localizations']['en']['brief'],'Available summary')
+        self.assertIsNone(questions)
     def test_valid_translation(self):validate_translation(english(self.a),self.hi)
     def test_point_count(self):
         self.hi['revision_points'].pop()
