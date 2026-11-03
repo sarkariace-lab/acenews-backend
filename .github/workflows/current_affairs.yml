@@ -2,6 +2,15 @@ name: AceNews Daily Current Affairs
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Publish, validate code only, or inspect a read-only backfill plan"
+        type: choice
+        default: publish
+        options: [publish, validate, backfill-plan]
+  push:
+    branches: [main]
+    paths: ["**.py", "requirements.txt", ".github/workflows/current_affairs.yml"]
 
   schedule:
     - cron: "59 23 * * *"
@@ -15,15 +24,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Syntax, imports and isolated regression tests
+        run: |
+          python -m py_compile current_affairs.py education.py backfill.py
+          python -c "import current_affairs, education, backfill"
+          python -m unittest discover -s tests -v
+
   publish:
+    needs: validate
+    if: github.event_name != 'push' && inputs.mode != 'validate'
     name: Publish current affairs to Firebase
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
       PYTHONUNBUFFERED: "1"
       ACENEWS_PUBLISH: "1"
       DEEP_AI_ENABLED: "true"
+      ACENEWS_EDUCATION_MAX_CALLS: "220"
       IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
       ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -44,7 +71,8 @@ jobs:
 
       - name: Verify publisher
         run: |
-          python -m py_compile current_affairs.py
+          python -m py_compile current_affairs.py education.py backfill.py
+          python -m unittest discover -s tests -v
 
       - name: Configure Firebase securely
         env:
@@ -65,6 +93,9 @@ jobs:
           if not os.environ.get("ACENEWS_IMAGE_API_TOKEN"):
               raise SystemExit("Image API token missing")
 
+          if not os.environ.get("GEMINI_API_KEY"):
+              raise SystemExit("Gemini API key missing")
+
           data = json.loads(raw)
 
           if data.get("project_id") != "acenews-a8c01":
@@ -79,8 +110,21 @@ jobs:
           PY
 
       - name: Publish latest current affairs
+        if: inputs.mode != 'backfill-plan'
         run: |
-          python -u current_affairs.py
+          set -o pipefail
+          python -u current_affairs.py 2>&1 | tee publisher.log
+
+      - name: Inspect bounded backfill plan (no writes or AI calls)
+        if: inputs.mode == 'backfill-plan'
+        run: python -u current_affairs.py --backfill --limit 5
+
+      - name: Publish diagnostics
+        if: always()
+        run: |
+          if test -f publisher.log; then
+            grep -E 'EDUCATION SUMMARY|TOTAL ARTICLES SAVED|Publication progress|RuntimeError' publisher.log >> "$GITHUB_STEP_SUMMARY" || true
+          fi
 
       - name: Delete Firebase credentials
         if: always()

@@ -5692,11 +5692,12 @@ def save_articles_to_firestore(
         FIRESTORE_COLLECTION
     )
 
-    batch = db.batch()
-
-    batch_count = 0
-
+    from education import Generator, publish
+    import logging
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    generator = Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
     total_saved = 0
+    ready_count = 0
 
     for article in articles:
 
@@ -5879,47 +5880,16 @@ def save_articles_to_firestore(
                 document_id[:12]
             )
 
-        batch.set(
-            document_ref,
-            firestore_data,
-            merge=True
-        )
+        status = publish(db, document_ref, firestore_data, generator)
+        if status != "concurrent_skipped":
+            total_saved += 1
+        if status == "ready":
+            ready_count += 1
+        print("Publication progress:", total_saved, "/", len(articles), "quiz:", status)
 
-        batch_count += 1
-
-        total_saved += 1
-
-        # ----------------------------------------------------
-        # Firestore batch maximum is 500 operations.
-        #
-        # We use 400 to stay safely below that limit.
-        # ----------------------------------------------------
-
-        if batch_count >= 400:
-
-            batch.commit()
-
-            print(
-                "Committed batch:",
-                batch_count
-            )
-
-            batch = db.batch()
-
-            batch_count = 0
-
-    # --------------------------------------------------------
-    # Commit remaining articles
-    # --------------------------------------------------------
-
-    if batch_count > 0:
-
-        batch.commit()
-
-        print(
-            "Committed final batch:",
-            batch_count
-        )
+    print("EDUCATION SUMMARY:", json.dumps(dict(generator.stats), sort_keys=True))
+    if total_saved and ready_count == 0:
+        raise RuntimeError("Articles preserved, but no quizzes are ready; inspect education diagnostics")
 
     print()
     print(
@@ -6752,4 +6722,15 @@ def main():
 
 if __name__ == "__main__":
 
-    main()
+    import argparse
+    parser = argparse.ArgumentParser(description="AceNews publisher and bounded education repair")
+    parser.add_argument("--backfill", action="store_true")
+    parser.add_argument("--limit", type=int, default=5)
+    parser.add_argument("--after", default="", help="Resume after this document ID")
+    parser.add_argument("--apply", action="store_true", help="Apply a previously reviewed backfill plan")
+    args = parser.parse_args()
+    if args.backfill:
+        from backfill import run
+        run(initialize_firebase(), request_gemini_with_fallback, bool(GEMINI_API_KEY), args.limit, args.after, args.apply)
+    else:
+        main()
