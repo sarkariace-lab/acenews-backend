@@ -67,7 +67,7 @@ Reader → Test your understanding → `quiz/{articleId}`. Learn lists prepared 
 
 ## Operations and security
 
-The workflow retains 23:59 Asia/Kolkata scheduling and manual publishing. Pushes run validation only; they do not publish news. Manual `mode=validate` runs tests only; `mode=backfill-plan` inspects five historical documents without writes. Existing runner-only temporary credential setup and cleanup remain unchanged. No local JSON configuration or credential files are modified.
+The workflow retains 23:59 Asia/Kolkata scheduling and manual publishing. Pushes run validation only; they do not publish news. Manual `article_limit=1` performs bounded live verification; scheduled publishing retains the 50-article default. `ACENEWS_MAX_ARTICLES` is bounded to 1–50 locally. Manual `mode=validate` runs tests only; `mode=backfill-plan` inspects five historical documents without writes. Existing runner-only temporary credential setup and cleanup remain unchanged. No local JSON configuration or credential files are modified.
 
 `firestore.rules` preserves article reads for active articles and denies all client writes. MCQ reads additionally require an active parent with a ready five-question quiz. Publisher leases and all unrelated collections remain inaccessible. Rules deployment is separate from the publisher workflow.
 

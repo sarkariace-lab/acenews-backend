@@ -8,6 +8,11 @@ on:
         type: choice
         default: publish
         options: [publish, validate, backfill-plan]
+      article_limit:
+        description: "Maximum articles; use 1 for bounded live verification"
+        type: choice
+        default: "50"
+        options: ["1", "5", "50"]
   push:
     branches: [main]
     paths: ["**.py", "requirements.txt", ".github/workflows/current_affairs.yml"]
@@ -49,6 +54,7 @@ jobs:
     env:
       PYTHONUNBUFFERED: "1"
       ACENEWS_PUBLISH: "1"
+      ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
       DEEP_AI_ENABLED: "true"
       ACENEWS_EDUCATION_MAX_CALLS: "220"
       IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"

@@ -296,7 +296,9 @@ def initialize_firebase():
 # ============================================================
 
 # FINAL NUMBER OF ARTICLES
-MAX_ARTICLES = 50
+MAX_ARTICLES = int(os.getenv("ACENEWS_MAX_ARTICLES", "50"))
+if not 1 <= MAX_ARTICLES <= 50:
+    raise ValueError("ACENEWS_MAX_ARTICLES must be between 1 and 50")
 
 
 # Maximum size of the balanced candidate pool.
