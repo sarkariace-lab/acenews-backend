@@ -11,6 +11,27 @@ from datetime import datetime, timezone
 from image_client import IMAGE_VERSION, resolve_article_image
 
 
+def json_default(value):
+    if isinstance(value, datetime):
+        stamp = value.rfc3339() if hasattr(value, 'rfc3339') else value.isoformat()
+        return {'__acenews_firestore_timestamp__': stamp}
+    raise TypeError(f'Unsupported backup field type: {type(value).__name__}')
+
+
+def json_object_hook(value):
+    if set(value) == {'__acenews_firestore_timestamp__'}:
+        from google.api_core.datetime_helpers import DatetimeWithNanoseconds
+        return DatetimeWithNanoseconds.from_rfc3339(value['__acenews_firestore_timestamp__'])
+    return value
+
+
+def save_plan(path, plan):
+    temporary=path.with_suffix(path.suffix+'.partial')
+    temporary.write_text(json.dumps(plan,indent=2,ensure_ascii=False,default=json_default))
+    temporary.chmod(0o600)
+    temporary.replace(path)
+
+
 def image_fields(article):
     return {k:v for k,v in article.items() if k.startswith('image_') or k == 'photo_id'}
 
@@ -79,13 +100,13 @@ def main():
     if db.project != 'acenews-a8c01': raise SystemExit('Unexpected Firebase project')
     path=Path(args.plan)
     if args.apply or args.restore:
-        plan=json.loads(path.read_text())
+        plan=json.loads(path.read_text(),object_hook=json_object_hook)
         print(json.dumps(apply_plan(db,plan,restore=args.restore)))
     else:
         if path.exists(): raise SystemExit('Choose a new plan path; never overwrite a rollback backup')
         plan=build_plan(db,args.limit)
         path.parent.mkdir(parents=True,exist_ok=True)
-        path.write_text(json.dumps(plan,indent=2,ensure_ascii=False));path.chmod(0o600)
+        save_plan(path,plan)
         from collections import Counter
         print(json.dumps(dict(Counter(r['after'].get('image_status','unavailable') for r in plan['rows']))))
 

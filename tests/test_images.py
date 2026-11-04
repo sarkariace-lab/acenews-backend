@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 from image_client import IMAGE_VERSION, image_update, resolve_article_image
-from refresh_images import image_fields, content_fingerprint, apply_plan
+from refresh_images import image_fields, content_fingerprint, apply_plan, json_default, json_object_hook
 
 GOOD={'schema_version':IMAGE_VERSION,'status':'success','image':{
  'image_url':'https://upload.wikimedia.org/photo.jpg','image_source_url':'https://commons.wikimedia.org/wiki/File:photo.jpg',
@@ -32,6 +32,13 @@ class ImageTest(unittest.TestCase):
   self.assertNotEqual(content_fingerprint({'title':'Old'}),content_fingerprint({'title':'New'}))
  def test_image_change_does_not_change_content_fingerprint(self):
   self.assertEqual(content_fingerprint({'title':'Same','image_url':'old'}),content_fingerprint({'title':'Same','image_url':'new'}))
+ def test_backup_preserves_firestore_nanoseconds(self):
+  import json
+  from google.api_core.datetime_helpers import DatetimeWithNanoseconds
+  stamp=DatetimeWithNanoseconds.from_rfc3339('2026-11-04T00:00:00.123456789Z')
+  backup={'image_updated_at':stamp}
+  restored=json.loads(json.dumps(backup,default=json_default),object_hook=json_object_hook)
+  self.assertEqual(restored['image_updated_at'].rfc3339(),stamp.rfc3339())
  def test_plan_wrong_project_rejected(self):
   with self.assertRaises(ValueError): apply_plan(type('DB',(),{'project':'acenews-a8c01'})(),{'version':IMAGE_VERSION,'project':'wrong','rows':[]})
 
