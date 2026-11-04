@@ -42,4 +42,28 @@ class ImageTest(unittest.TestCase):
  def test_plan_wrong_project_rejected(self):
   with self.assertRaises(ValueError): apply_plan(type('DB',(),{'project':'acenews-a8c01'})(),{'version':IMAGE_VERSION,'project':'wrong','rows':[]})
 
+class SourceImageTests(unittest.TestCase):
+ def test_publisher_preview_and_fallbacks_retained(self):
+  r=copy.deepcopy(GOOD);r['image'].update(image_type='publisher_photo',image_license='Publisher rights retained',image_fallback_urls=['https://acenews-image-backend.onrender.com/api/v1/media/signed'])
+  update=image_update(r)
+  self.assertEqual(update['image_status'],'ready');self.assertTrue(update['image_fallback_urls'])
+ def test_link_is_forwarded_for_exact_story_lookup(self):
+  import os
+  with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post:
+   post.return_value.json.return_value=GOOD
+   resolve_article_image({'id':'1','title':'Public story','link':'https://www.thehindu.com/news/story'})
+   self.assertEqual(post.call_args.kwargs['json']['link'],'https://www.thehindu.com/news/story')
+ def test_temporary_error_retries(self):
+  import os
+  with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post,patch('image_client.time.sleep'):
+   from unittest.mock import Mock
+   post.side_effect=[Mock(status_code=503),Mock(status_code=200,json=lambda:GOOD)]
+   self.assertEqual(resolve_article_image({'id':'1','title':'Public story'})['image_status'],'ready')
+   self.assertEqual(post.call_count,2)
+ def test_failed_search_does_not_erase_ready_photo(self):
+  import os
+  with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post:
+   post.return_value.json.return_value={'schema_version':IMAGE_VERSION,'status':'no_match'}
+   self.assertEqual(resolve_article_image({'id':'1','title':'Public story','image_url':'https://example.com/photo.jpg','image_status':'ready'}),{})
+
 if __name__=='__main__':unittest.main()

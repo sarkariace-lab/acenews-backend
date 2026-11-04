@@ -121,6 +121,12 @@ jobs:
           set -o pipefail
           python -u current_affairs.py 2>&1 | tee publisher.log
 
+      - name: Retry missing article images and report coverage
+        if: inputs.mode != 'backfill-plan'
+        run: |
+          set -o pipefail
+          python -u repair_images.py --limit 150 2>&1 | tee -a publisher.log
+
       - name: Inspect bounded backfill plan (no writes or AI calls)
         if: inputs.mode == 'backfill-plan'
         run: python -u current_affairs.py --backfill --limit 5
@@ -129,7 +135,7 @@ jobs:
         if: always()
         run: |
           if test -f publisher.log; then
-            grep -E 'EDUCATION SUMMARY|TOTAL ARTICLES SAVED|Publication progress|RuntimeError' publisher.log >> "$GITHUB_STEP_SUMMARY" || true
+            grep -E 'EDUCATION SUMMARY|TOTAL ARTICLES SAVED|Publication progress|IMAGE COVERAGE|RuntimeError' publisher.log >> "$GITHUB_STEP_SUMMARY" || true
           fi
 
       - name: Delete Firebase credentials
