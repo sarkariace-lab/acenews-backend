@@ -19,3 +19,5 @@ __pycache__/
 # Image-refresh plans/backups contain production record metadata
 image-refresh*.json
 image-plan*.json
+
+image-repair-*.json

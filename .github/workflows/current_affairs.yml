@@ -7,7 +7,7 @@ on:
         description: "Publish, validate code only, or inspect a read-only backfill plan"
         type: choice
         default: publish
-        options: [publish, validate, backfill-plan]
+        options: [publish, validate, backfill-plan, image-check]
       article_limit:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
@@ -116,16 +116,20 @@ jobs:
           PY
 
       - name: Publish latest current affairs
-        if: inputs.mode != 'backfill-plan'
+        if: inputs.mode != 'backfill-plan' && inputs.mode != 'image-check'
         run: |
           set -o pipefail
           python -u current_affairs.py 2>&1 | tee publisher.log
 
       - name: Retry missing article images and report coverage
-        if: inputs.mode != 'backfill-plan'
+        if: inputs.mode != 'backfill-plan' && inputs.mode != 'image-check'
         run: |
           set -o pipefail
           python -u repair_images.py --limit 150 2>&1 | tee -a publisher.log
+
+      - name: Verify live image pipeline without publishing news
+        if: inputs.mode == 'image-check'
+        run: python -u verify_image_pipeline.py
 
       - name: Inspect bounded backfill plan (no writes or AI calls)
         if: inputs.mode == 'backfill-plan'
