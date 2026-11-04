@@ -15,3 +15,7 @@ __pycache__/
 
 # IDE
 .idea/
+
+# Image-refresh plans/backups contain production record metadata
+image-refresh*.json
+image-plan*.json

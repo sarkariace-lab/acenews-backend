@@ -294,11 +294,15 @@ def publish(db, ref, article, generator):
         metadata, questions = generator.enrich(article, old, cached)
         data = {**article, **metadata, 'quiz_updated_at': firestore.SERVER_TIMESTAMP}
         # A map replacement (merge field mask) removes stale Hindi when content changes.
-        for k in list(data):
-            if k.startswith('image_') and not data.get('image_url'): data.pop(k)
-        if not data.get('image_url'):
+        if data.get('image_status') == 'no_match':
+            # A completed search may deliberately retire a misleading stock image.
+            # Clear all prior attribution too, without touching article/quiz data.
+            for k in old:
+                if (k.startswith('image_') or k == 'photo_id') and k not in data:
+                    data[k] = firestore.DELETE_FIELD
+        elif not data.get('image_url'):
             for k in list(data):
-                if k.startswith('image_'): data.pop(k)
+                if k.startswith('image_') or k == 'photo_id': data.pop(k)
 
         @firestore.transactional
         def commit(tx):

@@ -3071,97 +3071,8 @@ def get_magazine_content(
 # ============================================================
 
 def get_magazine_image(article):
-    empty = {
-        "image_url": "",
-        "image_credit": "",
-        "image_source_url": "",
-    }
-
-    token = os.getenv("ACENEWS_IMAGE_API_TOKEN", "").strip()
-
-    if not token:
-        print("Image backend: publisher API token not configured")
-        return empty
-
-    try:
-        response = requests.post(
-            IMAGE_BACKEND_BASE_URL + "/api/v1/resolve",
-            headers={
-                "X-API-Key": token,
-            },
-            json={
-                "article_id": create_document_id(article),
-                "title": article.get("title", ""),
-                "category": article.get("category", "News"),
-                "brief": article.get("brief", ""),
-            },
-            timeout=100,
-        )
-
-        response.raise_for_status()
-        result = response.json()
-
-        status = result.get("status", "")
-
-        if status == "review_required":
-            print(
-                "Real person photo awaiting editorial review:",
-                article.get("title", "")[:80],
-            )
-            return empty
-
-        if status != "success":
-            print("Image unavailable:", status)
-            return empty
-
-        image = result.get("image") or {}
-
-        return {
-            "image_url": image.get("image_url") or "",
-
-            "image_credit": (
-                    image.get("image_credit")
-                    or image.get("image_photographer")
-                    or image.get("photographer")
-                    or ""
-            ),
-
-            "image_source_url": (
-                    image.get("image_source_url")
-                    or image.get("pexels_url")
-                    or image.get("source_page_url")
-                    or ""
-            ),
-
-            "image_type": image.get("image_type") or "",
-
-            "image_label": image.get("image_label") or "",
-
-            "image_provider": image.get("image_provider") or "",
-
-            "image_license": (
-                    image.get("image_license")
-                    or (
-                        "Pexels License"
-                        if image.get("image_provider") == "Pexels"
-                        else ""
-                    )
-            ),
-
-            "image_license_url": (
-                    image.get("image_license_url")
-                    or image.get("image_license_page")
-                    or ""
-            ),
-        }
-
-    except requests.RequestException as error:
-        print("Image backend request failed:", type(error).__name__)
-        return empty
-
-    except ValueError:
-        print("Image backend returned invalid JSON")
-        return empty
+    from image_client import resolve_article_image
+    return resolve_article_image({**article, "article_id": create_document_id(article)})
 
 
 
@@ -4742,39 +4653,7 @@ def process_article(
 
         image_data = get_magazine_image(processed)
 
-        processed[
-            "image_url"
-        ] = image_data.get(
-            "image_url",
-            ""
-        )
-
-        processed[
-            "image_credit"
-        ] = image_data.get(
-            "image_credit",
-            ""
-        )
-
-        processed[
-            "image_source_url"
-        ] = image_data.get(
-            "image_source_url",
-            ""
-        )
-
-        # Preserve image attribution and editorial classification.
-        # Only attach metadata when a usable image exists.
-
-        if image_data.get("image_url"):
-            for key in (
-                "image_type",
-                "image_label",
-                "image_provider",
-                "image_license",
-                "image_license_url",
-            ):
-                processed[key] = image_data.get(key, "")
+        processed.update(image_data)
 
     return processed
 
@@ -5858,29 +5737,16 @@ def save_articles_to_firestore(
 
             "is_active": True,
         }
-        # Preserve previously saved images if the image backend
-        # temporarily fails or returns no usable image.
-        image_url = str(
-            firestore_data.get("image_url") or ""
-        ).strip()
-
-        if not image_url:
-            for key in (
-                    "image_url",
-                    "image_credit",
-                    "image_source_url",
-                    "image_type",
-                    "image_label",
-                    "image_provider",
-                    "image_license",
-                    "image_license_url",
-            ):
-                firestore_data.pop(key, None)
-
-            print(
-                "Preserving existing Firestore image:",
-                document_id[:12]
-            )
+        # Persist the complete provenance and policy version. A definitive
+        # no_match removes legacy stock; a provider outage preserves old data.
+        from image_client import IMAGE_FIELDS
+        for key in (*IMAGE_FIELDS, "image_status", "image_reason"):
+            if key in article:
+                firestore_data[key] = article[key]
+        if not firestore_data.get("image_url") and article.get("image_status") != "no_match":
+            for key in list(firestore_data):
+                if key.startswith("image_") or key == "photo_id":
+                    firestore_data.pop(key, None)
 
         status = publish(db, document_ref, firestore_data, generator)
         if status != "concurrent_skipped":
