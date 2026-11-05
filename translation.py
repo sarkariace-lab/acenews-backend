@@ -14,7 +14,7 @@ from pathlib import Path
 
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
-VERSION = 'indictrans2-cpu-v3.0.3'
+VERSION = 'indictrans2-cpu-v3.0.4'
 SOURCE_LANGUAGE, TARGET_LANGUAGE = 'eng_Latn', 'hin_Deva'
 EDITORIAL_HEADINGS = {'WHAT HAPPENED', 'BACKGROUND / CONTEXT', 'KEY FACTS', 'WHY IT MATTERS', 'EXAM RELEVANCE', 'QUICK REVISION'}
 MAX_CUSTOM_PROTECTIONS = 6
@@ -319,7 +319,7 @@ class TranslationService:
         selected = []
         for match in re.finditer(number_pattern, source):
             value = re.sub(r'\b(?:million|billion|trillion|lakh|crore|cr\.?|percent|per cent)\b',
-                           lambda m: units[m.group()], match.group())
+                           lambda m: units[m.group().lower()], match.group())
             for month, hindi in terms.items():
                 if month.casefold() in months:
                     value = re.sub(r'\b' + month + r'\b', hindi, value)
@@ -485,6 +485,93 @@ class TranslationService:
         self.stats['translated_fields'] += 1
         return result
 
+    def _retry_without_markers(self, source, *, depth, failure):
+        """Final bounded fallback with factual validation."""
+
+        raw = self._translate_batch(
+            [(source, {})],
+            protected_entities=0,
+            retry_depth=depth + 1
+        )[0]
+
+        target = ascii_digits(raw)
+
+        try:
+            # Numbers, dates, acronyms and content integrity.
+            validate_text(source, target)
+
+            # Required glossary translations must remain.
+            for english, hindi in self.glossary.get(
+                'terms', {}
+            ).items():
+                if re.search(
+                    r'(?<!\w)' + re.escape(english) + r'(?!\w)',
+                    source,
+                    re.I
+                ) and hindi not in target:
+                    raise TranslationError(
+                        'official_reference_lost'
+                    )
+
+            # Verify numeric quantities retain their units.
+            unit_map = {
+                'million': 'मिलियन',
+                'billion': 'बिलियन',
+                'trillion': 'ट्रिलियन',
+                'lakh': 'लाख',
+                'crore': 'करोड़',
+                'cr': 'करोड़',
+                'cr.': 'करोड़',
+                'percent': 'प्रतिशत',
+                'per cent': 'प्रतिशत',
+            }
+
+            pattern = (
+                r'(?:[$₹€£]|\bRs\.?\s*|'
+                r'\bINR\s+|\bUSD\s+)?'
+                r'\d+(?:[.,:/-]\d+)*'
+                r'(?:\s*%|\s+(?:million|billion|'
+                r'trillion|lakh|crore|cr\.?|percent|'
+                r'per cent)\b(?:\s+cr\.)?)'
+            )
+
+            normalized_target = re.sub(
+                r'[\s.]', '', target
+            )
+
+            for match in re.finditer(
+                pattern, source, re.I
+            ):
+                converted = re.sub(
+                    r'\b(?:million|billion|trillion|'
+                    r'lakh|crore|cr\.?|percent|'
+                    r'per cent)\b',
+                    lambda m: unit_map[
+                        m.group(0).lower()
+                    ],
+                    match.group(0),
+                    flags=re.I
+                )
+
+                normalized = re.sub(
+                    r'[\s.]', '', converted
+                )
+
+                if normalized not in normalized_target:
+                    raise TranslationError(
+                        'numeric_information_changed'
+                    )
+
+            return target
+
+        except TranslationError as exc:
+            raise annotate_translation_error(
+                exc,
+                phase='field_validation',
+                retry_attempted=True,
+                retry_depth=depth + 1
+            ) from failure
+
     def _retry_smaller(self, source, *, depth, failure):
         """Retry a rejected chunk at most twice with smaller source-preserving pieces."""
         if depth >= 2:
@@ -498,32 +585,62 @@ class TranslationService:
                 retry_depth=depth + 1,
             ) from exc
         if len(units) < 2:
-            # Short headlines need an actual second inference. Remove only the
-            # guessed-name markers; numbers, glossary and acronyms stay protected.
-            protected, mapping = self.protect(source, minimal=True)
-            _, required = self.protect(source)
-            output = self._translate_batch([(protected, mapping)],
-                protected_entities=len(mapping), retry_depth=depth + 1)[0]
+            if depth:
+                return self._retry_without_markers(
+                    source,
+                    depth=depth,
+                    failure=failure
+                )
+
+            protected, mapping = self.protect(
+                source,
+                minimal=True
+            )
+
+            output = self._translate_batch(
+                [(protected, mapping)],
+                protected_entities=len(mapping),
+                retry_depth=depth + 1
+            )[0]
+
             try:
-                target = self.restore(ascii_digits(output), mapping)
-                # A raw name may now be translated by the model; accept only if
-                # all original required values still occur, with exact counts.
-                if any(target.count(value) != count for value, count in Counter(required.values()).items()):
-                    raise TranslationError('protected_entity_lost_or_repeated')
-                return validate_text(source, target)
+                target = self.restore(
+                    ascii_digits(output),
+                    mapping
+                )
+
+                return validate_text(
+                    source, target
+                )
+
             except TranslationError as exc:
-                exc = annotate_translation_error(exc, phase='entity_restoration' if
-                    exc.code == 'protected_entity_lost_or_repeated' else 'field_validation',
-                    retry_attempted=True, retry_depth=depth + 1, protected_entities=len(mapping))
-                if depth == 0 and exc.code in RETRYABLE_TRANSLATION_ERRORS:
-                    return self._retry_smaller(source, depth=1, failure=exc)
+                exc = annotate_translation_error(
+                    exc,
+                    phase=(
+                        'entity_restoration'
+                        if exc.code ==
+                           'protected_entity_lost_or_repeated'
+                        else 'field_validation'
+                    ),
+                    retry_attempted=True,
+                    retry_depth=depth + 1,
+                    protected_entities=len(mapping)
+                )
+
+                if exc.code in RETRYABLE_TRANSLATION_ERRORS:
+                    return self._retry_smaller(
+                        source,
+                        depth=1,
+                        failure=exc
+                    )
+
                 raise exc from failure
         rebuilt = []
         for prefix, body, suffix in units:
             if not body:
                 rebuilt.append(prefix + body + suffix)
                 continue
-            protected, mapping = self.protect(body)
+            protected, mapping = self.protect(body, minimal=True)
             outputs = self._translate_batch(
                 [(protected, mapping)], protected_entities=len(mapping), retry_depth=depth + 1,
             )
@@ -536,7 +653,15 @@ class TranslationService:
                 )
                 if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
                     raise
-                target = self._retry_smaller(body, depth=depth + 1, failure=exc)
+                target = (
+                    self._retry_without_markers(
+                        body, depth=depth, failure=exc
+                    )
+                    if depth == 1
+                    else self._retry_smaller(
+                        body, depth=depth + 1, failure=exc
+                    )
+                )
             else:
                 try:
                     target = validate_text(body, target)
@@ -547,7 +672,15 @@ class TranslationService:
                     )
                     if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
                         raise
-                    target = self._retry_smaller(body, depth=depth + 1, failure=exc)
+                    target = (
+                        self._retry_without_markers(
+                            body, depth=depth, failure=exc
+                        )
+                        if depth == 1
+                        else self._retry_smaller(
+                            body, depth=depth + 1, failure=exc
+                        )
+                    )
             rebuilt.append(prefix + target + suffix)
         result = ''.join(rebuilt)
         try:
