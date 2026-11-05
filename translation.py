@@ -1,0 +1,309 @@
+"""Pinned, bounded CPU IndicTrans2 inference. No model import/download at import time."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import time
+import unicodedata
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from pathlib import Path
+
+MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
+REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
+VERSION = 'indictrans2-cpu-v3.0.0'
+SOURCE_LANGUAGE, TARGET_LANGUAGE = 'eng_Latn', 'hin_Deva'
+EDITORIAL_HEADINGS = {'WHAT HAPPENED', 'BACKGROUND / CONTEXT', 'KEY FACTS', 'WHY IT MATTERS', 'EXAM RELEVANCE', 'QUICK REVISION'}
+ROOT = Path(__file__).resolve().parent
+ASSETS = ['config.json', 'configuration_indictrans.py', 'modeling_indictrans.py',
+          'tokenization_indictrans.py', 'tokenizer_config.json', 'generation_config.json',
+          'special_tokens_map.json', 'dict.SRC.json', 'dict.TGT.json', 'model.SRC',
+          'model.TGT', 'model.safetensors']
+
+
+class TranslationError(ValueError):
+    """Safe error codes only: never log HTTP responses or authentication headers."""
+
+
+def stable_hash(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def ascii_digits(value):
+    return ''.join(str(unicodedata.digit(c)) if c.isdecimal() else c for c in value)
+
+
+def numeric_tokens(value):
+    return Counter(re.findall(r'\d+(?:[.,:/-]\d+)*(?:\s*%)?', ascii_digits(value).replace(' %', '%')))
+
+
+def validate_text(source, target, *, allow_literal=False):
+    if not isinstance(target, str):
+        raise TranslationError('non_text_translation')
+    if not source.strip():
+        if target.strip(): raise TranslationError('added_content')
+        return target
+    if not target.strip(): raise TranslationError('missing_hindi')
+    if '\ufffd' in target or any(unicodedata.category(c) in ('Cs', 'Cc') and c not in '\n\t\r' for c in target):
+        raise TranslationError('invalid_unicode')
+    literal = allow_literal and not re.search('[a-z]', source) and len(source) < 40
+    if not literal and not re.search('[\u0900-\u097f]', target):
+        raise TranslationError('missing_devanagari')
+    if numeric_tokens(source) != numeric_tokens(target):
+        raise TranslationError('numeric_information_changed')
+    if len(source) > 80 and len(target) < len(source) * .30:
+        raise TranslationError('suspiciously_short')
+    if len(source) > 100 and len(re.findall('[A-Za-z]', target)) > len(target) * .65:
+        raise TranslationError('untranslated_passage')
+    if source.count('\n') != target.count('\n'):
+        raise TranslationError('paragraph_or_heading_lost')
+    prose = '\n'.join(line for line in source.splitlines() if line.strip() not in EDITORIAL_HEADINGS)
+    for acronym in re.findall(r'\b[A-Z][A-Z0-9]{1,}\b', prose):
+        if acronym not in target: raise TranslationError('official_reference_lost')
+    sentences = [x.strip() for x in re.split(r'[।.!?]+', target) if len(x.strip()) > 20]
+    if len(sentences) > 2 and len(set(sentences)) < len(sentences) and len(set(re.split(r'[.!?]+', source))) >= len(sentences):
+        raise TranslationError('repeated_sentence')
+    if re.search(r'<\s*ID\s*\d+|ACENEWSPROTECT', target, re.I):
+        raise TranslationError('unresolved_placeholder')
+    return target
+
+
+def split_units(text, measure, limit=180):
+    """Keep exact newline structure; split prose at sentences, then word boundaries.
+
+    Refuse a single overlong token rather than dropping or slicing information.
+    Returns (prefix, prose, suffix); numbering/Markdown heading markers stay literal.
+    """
+    units = []
+    lines = text.splitlines(keepends=True)
+    for line in lines:
+        match = re.match(r'^(\s*(?:#{1,6}\s+|[•*\-]\s+|\d+[.)]\s+)?)', line)
+        prefix = match.group(0)
+        body = line[len(prefix):].rstrip('\r\n')
+        newline = line[len(line.rstrip('\r\n')):]
+        if not body.strip():
+            units.append((prefix + body, '', newline)); continue
+        # Sentence boundaries include closing quotes; abbreviations are kept when
+        # within the token budget by greedy recombination.
+        sentences = re.split(r'(?<=[.!?])\s+(?=[A-Z“"\d])', body)
+        chunks, current = [], ''
+        for sentence in sentences:
+            words = sentence.split()
+            for word in words:
+                proposal = (current + ' ' + word).strip()
+                if measure(proposal) <= limit:
+                    current = proposal
+                else:
+                    if current: chunks.append(current)
+                    if measure(word) > limit: raise TranslationError('unbreakable_source_token')
+                    current = word
+            # Prefer complete sentence boundaries once a chunk is half full.
+            if current and measure(current) >= limit // 2:
+                chunks.append(current); current = ''
+        if current: chunks.append(current)
+        for i, chunk in enumerate(chunks):
+            units.append((prefix if i == 0 else '', chunk, newline if i == len(chunks)-1 else ' '))
+    return units
+
+
+def verify_reviewed_code(snapshot):
+    manifest = json.loads((ROOT / 'config/model-code-hashes.json').read_text())
+    for name, expected in manifest.items():
+        path = Path(snapshot) / name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise TranslationError('pinned_model_code_integrity_failure')
+
+
+def model_snapshot():
+    from huggingface_hub import snapshot_download
+    args = dict(repo_id=MODEL, revision=REVISION, allow_patterns=ASSETS,
+                cache_dir=os.getenv('HF_HUB_CACHE'), token=os.getenv('HF_TOKEN') or False)
+    try:
+        path = snapshot_download(**args, local_files_only=True)
+        if not all((Path(path) / name).is_file() for name in ASSETS):
+            raise FileNotFoundError('incomplete_cache')
+    except (FileNotFoundError, OSError):
+        try:
+            path = snapshot_download(**args, max_workers=2)
+        except Exception as exc:
+            raise TranslationError('model_access_failed: verify existing HF_TOKEN read access to the granted model') from None
+    verify_reviewed_code(path)
+    return path
+
+
+class IndicTransEngine:
+    def __init__(self, batch_size=None, beams=None, threads=None):
+        started = time.perf_counter()
+        import torch
+        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+        from IndicTransToolkit import IndicProcessor
+        self.torch = torch
+        self.batch_size = batch_size or int(os.getenv('ACENEWS_TRANSLATION_BATCH', '4'))
+        self.beams = beams or int(os.getenv('ACENEWS_TRANSLATION_BEAMS', '2'))
+        threads = threads or int(os.getenv('ACENEWS_CPU_THREADS', '2'))
+        if not 1 <= self.batch_size <= 8 or not 1 <= self.beams <= 5 or not 1 <= threads <= 8:
+            raise ValueError('CPU inference settings exceed bounded limits')
+        torch.set_num_threads(threads)
+        self.snapshot = model_snapshot()
+        # Hash-verified pinned local snapshot: no code from a moving branch can run.
+        self.tokenizer = AutoTokenizer.from_pretrained(self.snapshot, trust_remote_code=True,
+            revision=REVISION, code_revision=REVISION, local_files_only=True)
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(self.snapshot, trust_remote_code=True,
+            revision=REVISION, code_revision=REVISION, local_files_only=True,
+            use_safetensors=True, torch_dtype=torch.float32, low_cpu_mem_usage=True,
+            attn_implementation='eager').to('cpu').eval()
+        self.processor = IndicProcessor(inference=True)
+        self.meter = IndicProcessor(inference=False)
+        self.stats = Counter(model_load_seconds=time.perf_counter() - started)
+
+    def measure(self, value):
+        prepared = self.meter.preprocess_batch([value], src_lang=SOURCE_LANGUAGE, tgt_lang=TARGET_LANGUAGE)
+        return len(self.tokenizer(prepared[0], truncation=False)['input_ids'])
+
+    def translate_batch(self, texts):
+        if len(texts) > self.batch_size: raise ValueError('batch_limit')
+        started = time.perf_counter()
+        prepared = self.processor.preprocess_batch(texts, src_lang=SOURCE_LANGUAGE, tgt_lang=TARGET_LANGUAGE)
+        inputs = self.tokenizer(prepared, truncation=False, padding='longest', return_tensors='pt', return_attention_mask=True)
+        if inputs['input_ids'].shape[1] > 256:
+            # Processor maintains a FIFO; discard it after a rejected batch.
+            from IndicTransToolkit import IndicProcessor
+            self.processor = IndicProcessor(inference=True)
+            raise TranslationError('source_token_limit')
+        with self.torch.inference_mode():
+            tokens = self.model.generate(**inputs, num_beams=self.beams, max_length=256,
+                do_sample=False, use_cache=True, early_stopping=self.beams > 1)
+        decoded = self.tokenizer.batch_decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=True)
+        outputs = self.processor.postprocess_batch(decoded, lang=TARGET_LANGUAGE)
+        for row in tokens.tolist():
+            actual = [v for v in row if v != self.tokenizer.pad_token_id]
+            if len(actual) >= 256 or actual[-1] != self.tokenizer.eos_token_id:
+                raise TranslationError('incomplete_generation')
+        self.stats['inference_seconds'] += time.perf_counter() - started
+        self.stats['batches'] += 1
+        self.stats['segments'] += len(texts)
+        return outputs
+
+
+@lru_cache(maxsize=1)
+def shared_engine():
+    return IndicTransEngine()
+
+
+class TranslationCache:
+    """Content-addressed, read-through Firestore cache; no source bodies duplicated.
+
+    A run-local map coalesces equal fields. Only validated complete fields are stored.
+    Dry runs can read durable entries but never write them. No unbounded scans.
+    """
+    def __init__(self, db=None, writable=False, max_reads=2500, max_writes=2500):
+        self.db, self.writable = db, writable
+        self.memory = {}
+        self.stats = Counter()
+        self.max_reads, self.max_writes = max_reads, max_writes
+
+    def get(self, key):
+        if key in self.memory: return self.memory[key]
+        if self.db is None or self.stats['reads'] >= self.max_reads: return None
+        self.stats['reads'] += 1
+        value = self.db.collection('_translation_cache').document(key).get().to_dict() or {}
+        if value.get('key') == key and value.get('validation') == 'passed':
+            self.memory[key] = value.get('text')
+            return value.get('text')
+        return None
+
+    def put(self, key, value):
+        self.memory[key] = value
+        if self.db is None or not self.writable or self.stats['writes'] >= self.max_writes: return
+        self.db.collection('_translation_cache').document(key).set({
+            'key': key, 'text': value, 'validation': 'passed', 'pipeline': VERSION,
+            'expires_at': datetime.now(timezone.utc) + timedelta(days=90)})
+        self.stats['writes'] += 1
+
+
+class TranslationService:
+    def __init__(self, engine=None, cache=None, glossary=None):
+        self._engine = engine
+        self.cache = cache or TranslationCache()
+        self.glossary = glossary or json.loads((ROOT / 'config/glossary.json').read_text())
+        self.glossary_hash = stable_hash(self.glossary)
+        self.stats = Counter()
+
+    @property
+    def engine(self):
+        if self._engine is None: self._engine = shared_engine()
+        return self._engine
+
+    @property
+    def identity(self):
+        return dict(model=MODEL, revision=REVISION, pipeline=VERSION, glossary=self.glossary_hash,
+                    src=SOURCE_LANGUAGE, tgt=TARGET_LANGUAGE)
+
+    def key(self, text):
+        return stable_hash({'source': unicodedata.normalize('NFC', text), **self.identity})
+
+    def protect(self, source):
+        """Use the official processor's supported @entity placeholders.
+
+        Glossary phrases, numeric facts, acronyms and multiword proper names are
+        restored deterministically. Every placeholder must survive exactly once.
+        Names intentionally remain in Latin script when no glossary entry exists.
+        """
+        if 'ACENEWSPROTECT' in source: raise TranslationError('reserved_source_marker')
+        terms = self.glossary.get('terms', {})
+        pattern = '|'.join(re.escape(k) for k in sorted(terms, key=len, reverse=True))
+        pattern = (r'\b(?:' + pattern + r')\b|\b[A-Z][A-Z0-9]{1,}\b|'
+                   r'\d+(?:[.,:/-]\d+)*(?:\s*%)?|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b')
+        mapping = {}
+        def replace(match):
+            token = '@ACENEWSPROTECT' + chr(65 + len(mapping) // 26) + chr(65 + len(mapping) % 26)
+            original = match.group(0)
+            mapping[token] = terms.get(original, original)
+            return token
+        return re.sub(pattern, replace, source), mapping
+
+    @staticmethod
+    def restore(target, mapping):
+        for marker, value in mapping.items():
+            if target.count(marker) != 1: raise TranslationError('protected_entity_lost_or_repeated')
+            target = target.replace(marker, value)
+        return target
+
+    def translate(self, text, *, allow_literal=False):
+        if not text.strip(): return text
+        cached = self.cache.get(self.key(text))
+        if cached is not None:
+            try:
+                validate_text(text, cached, allow_literal=allow_literal)
+                self.stats['cache_hits'] += 1
+                return cached
+            except TranslationError: self.stats['invalid_cache'] += 1
+        if allow_literal and not re.search('[a-z]', text) and len(text) < 40:
+            return text
+        direct = self.glossary.get('headings', {}).get(text.strip())
+        if direct: return direct
+        units = split_units(text, self.engine.measure)
+        indices = [i for i, (_, body, _) in enumerate(units) if body]
+        results = {}
+        for start in range(0, len(indices), self.engine.batch_size):
+            group = indices[start:start+self.engine.batch_size]
+            bodies = [units[i][1] for i in group]
+            protected = [self.protect(body) for body in bodies]
+            outputs = self.engine.translate_batch([value for value, _ in protected])
+            if len(outputs) != len(bodies): raise TranslationError('batch_count_mismatch')
+            for i, source, target, (_, mapping) in zip(group, bodies, outputs, protected):
+                target = self.restore(ascii_digits(target), mapping)
+                results[i] = validate_text(source, target)
+        result = ''.join(prefix + results.get(i, '') + suffix for i, (prefix, _, suffix) in enumerate(units))
+        validate_text(text, result, allow_literal=allow_literal)
+        self.cache.put(self.key(text), result)
+        self.stats['translated_fields'] += 1
+        return result
+
+    def fields(self, source):
+        return {k: [self.translate(v) for v in value] if isinstance(value, list)
+                else self.translate(value) for k, value in source.items()}

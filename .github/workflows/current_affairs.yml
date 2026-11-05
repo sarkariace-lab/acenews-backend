@@ -7,7 +7,7 @@ on:
         description: "Publish, validate code only, or inspect a read-only backfill plan"
         type: choice
         default: publish
-        options: [publish, validate, backfill-plan, image-check, model-audit]
+        options: [publish, validate, backfill-plan, image-check, model-audit, model-smoke]
       article_limit:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
@@ -46,7 +46,7 @@ jobs:
 
   publish:
     needs: validate
-    if: github.event_name != 'push' && inputs.mode != 'validate' && inputs.mode != 'model-audit'
+    if: github.event_name != 'push' && inputs.mode != 'validate' && inputs.mode != 'model-audit' && inputs.mode != 'model-smoke'
     name: Publish current affairs to Firebase
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -176,3 +176,36 @@ jobs:
           name: pinned-model-code-review
           path: model-audit/
           retention-days: 3
+
+  model-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'model-smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_HUB_CACHE: ${{ github.workspace }}/.cache/huggingface/hub
+      HF_HOME: ${{ runner.temp }}/hf-home
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      ACENEWS_CPU_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements-ai.txt
+      - run: python -m pip install --require-hashes -r requirements-ai.txt
+      - uses: actions/cache@v4
+        id: model-cache
+        with:
+          path: .cache/huggingface/hub/models--ai4bharat--indictrans2-en-indic-dist-200M
+          key: ${{ runner.os }}-indictrans2-en-indic-dist-200M-2cfd0a20057756d756bf3e53528f492afc52f91a-v1
+      - name: Real CPU smoke test
+        run: python scripts/model_check.py
+      - name: Evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-smoke
+          path: reports/
+          retention-days: 7
