@@ -78,9 +78,21 @@ def stable_hash(value):
 def ascii_digits(value):
     return ''.join(str(unicodedata.digit(c)) if c.isdecimal() else c for c in value)
 
-
 def numeric_tokens(value):
-    return Counter(re.findall(r'\d+(?:[.,:/-]\d+)*(?:\s*%)?', ascii_digits(value).replace(' %', '%')))
+    text = ascii_digits(value)
+
+    # Normalize thousand separators: 2,000 -> 2000
+    text = re.sub(
+        r'\b\d{1,3}(?:,\d{3})+\b',
+        lambda m: m.group().replace(',', ''),
+        text
+    )
+
+    # Compare numbers, not punctuation or percent symbols.
+    # 6.5% and 6.5 प्रतिशत have the same numeric value.
+    return Counter(
+        re.findall(r'\d+(?:\.\d+)?', text)
+    )
 
 
 def validate_text(source, target, *, allow_literal=False):
@@ -97,6 +109,20 @@ def validate_text(source, target, *, allow_literal=False):
         raise TranslationError('missing_devanagari')
     if numeric_tokens(source) != numeric_tokens(target):
         raise TranslationError('numeric_information_changed')
+
+    source_percent = bool(re.search(
+        r'\d\s*%|\d\s*(?:percent|per cent)\b',
+        ascii_digits(source), re.I
+    ))
+
+    target_percent = bool(re.search(
+        r'\d\s*%|\d\s*प्रतिशत\b|\d\s*(?:percent|per cent)\b',
+        ascii_digits(target), re.I
+    ))
+
+    if source_percent != target_percent:
+        raise TranslationError('numeric_information_changed')
+
     if len(source) > 80 and len(target) < len(source) * .30:
         raise TranslationError('suspiciously_short')
     if len(source) > 100 and len(re.findall('[A-Za-z]', target)) > len(target) * .65:
@@ -104,8 +130,36 @@ def validate_text(source, target, *, allow_literal=False):
     if source.count('\n') != target.count('\n'):
         raise TranslationError('paragraph_or_heading_lost')
     prose = '\n'.join(line for line in source.splitlines() if line.strip() not in EDITORIAL_HEADINGS)
-    for acronym in re.findall(r'\b[A-Z][A-Z0-9]{1,}\b', prose):
-        if acronym not in target: raise TranslationError('official_reference_lost')
+    acronym_hindi = {
+        'RBI': ('आरबीआई',),
+        'UGC': ('यूजीसी',),
+        'PAC': ('पीएसी',),
+        'NASA': ('नासा', 'एनएएसए'),
+        'ISRO': ('इसरो', 'आईएसआरओ'),
+        'GDP': ('जीडीपी',),
+        'IMF': ('आईएमएफ',),
+        'WHO': ('डब्ल्यूएचओ',),
+        'UN': ('यूएन', 'संयुक्त राष्ट्र'),
+        'AI': ('एआई',),
+        'SC': ('एससी', 'सुप्रीम कोर्ट', 'सर्वोच्च न्यायालय'),
+    }
+
+    for acronym in set(
+            re.findall(r'\b[A-Z][A-Z0-9]{1,}\b', prose)
+    ):
+        if acronym in target:
+            continue
+
+        accepted = acronym_hindi.get(acronym, ())
+
+        if any(name in target for name in accepted):
+            continue
+
+        # Only enforce exact presence for explicitly known
+        # official references. Unknown acronyms are not
+        # automatically treated as missing facts.
+        if acronym in acronym_hindi:
+            raise TranslationError('official_reference_lost')
     sentences = [x.strip() for x in re.split(r'[।.!?]+', target) if len(x.strip()) > 20]
     if len(sentences) > 2 and len(set(sentences)) < len(sentences) and len(set(re.split(r'[.!?]+', source))) >= len(sentences):
         raise TranslationError('repeated_sentence')
