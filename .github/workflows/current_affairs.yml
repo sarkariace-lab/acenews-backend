@@ -184,7 +184,7 @@ jobs:
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       HF_HUB_CACHE: ${{ github.workspace }}/.cache/huggingface/hub
-      HF_HOME: ${{ runner.temp }}/hf-home
+      HF_HOME: ${{ github.workspace }}/.cache/hf-home
       HF_HUB_DISABLE_TELEMETRY: '1'
       ACENEWS_CPU_THREADS: '2'
     steps:
