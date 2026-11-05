@@ -4,7 +4,7 @@ from decimal import Decimal
 import hashlib
 import re
 
-VERSION = 3
+VERSION = 4
 
 
 def candidates(source, category='National'):

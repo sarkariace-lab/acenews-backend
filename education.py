@@ -12,7 +12,7 @@ from translation import TranslationService, TranslationError, MODEL, REVISION, V
 from mcq import VERSION as QUIZ_VERSION
 
 LOG = logging.getLogger(__name__)
-VERSION = 1
+VERSION = 2
 TEXT_FIELDS = ('title', 'brief', 'content', 'what_happened', 'background', 'why_it_matters', 'exam_relevance')
 LIST_FIELDS = ('key_facts', 'revision_points')
 EXAMS = {'SSC_CGL', 'SSC_CHSL', 'UPSC', 'BANKING_IBPS', 'RAILWAYS', 'STATE_PSC'}
@@ -32,6 +32,13 @@ QUESTION_SCHEMA = obj({
     'correct_option_index': {'type': 'INTEGER'}, 'source_evidence': STR,
 })
 QUIZ_SCHEMA = obj({'status': STR, 'questions': arr(QUESTION_SCHEMA)})
+EDITORIAL_QUESTION_SCHEMA = obj({
+    'exam_tags': arr(STR), 'difficulty': STR, 'question_type': STR,
+    'question': STR, 'options': arr(STR), 'explanation': STR,
+    'correct_option_index': {'type': 'INTEGER'}, 'source_evidence': STR,
+})
+EDITORIAL_QUIZ_SCHEMA = obj({'questions': arr(EDITORIAL_QUESTION_SCHEMA)})
+EDITORIAL_REVIEW_SCHEMA = obj({'supported': arr({'type': 'BOOLEAN'})})
 
 class ValidationError(ValueError): pass
 class Unavailable(RuntimeError): pass
@@ -105,7 +112,8 @@ def validate_question(q, source):
     require(q.get('difficulty') in ('easy', 'medium', 'hard'), 'invalid difficulty')
     require(q.get('question_type') in TYPES, 'invalid question type')
     tags = q.get('exam_tags')
-    require(isinstance(tags, list) and bool(tags) and all(t in EXAMS for t in tags), 'invalid exam tags')
+    require(isinstance(tags, list) and bool(tags)
+            and all(isinstance(tag, str) and tag in EXAMS for tag in tags), 'invalid exam tags')
     evidence = q.get('source_evidence')
     require(text(evidence) and len(evidence.strip()) >= 15 and normalize(evidence) in normalize(source), 'unsupported evidence')
     localizations = q.get('localizations')
@@ -122,17 +130,21 @@ def validate_question(q, source):
     validate_pair(en['explanation'], hi['explanation'], 'explanation')
     for i in range(4): validate_pair(en['options'][i], hi['options'][i], f'option {i}', devanagari=False)
     # Conservative extractive answer requirement; semantic review below checks entailment.
-    require(normalize(en['options'][index]) in normalize(evidence), 'answer absent from evidence')
+    option_support = [normalize(option) in normalize(evidence) for option in en['options']]
+    require(option_support[index] and sum(option_support) == 1, 'evidence does not identify one unique answer')
     return q
 
 def validate_quiz(questions, source):
     require(isinstance(questions, list) and len(questions) == 5, 'exactly five questions required')
-    stems = []
+    stems, evidence_spans = [], set()
     for q in questions:
         validate_question(q, source)
         stem = normalize(q['localizations']['en']['question'])
         require(all(SequenceMatcher(None, stem, other).ratio() < .88 for other in stems), 'duplicate or near-duplicate questions')
+        evidence = normalize(q['source_evidence'])
+        require(evidence not in evidence_spans, 'questions reuse the same evidence span')
         stems.append(stem)
+        evidence_spans.add(evidence)
     json.dumps(questions, allow_nan=False)
     return questions
 
@@ -144,6 +156,7 @@ class Generator:
         self.enabled = enabled
         self.remaining = int(os.getenv('ACENEWS_EDUCATION_MAX_CALLS', '220')) if max_calls is None else max_calls
         self.stats = Counter()
+        self.last_quiz_error = ''
 
     def ask(self, instruction, data, schema):
         if not self.enabled: raise Unavailable('missing_api_key')
@@ -172,9 +185,113 @@ class Generator:
 
     def quiz(self, article):
         from mcq import prepare
+        self.last_quiz_error = ''
+        source = article.get('source_text', '')
+        if (self.enabled and isinstance(source, str) and len(source.strip()) >= 500
+                and article.get('source_sufficient') is not False):
+            try:
+                return self._gemini_quiz(article, source)
+            except Unavailable as exc:
+                self.stats['quiz_generation_unavailable'] += 1
+                self.last_quiz_error = str(exc)
+            except ValidationError as exc:
+                self.stats['quiz_grounding_rejected'] += 1
+                self.last_quiz_error = str(exc)[:100]
         questions = prepare(article, self.translator)
         if questions: validate_quiz(questions, article.get('source_text', ''))
         return questions
+
+    def _gemini_quiz(self, article, source):
+        """Generate five source-anchored items, then require an independent review.
+
+        Exact evidence membership, a verbatim unique correct answer, five distinct
+        evidence spans, bilingual validation, and a separate entailment review all
+        fail closed. One bounded regeneration is allowed; deterministic extraction
+        remains the fallback when the source contains enough unambiguous facts.
+        """
+        source_for_model = source[:20000]
+        context = {'category': article.get('category', 'National'), 'source_text': source_for_model}
+        instruction = (
+            'Create exactly five distinct exam-oriented multiple-choice questions from the supplied article. '
+            'Use only the supplied source. Cover different supported facts or concepts; do not make five numeric cloze items. '
+            'For every item, quote one exact source_evidence passage, copy the correct answer verbatim from that passage, '
+            'and write three distinct plausible distractors that do not appear in that evidence. '
+            'The question and explanation must be answerable from that evidence alone. Return English text only. '
+            'Use four options and a zero-based correct_option_index. Do not add facts from general knowledge.'
+        )
+        review_instruction = (
+            'Review each proposed question using only the supplied article and its quoted source_evidence. '
+            'For each item return true only when the quoted passage is present in the article, entails the question, '
+            'contains the selected answer verbatim, and excludes the other three options as answers. '
+            'Also check that the explanation adds no unsupported fact. Return exactly one boolean per question, in order.'
+        )
+        last_error = 'Five distinct source-grounded questions unavailable'
+        for attempt in range(2):
+            try:
+                response = self.ask(instruction, context, EDITORIAL_QUIZ_SCHEMA)
+                questions = response.get('questions') if isinstance(response, dict) else None
+                require(isinstance(questions, list) and len(questions) == 5, 'five questions required')
+                normalized = []
+                for q in questions:
+                    require(isinstance(q, dict), 'question must be an object')
+                    index = q.get('correct_option_index')
+                    require(type(index) is int and 0 <= index < 4, 'invalid answer index')
+                    tags = q.get('exam_tags')
+                    require(isinstance(tags, list) and bool(tags)
+                            and all(isinstance(tag, str) and tag in EXAMS for tag in tags), 'invalid exam tags')
+                    require(q.get('difficulty') in ('easy', 'medium', 'hard'), 'invalid difficulty')
+                    require(q.get('question_type') in TYPES, 'invalid question type')
+                    question, explanation, evidence = q.get('question'), q.get('explanation'), q.get('source_evidence')
+                    options = q.get('options')
+                    require(text(question) and text(explanation), 'missing English question or explanation')
+                    require(text(evidence) and normalize(evidence) in normalize(source), 'unsupported evidence')
+                    require(isinstance(options, list) and len(options) == 4 and all(text(option) for option in options), 'exactly four options required')
+                    require(len({normalize(option) for option in options}) == 4, 'duplicate options')
+                    support = [normalize(option) in normalize(evidence) for option in options]
+                    require(support[index] and sum(support) == 1, 'evidence does not identify one unique answer')
+                    normalized.append({**q, 'source_evidence': evidence, 'correct_option_index': index})
+
+                review_data = {
+                    'article_source': source_for_model,
+                    'questions': [{k: q[k] for k in ('question', 'options', 'explanation', 'correct_option_index', 'source_evidence')} for q in normalized],
+                }
+                review = self.ask(review_instruction, review_data, EDITORIAL_REVIEW_SCHEMA)
+                supported = review.get('supported') if isinstance(review, dict) else None
+                require(isinstance(supported, list) and len(supported) == 5
+                        and all(type(value) is bool for value in supported), 'invalid source review')
+                require(all(supported), 'source_review_rejected')
+
+                localized = []
+                for i, q in enumerate(normalized, 1):
+                    en = {'question': q['question'], 'options': q['options'], 'explanation': q['explanation']}
+                    hi = {
+                        'question': self.translator.translate(en['question']),
+                        'options': [self.translator.translate(option, allow_literal=True) for option in en['options']],
+                        'explanation': self.translator.translate(en['explanation']),
+                    }
+                    stem_id = hashlib.sha256((q['source_evidence'] + '|' + en['question'] + '|gemini-editorial-v1').encode()).hexdigest()
+                    localized.append({
+                        'question_id': f'q{i:02}', 'schema_version': 1,
+                        'generation_version': QUIZ_VERSION, 'stable_id': stem_id,
+                        'template': 'gemini-source-v1', 'subject': article.get('category', 'National'),
+                        'topic': q['source_evidence'][:100], 'exam_tags': q['exam_tags'],
+                        'difficulty': q['difficulty'], 'question_type': q['question_type'],
+                        'correct_option_index': q['correct_option_index'],
+                        'correct_option_id': f"o{q['correct_option_index']}",
+                        'option_ids': ['o0', 'o1', 'o2', 'o3'],
+                        'source_evidence': q['source_evidence'],
+                        'localizations': {'en': en, 'hi': hi},
+                        'validation_state': 'validated_source_reviewed',
+                    })
+                validate_quiz(localized, source)
+                self.stats['gemini_quizzes_generated'] += 1
+                return localized
+            except ValidationError as exc:
+                last_error = str(exc)
+                self.stats['quiz_regeneration_attempts'] += 1
+                if attempt == 0:
+                    continue
+        raise ValidationError(last_error)
 
     def enrich(self, article, existing=None, cached_questions=None):
         old = existing or {}
@@ -213,7 +330,7 @@ class Generator:
             try:
                 questions = self.quiz(article)
                 if questions is None:
-                    metadata.update(quiz_status='pending_review', quiz_error='Five distinct source-grounded questions unavailable')
+                    metadata.update(quiz_status='pending_review', quiz_error=self.last_quiz_error or 'Five distinct source-grounded questions unavailable')
                 else: self.stats['quizzes_generated'] += 1
             except (ValidationError, Unavailable, TranslationError) as e:
                 metadata['quiz_status'] = 'pending' if isinstance(e, Unavailable) else 'failed'
@@ -236,6 +353,7 @@ def publish(db, ref, article, generator):
     from uuid import uuid4
     token = uuid4().hex
     lock = db.collection('_publisher_locks').document(ref.id)
+    failure_ref = db.collection('_translation_failures').document(ref.id)
     now = datetime.now(timezone.utc)
 
     @firestore.transactional
@@ -278,6 +396,22 @@ def publish(db, ref, article, generator):
             except ValidationError:
                 pass
         if preserve_previous(old, metadata):
+            previous_failure = failure_ref.get().to_dict() or {}
+            same_failure = previous_failure.get('source_hash') == metadata['translation_content_hash']
+            failure_ref.set({
+                'article_id': ref.id,
+                'source_hash': metadata['translation_content_hash'],
+                'source_link': article.get('link', ''),
+                'translation_status': metadata['translation_status'],
+                'translation_error': metadata.get('translation_error', ''),
+                'translation_version': metadata['translation_version'],
+                'translation_model_revision': metadata['translation_model_revision'],
+                'retryable': True,
+                'retry_policy': 'next_eligible_publish',
+                'attempt_count': (previous_failure.get('attempt_count', 0) if same_failure else 0) + 1,
+                'updated_at': firestore.SERVER_TIMESTAMP,
+            }, merge=True)
+            generator.stats['translation_failure_records'] += 1
             generator.stats['last_good_preserved'] += 1
             LOG.warning('publication_preserved article_id=%s reason=%s', ref.id, metadata.get('translation_error') or metadata.get('quiz_error'))
             return 'last_good_preserved'
@@ -289,6 +423,23 @@ def publish(db, ref, article, generator):
         if questions:
             questions = [{**q, 'source_editorial_id': ref.id} for q in questions]
         validate_payload(data, questions)
+        failure_record = None
+        if metadata['translation_status'] != 'ready':
+            previous_failure = failure_ref.get().to_dict() or {}
+            same_failure = previous_failure.get('source_hash') == metadata['translation_content_hash']
+            failure_record = {
+                'article_id': ref.id,
+                'source_hash': metadata['translation_content_hash'],
+                'source_link': article.get('link', ''),
+                'translation_status': metadata['translation_status'],
+                'translation_error': metadata.get('translation_error', ''),
+                'translation_version': metadata['translation_version'],
+                'translation_model_revision': metadata['translation_model_revision'],
+                'retryable': True,
+                'retry_policy': 'next_eligible_publish',
+                'attempt_count': (previous_failure.get('attempt_count', 0) if same_failure else 0) + 1,
+                'updated_at': firestore.SERVER_TIMESTAMP,
+            }
 
         @firestore.transactional
         def commit(tx):
@@ -305,8 +456,11 @@ def publish(db, ref, article, generator):
                 for q in questions: tx.set(ref.collection('mcqs').document(q['question_id']), q)
             # Pending quiz metadata hides any older questions; never delete them on failure.
             tx.set(ref, data, merge=list(data))
+            if failure_record is None: tx.delete(failure_ref)
+            else: tx.set(failure_ref, failure_record, merge=True)
             tx.delete(lock)
         commit(db.transaction())
+        if failure_record is not None: generator.stats['translation_failure_records'] += 1
         saved = ref.get().to_dict() or {}
         if saved.get('translation_content_hash') != metadata['translation_content_hash'] or saved.get('translation_status') != metadata['translation_status']:
             raise RuntimeError('publication_readback_mismatch')

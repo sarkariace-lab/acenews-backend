@@ -1,0 +1,11 @@
+{
+  "label": "government_entities_and_facts",
+  "source": "On 5 November 2026, RBI kept the policy rate at 6.5% after a review with Narendra Modi in New Delhi. The Ministry of Finance said the Union Budget would fund 25 rural clinics, with expenditure capped at Rs 18.4 crore.",
+  "expected_protected_terms": {
+    "Narendra Modi": "Narendra Modi",
+    "New Delhi": "New Delhi",
+    "Ministry of Finance": "वित्त मंत्रालय",
+    "Union Budget": "केंद्रीय बजट"
+  },
+  "numbers": ["5", "2026", "6.5%", "25", "18.4"]
+}

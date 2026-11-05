@@ -24,6 +24,7 @@ def main():
         'The government announced a new education policy.',
         'RBI kept the policy rate at 6.5% on 5 November 2026.',
         'Parliament discussed the Union Budget and Fundamental Rights.',
+        json.loads((Path(__file__).resolve().parents[1]/'tests/fixtures/placeholder_diagnostic.json').read_text())['source'],
     ]
     result = {'model': MODEL, 'revision': REVISION, 'pipeline': VERSION,
               'python': sys.version.split()[0], 'batch': engine.batch_size, 'beams': engine.beams,

@@ -1,4 +1,5 @@
 import copy
+import json
 import sys
 import unittest
 from unittest.mock import patch
@@ -29,12 +30,49 @@ class FakeGenerator(Generator):
     def translate(self,en): self.stats['translation_calls']+=1;return copy.deepcopy(self.hi)
     def quiz(self,a): self.stats['quiz_calls']+=1;return copy.deepcopy(self.qs)
 
+class FixtureTranslator:
+    glossary_hash='fixture-glossary'
+    def translate(self,value,allow_literal=False):return 'हिंदी ' + value
+    def fields(self,values):
+        return {k:[self.translate(v) for v in value] if isinstance(value,list) else self.translate(value)
+                for k,value in values.items()}
+
+def editorial_source_fixture():
+    statements=[
+        'The national council selected Alpha as its administrative headquarters after a yearlong review of regional service requirements.',
+        'The public mission to map coastal habitats was led by the institution Beta during the spring research season.',
+        'The research vessel assigned to the survey was named Gamma and carried a team of marine scientists.',
+        'The rural science funding programme was called Delta and supported laboratories in underserved districts.',
+        'The national science award was presented to scientist Epsilon for work on clean water monitoring.',
+    ]
+    return '\n'.join(statements)
+
+def editorial_questions_fixture(source):
+    statements=source.splitlines()
+    return [{
+        'exam_tags':['SSC_CGL','UPSC'],'difficulty':'medium','question_type':'factual',
+        'question':stem,'options':[answer,'Other institution','Another institution','Final institution'],
+        'explanation':evidence,'correct_option_index':0,'source_evidence':evidence,
+    } for stem,answer,evidence in zip((
+        'Which administrative headquarters did the council select?',
+        'Which institution led the coastal habitat mission?',
+        'What was the survey research vessel called?',
+        'What was the rural science funding programme called?',
+        'Which scientist received the national science award?',
+    ),('Alpha','Beta','Gamma','Delta','Epsilon'),statements)]
+
+def gemini_response(value):
+    return {'candidates':[{'finishReason':'STOP','content':{'parts':[{'text':json.dumps(value)}]}}]},'fixture'
+
 class Snapshot:
     def __init__(self,ref,data,version):self.reference=ref;self.id=ref.id;self.data=copy.deepcopy(data);self.update_time=version
     def to_dict(self):return self.data
 class Ref:
     def __init__(self,db,path):self.db=db;self.path=path;self.id=path.split('/')[-1]
     def get(self,transaction=None):return Snapshot(self,self.db.data.get(self.path),self.db.versions.get(self.path))
+    def set(self,data,merge=False):
+        self.db.data[self.path]={**(self.db.data.get(self.path,{}) if merge else {}),**copy.deepcopy(data)}
+        self.db.versions[self.path]=self.db.versions.get(self.path,0)+1
     def collection(self,name):return Collection(self.db,self.path+'/'+name)
 class Collection:
     def __init__(self,db,path):self.db=db;self.path=path;self.n=99
@@ -115,6 +153,12 @@ class EducationTest(unittest.TestCase):
     def test_unsupported_answer(self):
         self.qs[0]['localizations']['en']['options'][0]='Invented'
         with self.assertRaises(ValidationError):validate_quiz(self.qs,grounding(self.a))
+    def test_evidence_must_identify_exactly_one_option(self):
+        self.qs[0]['localizations']['en']['options'][1]='headquarters'
+        with self.assertRaises(ValidationError):validate_quiz(self.qs,grounding(self.a))
+    def test_malformed_exam_tag_is_rejected_cleanly(self):
+        self.qs[0]['exam_tags']=[{}]
+        with self.assertRaises(ValidationError):validate_quiz(self.qs,grounding(self.a))
     def test_missing_key_preserves_english(self):
         g=Generator(lambda _:self.fail('must not call'),enabled=False)
         meta,qs=g.enrich(self.a)
@@ -142,6 +186,40 @@ class EducationTest(unittest.TestCase):
     def test_insufficient_source(self):
         g=FakeGenerator();g.quiz=lambda _:None
         meta,qs=g.enrich(self.a);self.assertEqual(meta['quiz_status'],'pending_review');self.assertEqual(meta['quiz_question_count'],0)
+    def test_gemini_editorial_questions_are_reviewed_and_bilingual(self):
+        source=editorial_source_fixture();article={**self.a,'source_text':source}
+        responses=[gemini_response({'questions':editorial_questions_fixture(source)}),gemini_response({'supported':[True]*5})]
+        calls=[]
+        def request(payload):calls.append(payload);return responses.pop(0)
+        g=Generator(request,translator=FixtureTranslator())
+        db=DB();ref=db.collection('current_affairs').document('gemini-editorial')
+        fake=SimpleNamespace(transactional=transactional,SERVER_TIMESTAMP='timestamp')
+        with patch.dict(sys.modules,{'firebase_admin':SimpleNamespace(firestore=fake)}):
+            publish(db,ref,article,g)
+        saved=db.data[ref.path]
+        questions=[db.data[f'{ref.path}/mcqs/q{i:02}'] for i in range(1,6)]
+        self.assertEqual(saved['quiz_status'],'ready');self.assertEqual(saved['quiz_question_count'],5)
+        self.assertEqual(len(calls),2);self.assertEqual(len(questions),5)
+        self.assertEqual(len({q['source_evidence'] for q in questions}),5)
+        self.assertTrue(all(q['localizations']['hi']['question'].startswith('हिंदी ') for q in questions))
+        self.assertTrue(all(q['validation_state']=='validated_source_reviewed' for q in questions))
+        validate_quiz(questions,source)
+    def test_gemini_retries_bad_evidence_once_then_keeps_quiz_pending(self):
+        source=editorial_source_fixture();article={**self.a,'source_text':source}
+        invalid=editorial_questions_fixture(source)
+        invalid[0]['source_evidence']='A source fact that is not present in this article.'
+        responses=[gemini_response({'questions':invalid}),gemini_response({'questions':invalid})]
+        g=Generator(lambda _:responses.pop(0),translator=FixtureTranslator())
+        self.assertIsNone(g.quiz(article))
+        self.assertEqual(g.stats['quiz_regeneration_attempts'],2)
+    def test_gemini_review_rejection_does_not_publish_questions(self):
+        source=editorial_source_fixture();article={**self.a,'source_text':source}
+        responses=[gemini_response(value) for _ in range(2) for value in (
+            {'questions':editorial_questions_fixture(source)},
+            {'supported':[True,True,False,True,True]},)]
+        g=Generator(lambda _:responses.pop(0),translator=FixtureTranslator())
+        self.assertIsNone(g.quiz(article))
+        self.assertEqual(g.last_quiz_error,'source_review_rejected')
     def test_atomic_publication_and_image_preservation(self):
         db=DB();ref=db.collection('current_affairs').document('stable')
         db.data[ref.path]={'image_url':'existing.jpg','user_metadata':'preserved'};db.versions[ref.path]=1

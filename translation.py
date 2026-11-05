@@ -14,9 +14,18 @@ from pathlib import Path
 
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
-VERSION = 'indictrans2-cpu-v3.0.0'
+VERSION = 'indictrans2-cpu-v3.0.1'
 SOURCE_LANGUAGE, TARGET_LANGUAGE = 'eng_Latn', 'hin_Deva'
 EDITORIAL_HEADINGS = {'WHAT HAPPENED', 'BACKGROUND / CONTEXT', 'KEY FACTS', 'WHY IT MATTERS', 'EXAM RELEVANCE', 'QUICK REVISION'}
+MAX_CUSTOM_PROTECTIONS = 6
+RETRYABLE_TRANSLATION_ERRORS = {
+    'protected_entity_lost_or_repeated', 'numeric_information_changed',
+    'official_reference_lost',
+}
+PROPER_NAME_STOPWORDS = {
+    'a', 'an', 'and', 'as', 'at', 'after', 'before', 'by', 'during', 'for',
+    'from', 'in', 'into', 'of', 'on', 'the', 'to', 'with',
+}
 ROOT = Path(__file__).resolve().parent
 ASSETS = ['config.json', 'configuration_indictrans.py', 'modeling_indictrans.py',
           'tokenization_indictrans.py', 'tokenizer_config.json', 'generation_config.json',
@@ -247,24 +256,69 @@ class TranslationService:
         return stable_hash({'source': unicodedata.normalize('NFC', text), **self.identity})
 
     def protect(self, source):
-        """Use the official processor's supported @entity placeholders.
+        """Protect a small set of terms via the toolkit's native @entity path.
 
-        Glossary phrases, numeric facts, acronyms and multiword proper names are
-        restored deterministically. Every placeholder must survive exactly once.
-        Names intentionally remain in Latin script when no glossary entry exists.
+        IndicProcessor recognizes these @ markers and converts them to its own
+        <IDn> placeholders before SentencePiece tokenization. Numeric facts are
+        left to that native path and independently checked by validate_text.
+        Glossary values are restored in Hindi; only a bounded number of likely
+        multiword names are retained verbatim. Every custom marker is still
+        required exactly once after toolkit postprocessing.
         """
         if 'ACENEWSPROTECT' in source: raise TranslationError('reserved_source_marker')
         terms = self.glossary.get('terms', {})
-        pattern = '|'.join(re.escape(k) for k in sorted(terms, key=len, reverse=True))
-        pattern = (r'\b(?:' + pattern + r')\b|\b[A-Z][A-Z0-9]{1,}\b|'
-                   r'____|\d+(?:[.,:/-]\d+)*(?:\s*%)?|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b')
+        months = {name.casefold() for name in (
+            'January', 'February', 'March', 'April', 'May', 'June', 'July',
+            'August', 'September', 'October', 'November', 'December')}
+        glossary_pattern = '|'.join(
+            re.escape(k) for k in sorted(terms, key=len, reverse=True)
+            if k.casefold() not in months
+        )
+        selected = []
+        if glossary_pattern:
+            for match in re.finditer(r'(?<!\w)(?:' + glossary_pattern + r')(?!\w)', source, re.I):
+                value = next((v for k, v in terms.items() if k.casefold() == match.group(0).casefold()), match.group(0))
+                selected.append((match.start(), match.end(), value, 0))
+
+        for match in re.finditer(r'\b[A-Z][A-Z0-9]{1,}\b', source):
+            if match.group(0) not in {'THE', 'AND'}:
+                selected.append((match.start(), match.end(), match.group(0), 1))
+
+        name_pattern = re.compile(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}\b')
+        for match in name_pattern.finditer(source):
+            words = match.group(0).split()
+            # Sentence-initial articles/prepositions are not themselves names.
+            if words[0].casefold() in PROPER_NAME_STOPWORDS:
+                if len(words) < 3:
+                    continue
+                start = match.start() + len(words[0]) + 1
+            else:
+                start = match.start()
+            if any(start < end and match.end() > begin for begin, end, _, _ in selected):
+                continue
+            selected.append((start, match.end(), source[start:match.end()], 2))
+
+        selected.sort(key=lambda item: (item[3], item[0], -(item[1] - item[0])))
+        bounded = []
+        for start, end, value, _priority in selected:
+            if any(start < selected_end and end > selected_start for selected_start, selected_end, _ in bounded):
+                continue
+            bounded.append((start, end, value))
+            if len(bounded) == MAX_CUSTOM_PROTECTIONS:
+                break
+        bounded.sort(key=lambda item: item[0])
         mapping = {}
-        def replace(match):
-            token = '@ACENEWSPROTECT' + chr(65 + len(mapping) // 26) + chr(65 + len(mapping) % 26)
-            original = match.group(0)
-            mapping[token] = terms.get(original, original)
-            return token
-        return re.sub(pattern, replace, source), mapping
+        pieces = []
+        cursor = 0
+        for start, end, value in bounded:
+            index = len(mapping)
+            marker = '@ACENEWSPROTECT' + chr(65 + index // 26) + chr(65 + index % 26)
+            pieces.extend((source[cursor:start], marker))
+            mapping[marker] = value
+            cursor = end
+        pieces.append(source[cursor:])
+        self.stats['custom_protected_spans'] += len(mapping)
+        return ''.join(pieces), mapping
 
     @staticmethod
     def restore(target, mapping):
@@ -286,7 +340,7 @@ class TranslationService:
             return text
         direct = self.glossary.get('headings', {}).get(text.strip())
         if direct: return direct
-        units = split_units(text, self.engine.measure)
+        units = split_units(text, self.engine.measure, limit=120)
         headings = self.glossary.get('headings', {})
         results = {i:headings[body] for i, (_, body, _) in enumerate(units) if body in headings}
         indices = [i for i, (_, body, _) in enumerate(units) if body and i not in results]
@@ -297,13 +351,47 @@ class TranslationService:
             outputs = self.engine.translate_batch([value for value, _ in protected])
             if len(outputs) != len(bodies): raise TranslationError('batch_count_mismatch')
             for i, source, target, (_, mapping) in zip(group, bodies, outputs, protected):
-                target = self.restore(ascii_digits(target), mapping)
-                results[i] = validate_text(source, target)
+                try:
+                    target = self.restore(ascii_digits(target), mapping)
+                    results[i] = validate_text(source, target)
+                except TranslationError as exc:
+                    if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
+                        raise
+                    self.stats['bounded_retries'] += 1
+                    results[i] = self._retry_smaller(source, depth=0, reason=str(exc))
         result = ''.join(prefix + results.get(i, '') + suffix for i, (prefix, _, suffix) in enumerate(units))
         validate_text(text, result, allow_literal=allow_literal)
         self.cache.put(self.key(text), result)
         self.stats['translated_fields'] += 1
         return result
+
+    def _retry_smaller(self, source, *, depth, reason):
+        """Retry a rejected chunk at most twice with smaller source-preserving pieces."""
+        if depth >= 2:
+            raise TranslationError(reason)
+        limit = 60 if depth == 0 else 30
+        units = split_units(source, self.engine.measure, limit=limit)
+        if len(units) < 2:
+            raise TranslationError(reason)
+        rebuilt = []
+        for prefix, body, suffix in units:
+            if not body:
+                rebuilt.append(prefix + body + suffix)
+                continue
+            protected, mapping = self.protect(body)
+            outputs = self.engine.translate_batch([protected])
+            if len(outputs) != 1:
+                raise TranslationError('batch_count_mismatch')
+            try:
+                target = self.restore(ascii_digits(outputs[0]), mapping)
+                target = validate_text(body, target)
+            except TranslationError as exc:
+                if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
+                    raise
+                target = self._retry_smaller(body, depth=depth + 1, reason=str(exc))
+            rebuilt.append(prefix + target + suffix)
+        result = ''.join(rebuilt)
+        return validate_text(source, result)
 
     def fields(self, source):
         return {k: [self.translate(v) for v in value] if isinstance(value, list)
