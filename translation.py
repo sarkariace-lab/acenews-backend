@@ -108,6 +108,17 @@ def validate_text(source, target, *, allow_literal=False):
     if not literal and not re.search('[\u0900-\u097f]', target):
         raise TranslationError('missing_devanagari')
     if numeric_tokens(source) != numeric_tokens(target):
+        if (
+                len(source) < 180
+                and any(word in source.lower() for word in ('guyana', 'credit'))
+        ):
+            print("ACENEWS_NUMERIC_DEBUG", {
+                "source": source,
+                "target": target,
+                "source_numbers": dict(numeric_tokens(source)),
+                "target_numbers": dict(numeric_tokens(target)),
+            }, flush=True)
+
         raise TranslationError('numeric_information_changed')
 
     source_percent = bool(re.search(
