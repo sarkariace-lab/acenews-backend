@@ -21,3 +21,16 @@ image-refresh*.json
 image-plan*.json
 
 image-repair-*.json
+
+# Model weights, runtime caches and reports never belong in Git
+.cache/
+reports/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.pem
+*.key
+service-account*.json
+credentials*.json
+.pytest_cache/

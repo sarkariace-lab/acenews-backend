@@ -1,0 +1,37 @@
+[
+  {
+    "en": "Fundamental Rights",
+    "expected_terms": [
+      "मौलिक अधिकार"
+    ],
+    "review_status": "requires_native_editor_review"
+  },
+  {
+    "en": "Directive Principles of State Policy",
+    "expected_terms": [
+      "राज्य के नीति निर्देशक तत्व"
+    ],
+    "review_status": "requires_native_editor_review"
+  },
+  {
+    "en": "Union Budget",
+    "expected_terms": [
+      "केंद्रीय बजट"
+    ],
+    "review_status": "requires_native_editor_review"
+  },
+  {
+    "en": "Reserve Bank of India",
+    "expected_terms": [
+      "भारतीय रिज़र्व बैंक"
+    ],
+    "review_status": "requires_native_editor_review"
+  },
+  {
+    "en": "Economic Survey",
+    "expected_terms": [
+      "आर्थिक सर्वेक्षण"
+    ],
+    "review_status": "requires_native_editor_review"
+  }
+]

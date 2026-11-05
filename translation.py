@@ -81,7 +81,7 @@ def split_units(text, measure, limit=180):
     units = []
     lines = text.splitlines(keepends=True)
     for line in lines:
-        match = re.match(r'^(\s*(?:#{1,6}\s+|[•*\-]\s+|\d+[.)]\s+)?)', line)
+        match = re.match(r'^([ \t]*(?:#{1,6}[ \t]+|[•*\-][ \t]+|\d+[.)][ \t]+)?)', line)
         prefix = match.group(0)
         body = line[len(prefix):].rstrip('\r\n')
         newline = line[len(line.rstrip('\r\n')):]
@@ -257,7 +257,7 @@ class TranslationService:
         terms = self.glossary.get('terms', {})
         pattern = '|'.join(re.escape(k) for k in sorted(terms, key=len, reverse=True))
         pattern = (r'\b(?:' + pattern + r')\b|\b[A-Z][A-Z0-9]{1,}\b|'
-                   r'\d+(?:[.,:/-]\d+)*(?:\s*%)?|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b')
+                   r'____|\d+(?:[.,:/-]\d+)*(?:\s*%)?|\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\b')
         mapping = {}
         def replace(match):
             token = '@ACENEWSPROTECT' + chr(65 + len(mapping) // 26) + chr(65 + len(mapping) % 26)
@@ -287,8 +287,9 @@ class TranslationService:
         direct = self.glossary.get('headings', {}).get(text.strip())
         if direct: return direct
         units = split_units(text, self.engine.measure)
-        indices = [i for i, (_, body, _) in enumerate(units) if body]
-        results = {}
+        headings = self.glossary.get('headings', {})
+        results = {i:headings[body] for i, (_, body, _) in enumerate(units) if body in headings}
+        indices = [i for i, (_, body, _) in enumerate(units) if body and i not in results]
         for start in range(0, len(indices), self.engine.batch_size):
             group = indices[start:start+self.engine.batch_size]
             bodies = [units[i][1] for i in group]

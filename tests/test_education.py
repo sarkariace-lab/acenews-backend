@@ -64,7 +64,10 @@ def transactional(fn):
     return call
 
 class EducationTest(unittest.TestCase):
-    def setUp(self):self.a,self.hi,self.qs=fixture()
+    def setUp(self):
+        self.a,self.hi,self.qs=fixture()
+        self.model_patch=patch('translation.shared_engine',side_effect=TranslationError('model_unavailable_fixture'))
+        self.model_patch.start();self.addCleanup(self.model_patch.stop)
     def test_malformed_legacy_fields_remain_readable(self):
         old={'title':'Legacy','brief':'Available summary','content':None,'revision_points':'invalid','key_facts':None}
         meta,questions=Generator(lambda _:(None,None),enabled=False).enrich(old)
@@ -115,13 +118,13 @@ class EducationTest(unittest.TestCase):
     def test_missing_key_preserves_english(self):
         g=Generator(lambda _:self.fail('must not call'),enabled=False)
         meta,qs=g.enrich(self.a)
-        self.assertEqual(meta['localizations']['en'],english(self.a));self.assertEqual(meta['quiz_status'],'pending');self.assertIsNone(qs)
+        self.assertEqual(meta['localizations']['en'],english(self.a));self.assertEqual(meta['quiz_status'],'pending_review');self.assertIsNone(qs)
     def test_rate_limit(self):
         meta,qs=Generator(lambda _:(None,None)).enrich(self.a)
-        self.assertEqual(meta['quiz_status'],'pending');self.assertIsNone(qs)
+        self.assertEqual(meta['quiz_status'],'pending_review');self.assertIsNone(qs)
     def test_malformed_json(self):
         g=Generator(lambda _:({'candidates':[{'content':{'parts':[{'text':'bad json'}]}}]},'test'))
-        meta,qs=g.enrich(self.a);self.assertEqual(meta['quiz_status'],'failed');self.assertIsNone(qs)
+        meta,qs=g.enrich(self.a);self.assertEqual(meta['quiz_status'],'pending_review');self.assertIsNone(qs)
     def test_reuse_and_content_change(self):
         g=FakeGenerator();meta,qs=g.enrich(self.a)
         g.enrich(self.a,meta,qs)
@@ -135,10 +138,10 @@ class EducationTest(unittest.TestCase):
         self.assertEqual(digest(self.a),digest({**self.a,'image_url':'https://example.org/image.jpg'}))
     def test_call_budget(self):
         meta,qs=Generator(lambda _:self.fail('no budget'),max_calls=0).enrich(self.a)
-        self.assertEqual(meta['quiz_status'],'pending')
+        self.assertEqual(meta['quiz_status'],'pending_review')
     def test_insufficient_source(self):
         g=FakeGenerator();g.quiz=lambda _:None
-        meta,qs=g.enrich(self.a);self.assertEqual(meta['quiz_status'],'insufficient_source');self.assertEqual(meta['quiz_question_count'],0)
+        meta,qs=g.enrich(self.a);self.assertEqual(meta['quiz_status'],'pending_review');self.assertEqual(meta['quiz_question_count'],0)
     def test_atomic_publication_and_image_preservation(self):
         db=DB();ref=db.collection('current_affairs').document('stable')
         db.data[ref.path]={'image_url':'existing.jpg','user_metadata':'preserved'};db.versions[ref.path]=1
@@ -190,5 +193,6 @@ class EducationTest(unittest.TestCase):
         source=Path('current_affairs.py').read_text()
         self.assertIn('status = publish(db, document_ref, firestore_data, generator)',source)
         self.assertIn('request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY)',source)
+        self.assertIn('TranslationService(cache=cache)',source)
 
 if __name__=='__main__':unittest.main()

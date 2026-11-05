@@ -1,25 +1,45 @@
 name: AceNews Daily Current Affairs
 
 on:
+  schedule:
+    - cron: '29 18 * * *' # 23:59 Asia/Kolkata; GitHub cron is UTC.
   workflow_dispatch:
     inputs:
       mode:
-        description: "Publish, validate code only, or inspect a read-only backfill plan"
+        description: Finite publisher operation; dry-run enriches without Firestore writes
         type: choice
-        default: publish
-        options: [publish, validate, backfill-plan, image-check, model-audit, model-smoke]
+        default: dry-run
+        options: [dry-run, publish, validate, model-smoke, benchmark, backfill-plan, backfill-apply, image-check, verify]
       article_limit:
-        description: "Maximum articles; use 1 for bounded live verification"
+        description: Maximum articles (backfill capped at 25)
         type: choice
-        default: "50"
-        options: ["1", "5", "50"]
+        default: '5'
+        options: ['1', '5', '10', '25', '50']
+      after:
+        description: Backfill resume document ID
+        type: string
+        default: ''
+      article_id:
+        description: Optional exact document ID for backfill or verification
+        type: string
+        default: ''
+      missing_only:
+        description: Backfill only missing or invalid Hindi
+        type: boolean
+        default: true
+      retry_failed:
+        description: Retry only failed/pending translations
+        type: boolean
+        default: false
+      resume:
+        description: Resume the durable backfill checkpoint
+        type: boolean
+        default: false
   push:
-    branches: [main]
-    paths: ["**.py", "requirements.txt", ".github/workflows/current_affairs.yml"]
-
-  schedule:
-    - cron: "59 23 * * *"
-      timezone: "Asia/Kolkata"
+    branches: [main, 'codex/**']
+    paths: ['**.py', 'config/**', 'requirements*', '.github/workflows/current_affairs.yml']
+  pull_request:
+    paths: ['**.py', 'config/**', 'requirements*', '.github/workflows/current_affairs.yml']
 
 permissions:
   contents: read
@@ -30,182 +50,130 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install -r requirements.txt
-      - name: Syntax, imports and isolated regression tests
-        run: |
-          python -m py_compile current_affairs.py education.py backfill.py
-          python -c "import current_affairs, education, backfill"
-          python -m unittest discover -s tests -v
-
-  publish:
-    needs: validate
-    if: github.event_name != 'push' && inputs.mode != 'validate' && inputs.mode != 'model-audit' && inputs.mode != 'model-smoke'
-    name: Publish current affairs to Firebase
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-
-    env:
-      PYTHONUNBUFFERED: "1"
-      ACENEWS_PUBLISH: "1"
-      ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
-      DEEP_AI_ENABLED: "true"
-      ACENEWS_EDUCATION_MAX_CALLS: "220"
-      IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
-      ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-
-      - name: Verify publisher
-        run: |
-          python -m py_compile current_affairs.py education.py backfill.py
-          python -m unittest discover -s tests -v
-
-      - name: Configure Firebase securely
-        env:
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          python - <<'PY'
-          import os
-          import json
-          from pathlib import Path
-
-          raw = os.environ.get(
-              "FIREBASE_SERVICE_ACCOUNT_JSON", ""
-          ).strip()
-
-          if not raw:
-              raise SystemExit("Firebase secret missing")
-
-          if not os.environ.get("ACENEWS_IMAGE_API_TOKEN"):
-              raise SystemExit("Image API token missing")
-
-          if not os.environ.get("GEMINI_API_KEY"):
-              raise SystemExit("Gemini API key missing")
-
-          data = json.loads(raw)
-
-          if data.get("project_id") != "acenews-a8c01":
-              raise SystemExit("Wrong Firebase project")
-
-          path = Path("firebase-service-account.json")
-          path.write_text(raw)
-          path.chmod(0o600)
-
-          print("Firebase verified: acenews-a8c01")
-          print("Image backend token configured")
-          PY
-
-      - name: Publish latest current affairs
-        if: inputs.mode != 'backfill-plan' && inputs.mode != 'image-check'
-        run: |
-          set -o pipefail
-          python -u current_affairs.py 2>&1 | tee publisher.log
-
-      - name: Retry missing article images and report coverage
-        if: inputs.mode != 'backfill-plan' && inputs.mode != 'image-check'
-        run: |
-          set -o pipefail
-          python -u repair_images.py --limit 150 2>&1 | tee -a publisher.log
-
-      - name: Verify live image pipeline without publishing news
-        if: inputs.mode == 'image-check'
-        run: python -u verify_image_pipeline.py
-
-      - name: Inspect bounded backfill plan (no writes or AI calls)
-        if: inputs.mode == 'backfill-plan'
-        run: python -u current_affairs.py --backfill --limit 5
-
-      - name: Publish diagnostics
-        if: always()
-        run: |
-          if test -f publisher.log; then
-            grep -E 'EDUCATION SUMMARY|TOTAL ARTICLES SAVED|Publication progress|IMAGE COVERAGE|RuntimeError' publisher.log >> "$GITHUB_STEP_SUMMARY" || true
-          fi
-
-      - name: Delete Firebase credentials
-        if: always()
-        run: |
-          rm -f firebase-service-account.json
-
-  model-audit:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'model-audit'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    steps:
-      - name: Download pinned model code for review without executing it
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          mkdir -p model-audit
-          python - <<'PYCODE'
-          import os, urllib.request, pathlib, hashlib, json
-          revision = '2cfd0a20057756d756bf3e53528f492afc52f91a'
-          names = ['config.json', 'configuration_indictrans.py', 'modeling_indictrans.py', 'tokenization_indictrans.py', 'tokenizer_config.json', 'generation_config.json']
-          hashes = {}
-          for name in names:
-              url = f'https://huggingface.co/ai4bharat/indictrans2-en-indic-dist-200M/resolve/{revision}/{name}'
-              req = urllib.request.Request(url, headers={'Authorization': 'Bearer '+os.environ['HF_TOKEN']})
-              data = urllib.request.urlopen(req, timeout=60).read()
-              pathlib.Path('model-audit', name).write_bytes(data)
-              hashes[name] = hashlib.sha256(data).hexdigest()
-          pathlib.Path('model-audit/hashes.json').write_text(json.dumps(hashes, indent=2))
-          print('Pinned model files downloaded for review; no model code executed.')
-          PYCODE
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pinned-model-code-review
-          path: model-audit/
-          retention-days: 3
-
-  model-smoke:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'model-smoke'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HF_HUB_CACHE: ${{ github.workspace }}/.cache/huggingface/hub
-      HF_HOME: ${{ github.workspace }}/.cache/hf-home
-      HF_HUB_DISABLE_TELEMETRY: '1'
-      ACENEWS_CPU_THREADS: '2'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
           cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install --require-hashes -r requirements.txt
+      - name: Isolated code, contract, image and workflow regression tests
+        run: |
+          python -m compileall -q -x '\.git|\.cache' .
+          python -m pytest -q --junitxml=reports/unit-tests.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-tests
+          path: reports/unit-tests.xml
+          retention-days: 14
+
+  publish:
+    needs: validate
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && inputs.mode != 'validate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      PYTHONUNBUFFERED: '1'
+      MODE: ${{ inputs.mode || 'publish' }}
+      LIMIT: ${{ inputs.article_limit || '50' }}
+      AFTER: ${{ inputs.after }}
+      ARTICLE_ID: ${{ inputs.article_id }}
+      MISSING_ONLY: ${{ inputs.missing_only }}
+      RETRY_FAILED: ${{ inputs.retry_failed }}
+      RESUME: ${{ inputs.resume }}
+      HF_HUB_CACHE: ${{ github.workspace }}/.cache/huggingface/hub
+      HF_HOME: ${{ github.workspace }}/.cache/hf-home
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      ACENEWS_CPU_THREADS: '2'
+      ACENEWS_TRANSLATION_BATCH: '4'
+      ACENEWS_TRANSLATION_BEAMS: '2'
+      DEEP_AI_ENABLED: 'true'
+      ACENEWS_EDUCATION_MAX_CALLS: '220'
+      IMAGE_BACKEND_BASE_URL: https://acenews-image-backend.onrender.com
+    steps:
+      - name: Stage 1 — checkout
+        uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
           cache-dependency-path: requirements-ai.txt
-      - run: python -m pip install --require-hashes -r requirements-ai.txt
-      - uses: actions/cache@v4
+      - name: Check existing secret presence without printing values
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os, json
+          names = ['HF_TOKEN']
+          if os.environ['MODE'] not in ('model-smoke','benchmark'):
+              names += ['FIREBASE_SERVICE_ACCOUNT_JSON']
+          if os.environ['MODE'] in ('publish','dry-run'):
+              names += ['GEMINI_API_KEY','ACENEWS_IMAGE_API_TOKEN']
+          missing = [name for name in names if not os.getenv(name)]
+          if missing: raise SystemExit('Missing configured secrets: '+', '.join(missing))
+          if os.getenv('FIREBASE_SERVICE_ACCOUNT_JSON'):
+              if json.loads(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON']).get('project_id') != 'acenews-a8c01':
+                  raise SystemExit('Wrong Firebase project')
+          print('Required existing secrets are present.')
+          PY
+      - name: Stage 2 — install hash-locked CPU dependencies
+        run: python -m pip install --require-hashes -r requirements-ai.txt
+      - name: Stage 3 — restore only the pinned model assets
         id: model-cache
+        uses: actions/cache@v4
         with:
           path: .cache/huggingface/hub/models--ai4bharat--indictrans2-en-indic-dist-200M
           key: ${{ runner.os }}-indictrans2-en-indic-dist-200M-2cfd0a20057756d756bf3e53528f492afc52f91a-v1
-      - name: Real CPU smoke test
-        run: python scripts/model_check.py
-      - name: Evidence
+      - name: Stage 4 — verify secure model access and reviewed code
+        if: env.MODE != 'backfill-plan' && env.MODE != 'image-check' && env.MODE != 'verify'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python -c 'from translation import model_snapshot; model_snapshot(); print("Pinned assets verified")'
+      - name: Stages 5–13 — scrape, normalize, translate, validate, prepare MCQs, verify images, publish, read back
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MISSING_ONLY" == 'true' ]]; then flags+=(--missing-only); fi
+          if [[ "$RETRY_FAILED" == 'true' ]]; then flags+=(--retry-failed); fi
+          if [[ "$RESUME" == 'true' ]]; then flags+=(--resume); fi
+          python -u scripts/run_job.py --mode "$MODE" --limit "$LIMIT" --after "$AFTER" --article-id "$ARTICLE_ID" "${flags[@]}" 2>&1 | tee publisher.log
+      - name: Preserve existing image repair operation
+        if: env.MODE == 'publish'
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
+        run: python -u repair_images.py --limit 150
+      - name: Publication and cache diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        env:
+          MODEL_CACHE_HIT: ${{ steps.model-cache.outputs.cache-hit }}
+        run: |
+          python - <<'PY'
+          import os, pathlib
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:
+              out.write('Model cache hit: '+os.getenv('MODEL_CACHE_HIT','false')+'\n\n')
+              for path in pathlib.Path('reports').glob('*.json'):
+                  out.write('### '+path.name+'\n```json\n'+path.read_text()[:30000]+'\n```\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: model-smoke
-          path: reports/
-          retention-days: 7
+          name: publication-evidence
+          path: |
+            reports/
+            publisher.log
+          retention-days: 14

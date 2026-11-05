@@ -255,40 +255,8 @@ CATEGORY_ORDER = [
 # ============================================================
 
 def initialize_firebase():
-
-    print()
-    print("=" * 80)
-    print("INITIALIZING FIREBASE")
-    print("=" * 80)
-
-    if not os.path.exists(
-        FIREBASE_SERVICE_ACCOUNT_FILE
-    ):
-        raise FileNotFoundError(
-            "\nFirebase service-account JSON was not found.\n\n"
-            f"Expected file:\n"
-            f"{os.path.abspath(FIREBASE_SERVICE_ACCOUNT_FILE)}\n\n"
-            "Download the Firebase Admin SDK private key from:\n"
-            "Firebase Console → Project Settings → Service Accounts\n"
-        )
-
-    # Prevent initializing Firebase more than once.
-    if not firebase_admin._apps:
-
-        cred = credentials.Certificate(
-            FIREBASE_SERVICE_ACCOUNT_FILE
-        )
-
-        firebase_admin.initialize_app(
-            cred
-        )
-
-    db = firestore.client()
-
-    print("Firebase initialized successfully.")
-    print("Firestore collection:", FIRESTORE_COLLECTION)
-
-    return db
+    from firebase_auth import initialize
+    return initialize()
 
 
 # ============================================================
@@ -309,6 +277,8 @@ CANDIDATE_POOL = 280
 
 # News older than this will be ignored
 MAX_AGE_DAYS = 3
+EXISTING_DB = None
+PIPELINE_READS = 0
 
 
 # Request timeout
@@ -3435,7 +3405,7 @@ def request_gemini_with_fallback(
                         )
 
                         last_error = (
-                            response.text[:300]
+                            'provider_http_' + str(response.status_code)
                         )
 
                         break
@@ -3460,7 +3430,7 @@ def request_gemini_with_fallback(
                 if status_code == 404:
 
                     last_error = (
-                        response.text[:300]
+                        'provider_http_' + str(response.status_code)
                     )
 
                     mark_gemini_model_unavailable(
@@ -3486,7 +3456,7 @@ def request_gemini_with_fallback(
                 ):
 
                     last_error = (
-                        response.text[:300]
+                        'provider_http_' + str(response.status_code)
                     )
 
                     if (
@@ -3543,7 +3513,7 @@ def request_gemini_with_fallback(
                 # ------------------------------------------------
 
                 last_error = (
-                    response.text[:300]
+                    'provider_http_' + str(response.status_code)
                 )
 
                 print(
@@ -4511,6 +4481,15 @@ def process_article(
         brief
     )
 
+    # Retain original extraction as evidence; unchanged source avoids repeat Gemini/image work.
+    global PIPELINE_READS
+    material_hash = hashlib.sha256((title + '\n' + source_material).encode()).hexdigest()
+    if EXISTING_DB is not None:
+        previous = EXISTING_DB.collection(FIRESTORE_COLLECTION).document(create_document_id(article)).get().to_dict() or {}
+        PIPELINE_READS += 1
+        if previous.get('source_material_hash') == material_hash and previous.get('content'):
+            return {**previous, '_quality_pass': True, '_reject_reasons': []}
+
     deep = generate_deep_explanation(
         title,
         source,
@@ -4553,6 +4532,8 @@ def process_article(
     processed = {
 
         "title": title,
+        "source_text": source_material,
+        "source_material_hash": material_hash,
 
         "source": source,
 
@@ -5553,7 +5534,8 @@ def create_document_id(
 
 def save_articles_to_firestore(
     db,
-    articles
+    articles,
+    dry_run=False,
 ):
 
     print()
@@ -5576,7 +5558,13 @@ def save_articles_to_firestore(
     from education import Generator, publish
     import logging
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    generator = Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
+    from translation import TranslationService, TranslationCache
+    from pipeline_state import canonical_url, write_summary, record_success
+    from publication import validate_payload
+    started = time.perf_counter()
+    cache = TranslationCache(db, writable=not dry_run)
+    generator = Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY),
+                          translator=TranslationService(cache=cache))
     total_saved = 0
     ready_count = 0
 
@@ -5595,7 +5583,10 @@ def save_articles_to_firestore(
         # ----------------------------------------------------
 
         firestore_data = {
-
+            "source_text": article.get("source_text", ""),
+            "source_material_hash": article.get("source_material_hash", ""),
+            "datetime": article.get("datetime"),
+            "canonical_url": canonical_url(article.get("link", "")),
             "title": article.get(
                 "title",
                 ""
@@ -5748,7 +5739,14 @@ def save_articles_to_firestore(
                 if key.startswith("image_") or key == "photo_id":
                     firestore_data.pop(key, None)
 
-        status = publish(db, document_ref, firestore_data, generator)
+        if dry_run:
+            old = document_ref.get().to_dict() or {}
+            metadata, questions = generator.enrich(firestore_data, old)
+            validate_payload({**firestore_data, **metadata}, questions)
+            status = metadata['quiz_status']
+            generator.stats['dry_run_articles'] += 1
+        else:
+            status = publish(db, document_ref, firestore_data, generator)
         if status != "concurrent_skipped":
             total_saved += 1
         if status == "ready":
@@ -5756,8 +5754,15 @@ def save_articles_to_firestore(
         print("Publication progress:", total_saved, "/", len(articles), "quiz:", status)
 
     print("EDUCATION SUMMARY:", json.dumps(dict(generator.stats), sort_keys=True))
-    if total_saved and ready_count == 0:
-        raise RuntimeError("Articles preserved, but no quizzes are ready; inspect education diagnostics")
+    summary = {'mode': 'dry-run' if dry_run else 'publish', 'articles': total_saved,
+               'quiz_ready': ready_count, 'stats': dict(generator.stats),
+               'translation': dict(generator.translator.stats), 'cache': dict(cache.stats),
+               'scrape_document_reads': PIPELINE_READS, 'seconds': time.perf_counter()-started}
+    write_summary(summary)
+    if not dry_run and total_saved and not generator.stats['translation_failures'] and not generator.stats['last_good_preserved']:
+        record_success(db, summary)
+    if generator.stats['translation_failures'] or generator.stats['last_good_preserved']:
+        raise RuntimeError('translation_validation_incomplete; previous publications preserved')
 
     print()
     print(
@@ -5780,6 +5785,7 @@ def save_articles_to_firestore(
 # ============================================================
 
 def main():
+    global EXISTING_DB, MAX_AGE_DAYS
 
     print()
     print("#" * 80)
@@ -5875,6 +5881,14 @@ def main():
     # ========================================================
 
     db = initialize_firebase()
+    EXISTING_DB = db
+    from pipeline_state import freshness
+    state = freshness(db)
+    MAX_AGE_DAYS = state['catch_up_days']
+    print('PUBLICATION FRESHNESS:', json.dumps(state))
+    # Verify model availability before any scrape/enrichment/publication side effects.
+    from translation import shared_engine
+    shared_engine()
 
     all_articles = []
 
@@ -6453,19 +6467,16 @@ def main():
 
 
 
-    if os.getenv("ACENEWS_PUBLISH", "0") != "1":
-        print("DRY RUN: Firestore upload skipped.")
-        return
+    dry_run = os.getenv("ACENEWS_PUBLISH", "0") != "1"
+    if not processed_articles:
+        raise RuntimeError('no_eligible_articles; freshness not advanced')
 
 
     # ========================================================
     # SAVE TO FIRESTORE
     # ========================================================
 
-    save_articles_to_firestore(
-        db,
-        processed_articles
-    )
+    save_articles_to_firestore(db, processed_articles, dry_run=dry_run)
 
     # ========================================================
     # DISPLAY
@@ -6590,15 +6601,26 @@ def main():
 
 if __name__ == "__main__":
 
+    from security import install_redaction
+    install_redaction()
     import argparse
     parser = argparse.ArgumentParser(description="AceNews publisher and bounded education repair")
     parser.add_argument("--backfill", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="Run full enrichment with zero Firestore writes")
+    parser.add_argument("--article-id", action="append", default=[])
+    parser.add_argument("--missing-only", action="store_true")
+    parser.add_argument("--retry-failed", action="store_true")
+    parser.add_argument("--revalidate", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--after", default="", help="Resume after this document ID")
     parser.add_argument("--apply", action="store_true", help="Apply a previously reviewed backfill plan")
     args = parser.parse_args()
+    if args.dry_run: os.environ['ACENEWS_PUBLISH'] = '0'
     if args.backfill:
         from backfill import run
-        run(initialize_firebase(), request_gemini_with_fallback, bool(GEMINI_API_KEY), args.limit, args.after, args.apply)
+        run(initialize_firebase(), request_gemini_with_fallback, bool(GEMINI_API_KEY), args.limit, args.after, args.apply and not args.dry_run,
+            article_ids=args.article_id, missing_only=args.missing_only, retry_failed=args.retry_failed,
+            revalidate=args.revalidate, resume=args.resume)
     else:
         main()
