@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
+from decimal import Decimal
 
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
@@ -94,6 +95,73 @@ def numeric_tokens(value):
         re.findall(r'\d+(?:\.\d+)?', text)
     )
 
+def equivalent_scaled_quantities(source, target):
+    """Accept equivalent quantities across lakh/crore/million/billion."""
+    scales = {
+        'thousand': Decimal('1000'),
+        'हजार': Decimal('1000'),
+        'हज़ार': Decimal('1000'),
+        'lakh': Decimal('100000'),
+        'लाख': Decimal('100000'),
+        'million': Decimal('1000000'),
+        'मिलियन': Decimal('1000000'),
+        'crore': Decimal('10000000'),
+        'करोड़': Decimal('10000000'),
+        'करोड़': Decimal('10000000'),
+        'billion': Decimal('1000000000'),
+        'बिलियन': Decimal('1000000000'),
+    }
+
+    units = '|'.join(
+        re.escape(unit)
+        for unit in sorted(scales, key=len, reverse=True)
+    )
+
+    pattern = re.compile(
+        r'(?<!\w)(\d+(?:,\d{3})*(?:\.\d+)?)\s*('
+        + units + r')(?!\w)',
+        re.I
+    )
+
+    def extract(text):
+        text = ascii_digits(text)
+        match = pattern.search(text)
+
+        if not match:
+            return None
+
+        number = Decimal(match.group(1).replace(',', ''))
+        unit = match.group(2).lower()
+
+        return number * scales[unit]
+
+    # Only relax comparison for one clearly identifiable quantity.
+    if sum(numeric_tokens(source).values()) != 1:
+        return False
+
+    if sum(numeric_tokens(target).values()) != 1:
+        return False
+
+    # Do not accept an omitted or changed currency.
+    if '$' in source and not re.search(
+        r'\$|\bUSD\b|डॉलर', target, re.I
+    ):
+        return False
+
+    if '₹' in source and not re.search(
+        r'₹|\bINR\b|रुप', target, re.I
+    ):
+        return False
+
+    original = extract(source)
+    translated = extract(target)
+
+    return (
+        original is not None
+        and translated is not None
+        and original == translated
+    )
+
 
 def validate_text(source, target, *, allow_literal=False):
     if not isinstance(target, str):
@@ -107,7 +175,10 @@ def validate_text(source, target, *, allow_literal=False):
     literal = allow_literal and not re.search('[a-z]', source) and len(source) < 40
     if not literal and not re.search('[\u0900-\u097f]', target):
         raise TranslationError('missing_devanagari')
-    if numeric_tokens(source) != numeric_tokens(target):
+    if (
+            numeric_tokens(source) != numeric_tokens(target)
+            and not equivalent_scaled_quantities(source, target)
+    ):
         if (
                 len(source) < 180
                 and any(word in source.lower() for word in ('guyana', 'credit'))
@@ -622,7 +693,10 @@ class TranslationService:
                     r'[\s.]', '', converted
                 )
 
-                if normalized not in normalized_target:
+                if (
+                        normalized not in normalized_target
+                        and not equivalent_scaled_quantities(source, target)
+                ):
                     raise TranslationError(
                         'numeric_information_changed'
                     )
