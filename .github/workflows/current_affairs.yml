@@ -7,7 +7,7 @@ on:
         description: "Publish, validate code only, or inspect a read-only backfill plan"
         type: choice
         default: publish
-        options: [publish, validate, backfill-plan, image-check]
+        options: [publish, validate, backfill-plan, image-check, model-audit]
       article_limit:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
@@ -46,7 +46,7 @@ jobs:
 
   publish:
     needs: validate
-    if: github.event_name != 'push' && inputs.mode != 'validate'
+    if: github.event_name != 'push' && inputs.mode != 'validate' && inputs.mode != 'model-audit'
     name: Publish current affairs to Firebase
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -146,3 +146,33 @@ jobs:
         if: always()
         run: |
           rm -f firebase-service-account.json
+
+  model-audit:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'model-audit'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download pinned model code for review without executing it
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          mkdir -p model-audit
+          python - <<'PYCODE'
+          import os, urllib.request, pathlib, hashlib, json
+          revision = '2cfd0a20057756d756bf3e53528f492afc52f91a'
+          names = ['config.json', 'configuration_indictrans.py', 'modeling_indictrans.py', 'tokenization_indictrans.py', 'tokenizer_config.json', 'generation_config.json']
+          hashes = {}
+          for name in names:
+              url = f'https://huggingface.co/ai4bharat/indictrans2-en-indic-dist-200M/resolve/{revision}/{name}'
+              req = urllib.request.Request(url, headers={'Authorization': 'Bearer '+os.environ['HF_TOKEN']})
+              data = urllib.request.urlopen(req, timeout=60).read()
+              pathlib.Path('model-audit', name).write_bytes(data)
+              hashes[name] = hashlib.sha256(data).hexdigest()
+          pathlib.Path('model-audit/hashes.json').write_text(json.dumps(hashes, indent=2))
+          print('Pinned model files downloaded for review; no model code executed.')
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-model-code-review
+          path: model-audit/
+          retention-days: 3
