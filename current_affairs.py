@@ -6,6 +6,7 @@ import time
 import json
 import os
 import hashlib
+import random
 
 from bs4 import BeautifulSoup
 from datetime import datetime
@@ -85,10 +86,38 @@ GEMINI_MODELS = [
 ]
 
 
-# Same retry philosophy as GeminiHelper.java.
-GEMINI_MAX_ATTEMPTS_PER_MODEL = 3
+def configured_int(name, default, minimum, maximum):
+    """Read bounded operational limits without claiming provider quota values."""
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return max(minimum, min(maximum, value))
 
-GEMINI_INITIAL_RETRY_DELAY_SECONDS = 0.9
+
+def configured_float(name, default, minimum, maximum):
+    try:
+        value = float(os.getenv(name, str(default)))
+    except ValueError:
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+# These are conservative per-run safeguards. Operators set values from the
+# actual Google AI project; they are deliberately not asserted as free-tier RPM
+# or daily-quota facts.
+GEMINI_MAX_ATTEMPTS_PER_MODEL = configured_int(
+    'ACENEWS_GEMINI_MAX_ATTEMPTS_PER_MODEL', 2, 1, 3)
+GEMINI_MAX_REQUESTS_PER_RUN = configured_int(
+    'ACENEWS_GEMINI_MAX_REQUESTS_PER_RUN', 12, 1, 500)
+GEMINI_MAX_INPUT_TOKENS_PER_RUN = configured_int(
+    'ACENEWS_GEMINI_MAX_INPUT_TOKENS_PER_RUN', 48000, 1000, 1_000_000)
+GEMINI_INITIAL_RETRY_DELAY_SECONDS = configured_float(
+    'ACENEWS_GEMINI_INITIAL_RETRY_DELAY_SECONDS', 1.0, 0.1, 30.0)
+GEMINI_MAX_RETRY_AFTER_SECONDS = configured_float(
+    'ACENEWS_GEMINI_MAX_RETRY_AFTER_SECONDS', 30.0, 0.0, 300.0)
+GEMINI_MIN_REQUEST_INTERVAL_SECONDS = configured_float(
+    'ACENEWS_GEMINI_MIN_REQUEST_INTERVAL_SECONDS', 0.5, 0.0, 30.0)
 
 GEMINI_RETRYABLE_STATUS_CODES = {
     408,
@@ -114,10 +143,14 @@ GEMINI_RETRYABLE_STATUS_CODES = {
 #     -> backend directly tries the next fallback
 #     -> after cooldown, 3.6 is tested again
 #
-GEMINI_CIRCUIT_FAILURE_THRESHOLD = 2
-GEMINI_CIRCUIT_SKIP_CALLS = 12
+GEMINI_CIRCUIT_FAILURE_THRESHOLD = configured_int(
+    'ACENEWS_GEMINI_CIRCUIT_FAILURE_THRESHOLD', 1, 1, 5)
+GEMINI_CIRCUIT_SKIP_CALLS = configured_int(
+    'ACENEWS_GEMINI_CIRCUIT_SKIP_CALLS', 12, 1, 100)
 
 GEMINI_CIRCUIT_STATE = {}
+GEMINI_REQUEST_STATE = {}
+GEMINI_GLOBAL_CIRCUIT = {}
 
 DEEP_AI_ENABLED = (
     os.getenv(
@@ -3136,6 +3169,90 @@ def parse_json_response(
 # GEMINI MODEL FALLBACK / RETRY
 # ============================================================
 
+def reset_gemini_runtime_state():
+    """Initialise run-local quota state; used once per process and by unit tests."""
+    GEMINI_CIRCUIT_STATE.clear()
+    GEMINI_REQUEST_STATE.clear()
+    GEMINI_REQUEST_STATE.update({
+        'requests': 0,
+        'estimated_input_tokens': 0,
+        'request_budget_skips': 0,
+        'input_budget_skips': 0,
+        'global_circuit_skips': 0,
+        'http_429': 0,
+        'http_503': 0,
+        'retry_after_seconds': 0.0,
+    })
+    GEMINI_GLOBAL_CIRCUIT.clear()
+    GEMINI_GLOBAL_CIRCUIT.update({'open': False, 'reason': ''})
+
+
+reset_gemini_runtime_state()
+
+
+def gemini_event(event, **details):
+    """GitHub Actions-friendly structured event with no request bodies or secrets."""
+    payload = {'event': event, **details}
+    print('GEMINI_EVENT:', json.dumps(payload, sort_keys=True))
+
+
+def estimate_gemini_input_tokens(payload):
+    """A conservative local estimate used only for a configurable run budget."""
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    return max(1, (len(encoded) + 3) // 4)
+
+
+def gemini_runtime_summary():
+    return {
+        **dict(GEMINI_REQUEST_STATE),
+        'global_circuit_open': bool(GEMINI_GLOBAL_CIRCUIT.get('open')),
+        'global_circuit_reason': GEMINI_GLOBAL_CIRCUIT.get('reason', ''),
+        'max_requests_per_run': GEMINI_MAX_REQUESTS_PER_RUN,
+        'max_input_tokens_per_run': GEMINI_MAX_INPUT_TOKENS_PER_RUN,
+    }
+
+
+def reserve_gemini_request(payload):
+    """Reserve one actual provider call or return a safe reason to skip it."""
+    estimate = estimate_gemini_input_tokens(payload)
+    if GEMINI_REQUEST_STATE['requests'] >= GEMINI_MAX_REQUESTS_PER_RUN:
+        GEMINI_REQUEST_STATE['request_budget_skips'] += 1
+        return False, 'gemini_request_budget_exhausted'
+    if GEMINI_REQUEST_STATE['estimated_input_tokens'] + estimate > GEMINI_MAX_INPUT_TOKENS_PER_RUN:
+        GEMINI_REQUEST_STATE['input_budget_skips'] += 1
+        return False, 'gemini_input_budget_exhausted'
+    GEMINI_REQUEST_STATE['requests'] += 1
+    GEMINI_REQUEST_STATE['estimated_input_tokens'] += estimate
+    return True, ''
+
+
+def parse_retry_after(response):
+    headers = getattr(response, 'headers', {}) or {}
+    value = headers.get('Retry-After') if hasattr(headers, 'get') else None
+    try:
+        delay = float(value)
+    except (TypeError, ValueError):
+        return None
+    return delay if delay >= 0 else None
+
+
+def open_gemini_global_circuit(reason, retry_after=None):
+    GEMINI_GLOBAL_CIRCUIT.update({'open': True, 'reason': reason})
+    if retry_after is not None:
+        GEMINI_REQUEST_STATE['retry_after_seconds'] = max(
+            GEMINI_REQUEST_STATE['retry_after_seconds'], retry_after)
+    gemini_event('global_circuit_opened', reason=reason, retry_after_seconds=retry_after)
+
+
+def throttle_gemini_model(model):
+    state = get_gemini_circuit_state(model)
+    previous = state.get('last_request_at')
+    if previous is not None:
+        wait = GEMINI_MIN_REQUEST_INTERVAL_SECONDS - (time.monotonic() - previous)
+        if wait > 0:
+            time.sleep(wait)
+    state['last_request_at'] = time.monotonic()
+
 def get_enabled_gemini_models():
     """
     Returns the configured model chain with blanks/duplicates removed
@@ -3163,9 +3280,7 @@ def get_enabled_gemini_models():
     return models
 
 
-def get_gemini_retry_delay(
-    attempt_index
-):
+def get_gemini_retry_delay(attempt_index, retry_after=None):
     """
     Exponential backoff:
     attempt 0 -> 0.9s
@@ -3173,12 +3288,9 @@ def get_gemini_retry_delay(
     attempt 2 -> 3.6s
     """
 
-    return (
-        GEMINI_INITIAL_RETRY_DELAY_SECONDS
-        * (
-            2 ** attempt_index
-        )
-    )
+    if retry_after is not None:
+        return retry_after
+    return GEMINI_INITIAL_RETRY_DELAY_SECONDS * (2 ** attempt_index) * random.uniform(.8, 1.2)
 
 
 def get_gemini_circuit_state(
@@ -3317,292 +3429,97 @@ def mark_gemini_capacity_failure(
 def request_gemini_with_fallback(
     payload
 ):
-    """
-    Mirrors the fallback strategy used in GeminiHelper.java:
-
-    - 404: model unavailable -> immediately move to next model.
-    - 408/429/500/502/503/504: retry the same model.
-    - network timeout/connection failure: retry the same model.
-    - 400/401/403 and other hard client errors: stop immediately.
-    - after retry exhaustion: move to the next model.
-    """
-
+    """Use bounded, quota-aware fallback without multiplying a 429 across models."""
     if not GEMINI_API_KEY:
-
-        print(
-            "Gemini API key is missing."
-        )
-
-        return None, None
+        gemini_event('unavailable', reason='missing_api_key')
+        return None, 'missing_api_key'
+    if GEMINI_GLOBAL_CIRCUIT.get('open'):
+        GEMINI_REQUEST_STATE['global_circuit_skips'] += 1
+        return None, 'gemini_global_circuit_' + GEMINI_GLOBAL_CIRCUIT['reason']
 
     models = get_enabled_gemini_models()
-
     if not models:
+        gemini_event('unavailable', reason='no_configured_models')
+        return None, 'no_configured_models'
 
-        print(
-            "No Gemini models are configured."
-        )
-
-        return None, None
-
-    last_error = ""
-
+    last_error = 'gemini_models_unavailable'
     for model in models:
-
-        if should_skip_gemini_model(
-            model
-        ):
+        if should_skip_gemini_model(model):
             continue
-
-        endpoint = (
-            "https://generativelanguage.googleapis.com/"
-            "v1beta/models/"
-            + model
-            + ":generateContent"
-        )
-
-        for attempt in range(
-            GEMINI_MAX_ATTEMPTS_PER_MODEL
-        ):
-
+        endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent'
+        for attempt in range(GEMINI_MAX_ATTEMPTS_PER_MODEL):
+            reserved, reason = reserve_gemini_request(payload)
+            if not reserved:
+                gemini_event('request_skipped', reason=reason, model=model)
+                return None, reason
             try:
-
+                throttle_gemini_model(model)
                 response = requests.post(
                     endpoint,
-                    headers={
-                        "Content-Type":
-                            "application/json",
-
-                        "x-goog-api-key":
-                            GEMINI_API_KEY,
-                    },
-                    json=payload,
-                    timeout=40
+                    headers={'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY},
+                    json=payload, timeout=40,
                 )
-
-                status_code = (
-                    response.status_code
-                )
-
-                # ------------------------------------------------
-                # SUCCESS
-                # ------------------------------------------------
-
-                if (
-                    status_code >= 200
-                    and status_code < 300
-                ):
-
+                status_code = response.status_code
+                if 200 <= status_code < 300:
                     try:
-
                         data = response.json()
-
                     except ValueError:
-
-                        print(
-                            "Gemini returned invalid JSON:",
-                            model
-                        )
-
-                        last_error = (
-                            'provider_http_' + str(response.status_code)
-                        )
-
+                        last_error = 'provider_invalid_json'
+                        gemini_event('invalid_json', model=model)
                         break
-
-                    mark_gemini_success(
-                        model
-                    )
-
-                    print(
-                        "Gemini success:",
-                        model
-                    )
-
+                    mark_gemini_success(model)
+                    gemini_event('success', model=model, attempt=attempt + 1)
                     return data, model
 
-                # ------------------------------------------------
-                # MODEL UNAVAILABLE
-                # Same behaviour as GeminiHelper.java: do not
-                # waste retries; move immediately to fallback.
-                # ------------------------------------------------
-
+                last_error = 'provider_http_' + str(status_code)
+                if status_code == 429:
+                    retry_after = parse_retry_after(response)
+                    GEMINI_REQUEST_STATE['http_429'] += 1
+                    # Rate limits are commonly project scoped. Stop this run instead
+                    # of consuming the same quota through every configured model.
+                    open_gemini_global_circuit(last_error, retry_after)
+                    return None, last_error
                 if status_code == 404:
-
-                    last_error = (
-                        'provider_http_' + str(response.status_code)
-                    )
-
-                    mark_gemini_model_unavailable(
-                        model
-                    )
-
-                    print(
-                        "Gemini model unavailable:",
-                        model,
-                        "-> disabled for this run; trying fallback"
-                    )
-
+                    mark_gemini_model_unavailable(model)
+                    gemini_event('model_unavailable', model=model)
                     break
-
-                # ------------------------------------------------
-                # TEMPORARY / CAPACITY ERROR
-                # Retry current model with exponential backoff.
-                # ------------------------------------------------
-
-                if (
-                    status_code
-                    in GEMINI_RETRYABLE_STATUS_CODES
-                ):
-
-                    last_error = (
-                        'provider_http_' + str(response.status_code)
-                    )
-
-                    if (
-                        attempt
-                        <
-                        GEMINI_MAX_ATTEMPTS_PER_MODEL - 1
-                    ):
-
-                        delay = (
-                            get_gemini_retry_delay(
-                                attempt
-                            )
-                        )
-
-                        print(
-                            "Gemini temporary error:",
-                            status_code,
-                            "| model:",
-                            model,
-                            "| attempt:",
-                            attempt + 1,
-                            "/",
-                            GEMINI_MAX_ATTEMPTS_PER_MODEL,
-                            "| retrying in",
-                            round(
-                                delay,
-                                1
-                            ),
-                            "seconds"
-                        )
-
-                        time.sleep(
-                            delay
-                        )
-
+                if status_code in GEMINI_RETRYABLE_STATUS_CODES:
+                    if status_code == 503:
+                        GEMINI_REQUEST_STATE['http_503'] += 1
+                    retry_after = parse_retry_after(response)
+                    if retry_after is not None and retry_after > GEMINI_MAX_RETRY_AFTER_SECONDS:
+                        open_gemini_global_circuit('retry_after_exceeds_run_limit', retry_after)
+                        return None, last_error
+                    if attempt < GEMINI_MAX_ATTEMPTS_PER_MODEL - 1:
+                        delay = get_gemini_retry_delay(attempt, retry_after)
+                        gemini_event('retrying', model=model, status_code=status_code,
+                                     attempt=attempt + 1, delay_seconds=round(delay, 3))
+                        time.sleep(delay)
                         continue
-
-                    mark_gemini_capacity_failure(
-                        model
-                    )
-
-                    print(
-                        "Gemini retries exhausted:",
-                        model,
-                        "-> trying fallback"
-                    )
-
+                    mark_gemini_capacity_failure(model)
+                    gemini_event('model_retries_exhausted', model=model, status_code=status_code)
                     break
 
-                # ------------------------------------------------
-                # HARD CLIENT / AUTH ERROR
-                # Trying a different model normally will not fix
-                # an invalid key or malformed request.
-                # ------------------------------------------------
-
-                last_error = (
-                    'provider_http_' + str(response.status_code)
-                )
-
-                print(
-                    "Gemini non-retryable error:",
-                    status_code,
-                    "| model:",
-                    model,
-                    "|",
-                    last_error
-                )
-
-                return None, None
-
-            except requests.RequestException as error:
-
-                last_error = str(
-                    error
-                )
-
-                if (
-                    attempt
-                    <
-                    GEMINI_MAX_ATTEMPTS_PER_MODEL - 1
-                ):
-
-                    delay = (
-                        get_gemini_retry_delay(
-                            attempt
-                        )
-                    )
-
-                    print(
-                        "Gemini network error:",
-                        model,
-                        "| attempt:",
-                        attempt + 1,
-                        "/",
-                        GEMINI_MAX_ATTEMPTS_PER_MODEL,
-                        "| retrying in",
-                        round(
-                            delay,
-                            1
-                        ),
-                        "seconds"
-                    )
-
-                    time.sleep(
-                        delay
-                    )
-
+                gemini_event('non_retryable_error', model=model, status_code=status_code)
+                return None, last_error
+            except requests.RequestException:
+                last_error = 'provider_network_error'
+                if attempt < GEMINI_MAX_ATTEMPTS_PER_MODEL - 1:
+                    delay = get_gemini_retry_delay(attempt)
+                    gemini_event('retrying_network', model=model, attempt=attempt + 1,
+                                 delay_seconds=round(delay, 3))
+                    time.sleep(delay)
                     continue
-
-                mark_gemini_capacity_failure(
-                    model
-                )
-
-                print(
-                    "Gemini network retries exhausted:",
-                    model,
-                    "-> trying fallback"
-                )
-
+                mark_gemini_capacity_failure(model)
+                gemini_event('model_retries_exhausted', model=model, reason=last_error)
                 break
-
             except Exception as error:
+                gemini_event('unexpected_client_error', model=model,
+                             error_type=type(error).__name__)
+                return None, 'provider_client_error'
 
-                # Unexpected code/parsing failure. Do not hide it behind
-                # repeated requests.
-                print(
-                    "Gemini unexpected error:",
-                    model,
-                    "|",
-                    error
-                )
-
-                return None, None
-
-    print(
-        "All Gemini models failed."
-    )
-
-    if last_error:
-
-        print(
-            "Last Gemini error:",
-            last_error[:300]
-        )
-
-    return None, None
+    gemini_event('all_models_unavailable', reason=last_error)
+    return None, last_error
 
 
 DEEP_EXPLANATION_RESPONSE_SCHEMA = {
@@ -5741,7 +5658,9 @@ def save_articles_to_firestore(
 
         if dry_run:
             old = document_ref.get().to_dict() or {}
-            metadata, questions = generator.enrich(firestore_data, old)
+            metadata, questions = generator.enrich(
+                firestore_data, old, article_id=document_id,
+            )
             validate_payload({**firestore_data, **metadata}, questions)
             status = metadata['quiz_status']
             generator.stats['dry_run_articles'] += 1
@@ -5753,9 +5672,15 @@ def save_articles_to_firestore(
             ready_count += 1
         print("Publication progress:", total_saved, "/", len(articles), "quiz:", status)
 
-    print("EDUCATION SUMMARY:", json.dumps(dict(generator.stats), sort_keys=True))
+    translation_diagnostics = generator.translation_failure_summary()
+    print("EDUCATION SUMMARY:", json.dumps({
+        'stats': dict(generator.stats),
+        'translation_failures': translation_diagnostics,
+    }, sort_keys=True))
     summary = {'mode': 'dry-run' if dry_run else 'publish', 'articles': total_saved,
                'quiz_ready': ready_count, 'stats': dict(generator.stats),
+               'translation_failures': translation_diagnostics,
+               'gemini': gemini_runtime_summary(),
                'translation': dict(generator.translator.stats), 'cache': dict(cache.stats),
                'scrape_document_reads': PIPELINE_READS, 'seconds': time.perf_counter()-started}
     write_summary(summary)
@@ -5830,6 +5755,14 @@ def main():
             "failed model requests -> skip",
             GEMINI_CIRCUIT_SKIP_CALLS,
             "requests"
+        )
+
+        print(
+            "GEMINI RUN BUDGET:",
+            GEMINI_MAX_REQUESTS_PER_RUN,
+            "requests /",
+            GEMINI_MAX_INPUT_TOKENS_PER_RUN,
+            "estimated input tokens"
         )
 
     if (

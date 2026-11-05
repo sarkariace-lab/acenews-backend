@@ -22,6 +22,11 @@ class MarkerLossOnceEngine(Engine):
             return ['समाचार '*max(30,len(text.split())) for text in texts]
         return [' '.join(word if word.startswith('@ACENEWSPROTECT') or re.fullmatch(r'\d+(?:[.,:/-]\d+)*%?[.!?,;:]*',word) else 'समाचार' for word in text.split())+' है。' for text in texts]
 
+class MarkerLossAlwaysEngine(Engine):
+    def translate_batch(self, texts):
+        self.calls.append(texts)
+        return ['समाचार ' * max(40, len(text.split())) for text in texts]
+
 class TranslationTests(unittest.TestCase):
     def test_language_codes(self):
         self.assertEqual((SOURCE_LANGUAGE,TARGET_LANGUAGE),('eng_Latn','hin_Deva'))
@@ -88,6 +93,20 @@ class TranslationTests(unittest.TestCase):
         self.assertGreaterEqual(service.stats['bounded_retries'],1)
         self.assertGreater(engine.calls_count,1)
         self.assertEqual(validate_text(source,result),result)
+    def test_field_diagnostic_keeps_list_index_and_retry_context(self):
+        source=' '.join('Narendra Modi reviewed rural public services and regional programmes.' for _ in range(40))
+        with self.assertRaises(TranslationError) as caught:
+            TranslationService(MarkerLossAlwaysEngine()).fields({
+                'key_facts': ['The policy was approved.', source],
+            })
+        error=caught.exception
+        self.assertEqual(error.code,'protected_entity_lost_or_repeated')
+        self.assertEqual(error.field,'key_facts')
+        self.assertEqual(error.list_index,1)
+        self.assertEqual(error.phase,'entity_restoration')
+        self.assertTrue(error.retry_attempted)
+        self.assertGreaterEqual(error.retry_depth,1)
+        self.assertGreater(error.protected_entities,0)
     def test_failed_batch_never_caches_partial_field(self):
         engine=Engine();engine.translate_batch=lambda _:['']
         service=TranslationService(engine)

@@ -37,6 +37,13 @@ class FixtureTranslator:
         return {k:[self.translate(v) for v in value] if isinstance(value,list) else self.translate(value)
                 for k,value in values.items()}
 
+class FailingDiagnosticTranslator(FixtureTranslator):
+    def fields(self, values):
+        error=TranslationError('numeric_information_changed', phase='field_validation',
+                               retry_attempted=True, retry_depth=1, protected_entities=3)
+        error.field='key_facts';error.list_index=1
+        raise error
+
 def editorial_source_fixture():
     statements=[
         'The national council selected Alpha as its administrative headquarters after a yearlong review of regional service requirements.',
@@ -186,6 +193,22 @@ class EducationTest(unittest.TestCase):
     def test_insufficient_source(self):
         g=FakeGenerator();g.quiz=lambda _:None
         meta,qs=g.enrich(self.a);self.assertEqual(meta['quiz_status'],'pending_review');self.assertEqual(meta['quiz_question_count'],0)
+    def test_translation_failure_diagnostic_is_safe_and_field_specific(self):
+        g=Generator(lambda _:self.fail('Gemini must not be called'),enabled=False,
+                    translator=FailingDiagnosticTranslator())
+        meta,qs=g.enrich(self.a,article_id='stable-article-123')
+        diagnostic=meta['translation_diagnostic']
+        self.assertIsNone(qs)
+        self.assertEqual(meta['translation_status'],'failed')
+        self.assertEqual(meta['translation_error'],'numeric_information_changed')
+        self.assertEqual(diagnostic['article_id'],'stable-article-123')
+        self.assertEqual(diagnostic['category'],'Science')
+        self.assertEqual(diagnostic['field'],'key_facts')
+        self.assertEqual(diagnostic['list_index'],1)
+        self.assertEqual(diagnostic['phase'],'field_validation')
+        self.assertTrue(diagnostic['retry_attempted'])
+        self.assertEqual(g.translation_failure_summary()['by_error_code'],
+                         {'numeric_information_changed':1})
     def test_gemini_editorial_questions_are_reviewed_and_bilingual(self):
         source=editorial_source_fixture();article={**self.a,'source_text':source}
         responses=[gemini_response({'questions':editorial_questions_fixture(source)}),gemini_response({'supported':[True]*5})]

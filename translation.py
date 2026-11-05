@@ -14,7 +14,7 @@ from pathlib import Path
 
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
-VERSION = 'indictrans2-cpu-v3.0.1'
+VERSION = 'indictrans2-cpu-v3.0.2'
 SOURCE_LANGUAGE, TARGET_LANGUAGE = 'eng_Latn', 'hin_Deva'
 EDITORIAL_HEADINGS = {'WHAT HAPPENED', 'BACKGROUND / CONTEXT', 'KEY FACTS', 'WHY IT MATTERS', 'EXAM RELEVANCE', 'QUICK REVISION'}
 MAX_CUSTOM_PROTECTIONS = 6
@@ -34,7 +34,40 @@ ASSETS = ['config.json', 'configuration_indictrans.py', 'modeling_indictrans.py'
 
 
 class TranslationError(ValueError):
-    """Safe error codes only: never log HTTP responses or authentication headers."""
+    """Safe translation failure with optional field-safe diagnostic context."""
+
+    def __init__(self, code, *, phase=None, retry_attempted=False,
+                 retry_depth=0, protected_entities=0):
+        super().__init__(str(code))
+        self.code = str(code)
+        self.phase = phase
+        self.retry_attempted = bool(retry_attempted)
+        self.retry_depth = int(retry_depth or 0)
+        self.protected_entities = int(protected_entities or 0)
+        self.field = None
+        self.list_index = None
+
+
+def annotate_translation_error(error, *, phase=None, retry_attempted=None,
+                               retry_depth=None, protected_entities=None,
+                               field=None, list_index=None):
+    """Attach only operational metadata; source text is never retained here."""
+    if not isinstance(error, TranslationError):
+        wrapped = TranslationError('model_generation_error', phase=phase)
+        wrapped.__cause__ = error
+        error = wrapped
+    if phase and not error.phase:
+        error.phase = phase
+    if retry_attempted is not None:
+        error.retry_attempted = error.retry_attempted or bool(retry_attempted)
+    if retry_depth is not None:
+        error.retry_depth = max(error.retry_depth, int(retry_depth))
+    if protected_entities is not None:
+        error.protected_entities = max(error.protected_entities, int(protected_entities))
+    if field is not None:
+        error.field = field
+        error.list_index = list_index
+    return error
 
 
 def stable_hash(value):
@@ -327,6 +360,38 @@ class TranslationService:
             target = target.replace(marker, value)
         return target
 
+    def _translate_batch(self, protected, *, protected_entities, retry_depth=0):
+        """Run one model batch and retain only safe operational error details."""
+        try:
+            outputs = self.engine.translate_batch([value for value, _ in protected])
+        except TranslationError as exc:
+            raise annotate_translation_error(
+                exc, phase='model_generation', retry_attempted=retry_depth > 0,
+                retry_depth=retry_depth, protected_entities=protected_entities,
+            ) from exc
+        except Exception as exc:
+            error = TranslationError('model_generation_error')
+            raise annotate_translation_error(
+                error, phase='model_generation', retry_attempted=retry_depth > 0,
+                retry_depth=retry_depth, protected_entities=protected_entities,
+            ) from exc
+        if len(outputs) != len(protected):
+            raise annotate_translation_error(
+                TranslationError('batch_count_mismatch'), phase='model_generation',
+                retry_attempted=retry_depth > 0, retry_depth=retry_depth,
+                protected_entities=protected_entities,
+            )
+        return outputs
+
+    def _measure(self, value):
+        try:
+            return self.engine.measure(value)
+        except TranslationError as exc:
+            raise annotate_translation_error(exc, phase='model_initialization') from exc
+        except Exception as exc:
+            error = TranslationError('model_initialization_error')
+            raise annotate_translation_error(error, phase='model_initialization') from exc
+
     def translate(self, text, *, allow_literal=False):
         if not text.strip(): return text
         cached = self.cache.get(self.key(text))
@@ -340,7 +405,10 @@ class TranslationService:
             return text
         direct = self.glossary.get('headings', {}).get(text.strip())
         if direct: return direct
-        units = split_units(text, self.engine.measure, limit=120)
+        try:
+            units = split_units(text, self._measure, limit=120)
+        except TranslationError as exc:
+            raise annotate_translation_error(exc, phase='source_segmentation') from exc
         headings = self.glossary.get('headings', {})
         results = {i:headings[body] for i, (_, body, _) in enumerate(units) if body in headings}
         indices = [i for i, (_, body, _) in enumerate(units) if body and i not in results]
@@ -348,51 +416,106 @@ class TranslationService:
             group = indices[start:start+self.engine.batch_size]
             bodies = [units[i][1] for i in group]
             protected = [self.protect(body) for body in bodies]
-            outputs = self.engine.translate_batch([value for value, _ in protected])
-            if len(outputs) != len(bodies): raise TranslationError('batch_count_mismatch')
+            outputs = self._translate_batch(
+                protected, protected_entities=sum(len(mapping) for _, mapping in protected),
+            )
             for i, source, target, (_, mapping) in zip(group, bodies, outputs, protected):
                 try:
                     target = self.restore(ascii_digits(target), mapping)
-                    results[i] = validate_text(source, target)
                 except TranslationError as exc:
+                    exc = annotate_translation_error(
+                        exc, phase='entity_restoration', protected_entities=len(mapping),
+                    )
                     if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
                         raise
                     self.stats['bounded_retries'] += 1
-                    results[i] = self._retry_smaller(source, depth=0, reason=str(exc))
+                    results[i] = self._retry_smaller(source, depth=0, failure=exc)
+                    continue
+                try:
+                    results[i] = validate_text(source, target)
+                except TranslationError as exc:
+                    exc = annotate_translation_error(
+                        exc, phase='field_validation', protected_entities=len(mapping),
+                    )
+                    if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
+                        raise
+                    self.stats['bounded_retries'] += 1
+                    results[i] = self._retry_smaller(source, depth=0, failure=exc)
         result = ''.join(prefix + results.get(i, '') + suffix for i, (prefix, _, suffix) in enumerate(units))
-        validate_text(text, result, allow_literal=allow_literal)
+        try:
+            validate_text(text, result, allow_literal=allow_literal)
+        except TranslationError as exc:
+            raise annotate_translation_error(exc, phase='field_validation') from exc
         self.cache.put(self.key(text), result)
         self.stats['translated_fields'] += 1
         return result
 
-    def _retry_smaller(self, source, *, depth, reason):
+    def _retry_smaller(self, source, *, depth, failure):
         """Retry a rejected chunk at most twice with smaller source-preserving pieces."""
         if depth >= 2:
-            raise TranslationError(reason)
+            raise annotate_translation_error(failure, retry_attempted=True, retry_depth=depth)
         limit = 60 if depth == 0 else 30
-        units = split_units(source, self.engine.measure, limit=limit)
+        try:
+            units = split_units(source, self._measure, limit=limit)
+        except TranslationError as exc:
+            raise annotate_translation_error(
+                exc, phase='source_segmentation', retry_attempted=True,
+                retry_depth=depth + 1,
+            ) from exc
         if len(units) < 2:
-            raise TranslationError(reason)
+            raise annotate_translation_error(failure, retry_attempted=True, retry_depth=depth + 1)
         rebuilt = []
         for prefix, body, suffix in units:
             if not body:
                 rebuilt.append(prefix + body + suffix)
                 continue
             protected, mapping = self.protect(body)
-            outputs = self.engine.translate_batch([protected])
-            if len(outputs) != 1:
-                raise TranslationError('batch_count_mismatch')
+            outputs = self._translate_batch(
+                [(protected, mapping)], protected_entities=len(mapping), retry_depth=depth + 1,
+            )
             try:
                 target = self.restore(ascii_digits(outputs[0]), mapping)
-                target = validate_text(body, target)
             except TranslationError as exc:
+                exc = annotate_translation_error(
+                    exc, phase='entity_restoration', retry_attempted=True,
+                    retry_depth=depth + 1, protected_entities=len(mapping),
+                )
                 if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
                     raise
-                target = self._retry_smaller(body, depth=depth + 1, reason=str(exc))
+                target = self._retry_smaller(body, depth=depth + 1, failure=exc)
+            else:
+                try:
+                    target = validate_text(body, target)
+                except TranslationError as exc:
+                    exc = annotate_translation_error(
+                        exc, phase='field_validation', retry_attempted=True,
+                        retry_depth=depth + 1, protected_entities=len(mapping),
+                    )
+                    if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
+                        raise
+                    target = self._retry_smaller(body, depth=depth + 1, failure=exc)
             rebuilt.append(prefix + target + suffix)
         result = ''.join(rebuilt)
-        return validate_text(source, result)
+        try:
+            return validate_text(source, result)
+        except TranslationError as exc:
+            raise annotate_translation_error(
+                exc, phase='field_validation', retry_attempted=True,
+                retry_depth=depth + 1,
+            ) from exc
 
     def fields(self, source):
-        return {k: [self.translate(v) for v in value] if isinstance(value, list)
-                else self.translate(value) for k, value in source.items()}
+        translated = {}
+        for field, value in source.items():
+            values = value if isinstance(value, list) else [value]
+            target = []
+            for index, item in enumerate(values):
+                try:
+                    target.append(self.translate(item))
+                except TranslationError as exc:
+                    raise annotate_translation_error(
+                        exc, field=field,
+                        list_index=index if isinstance(value, list) else None,
+                    ) from exc
+            translated[field] = target if isinstance(value, list) else target[0]
+        return translated

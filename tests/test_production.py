@@ -35,7 +35,7 @@ class ProductionTests(unittest.TestCase):
         fs=SimpleNamespace(transactional=transactional,SERVER_TIMESTAMP='timestamp')
         with patch.dict(sys.modules,{'firebase_admin':SimpleNamespace(firestore=fs)}):
             publish(db,ref,a,gen);before=copy.deepcopy(db.data)
-            gen.translate=lambda _: (_ for _ in ()).throw(ValidationError('broken'))
+            gen.translate=lambda _: (_ for _ in ()).throw(TranslationError('broken'))
             changed={**a,'brief':'A source correction.'}
             self.assertEqual(publish(db,ref,changed,gen),'last_good_preserved')
             self.assertEqual(db.data[ref.path],before[ref.path])
@@ -43,6 +43,7 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(failure['translation_error'],'broken')
             self.assertTrue(failure['retryable'])
             self.assertEqual(failure['source_hash'],digest(changed))
+            self.assertEqual(failure['translation_diagnostic']['article_id'],'stable')
 
     def test_preserved_failure_retries_and_clears_after_success(self):
         db=DB();ref=db.collection('current_affairs').document('stable');gen=FakeGenerator();a,_,_=fixture()
@@ -50,7 +51,7 @@ class ProductionTests(unittest.TestCase):
         with patch.dict(sys.modules,{'firebase_admin':SimpleNamespace(firestore=fs)}):
             publish(db,ref,a,gen)
             changed={**a,'brief':'A source correction.'}
-            gen.translate=lambda _: (_ for _ in ()).throw(ValidationError('first attempt failed'))
+            gen.translate=lambda _: (_ for _ in ()).throw(TranslationError('first attempt failed'))
             self.assertEqual(publish(db,ref,changed,gen),'last_good_preserved')
             failed_hash=db.data['_translation_failures/stable']['source_hash']
             gen.hi['brief']='संपादित सारांश उपलब्ध है।'
@@ -62,7 +63,7 @@ class ProductionTests(unittest.TestCase):
     def test_first_translation_failure_is_durable_and_retryable(self):
         db=DB();ref=db.collection('current_affairs').document('new-story');gen=FakeGenerator();a,_,_=fixture()
         fs=SimpleNamespace(transactional=transactional,SERVER_TIMESTAMP='timestamp')
-        gen.translate=lambda _: (_ for _ in ()).throw(ValidationError('protected_entity_lost_or_repeated'))
+        gen.translate=lambda _: (_ for _ in ()).throw(TranslationError('protected_entity_lost_or_repeated'))
         with patch.dict(sys.modules,{'firebase_admin':SimpleNamespace(firestore=fs)}):
             publish(db,ref,a,gen)
             failure=db.data['_translation_failures/new-story']
@@ -70,6 +71,7 @@ class ProductionTests(unittest.TestCase):
             self.assertEqual(failure['translation_error'],'protected_entity_lost_or_repeated')
             self.assertTrue(failure['retryable'])
             self.assertEqual(db.data[ref.path]['translation_status'],'failed')
+            self.assertEqual(failure['translation_diagnostic']['error_code'],'protected_entity_lost_or_repeated')
             commit=next(c for c in db.commits if any(r.path==ref.path for _,r,_,_ in c))
             self.assertTrue(any(r.path=='_translation_failures/new-story' for _,r,_,_ in commit))
             gen.translate=lambda _: copy.deepcopy(gen.hi)
