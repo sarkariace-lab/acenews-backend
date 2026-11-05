@@ -70,21 +70,42 @@ class TranslationTests(unittest.TestCase):
         s=TranslationService(Engine());protected,mapping=s.protect('Narendra Modi discussed the Union Budget with RBI on 5 November 2026.')
         restored=s.restore(protected,mapping)
         self.assertIn('Narendra Modi',restored);self.assertIn('केंद्रीय बजट',restored)
-        self.assertNotIn('5',mapping.values());self.assertNotIn('2026',mapping.values())
+        self.assertIn('5 नवंबर 2026',mapping.values())
         with self.assertRaises(TranslationError):s.restore('lost',mapping)
     def test_diagnostic_fixture_uses_bounded_native_entity_markers(self):
         fixture=json.loads((Path(__file__).parent/'fixtures/placeholder_diagnostic.json').read_text())
-        service=TranslationService(Engine());protected,mapping=service.protect(fixture['source'])
+        service=TranslationService(Engine())
+        chunks=service._units(fixture['source'],120)
+        pairs=[service.protect(body) for _,body,_ in chunks]
+        protected=' '.join(p[0] for p in pairs)
+        mapping={str(i)+marker:value for i,(_,group) in enumerate(pairs) for marker,value in group.items()}
         native_entity_pattern=re.compile(r'[A-Za-z0-9]*[#|@]\w+')
-        markers=list(mapping)
-        self.assertLessEqual(len(markers),MAX_CUSTOM_PROTECTIONS)
+        markers=[marker for _,group in pairs for marker in group]
+        self.assertTrue(all(len(group)<=MAX_CUSTOM_PROTECTIONS for _,group in pairs))
         self.assertEqual(set(markers),set(native_entity_pattern.findall(protected)))
         self.assertTrue(all(not re.search(r'\d',marker) for marker in markers))
         for source_value,expected in fixture['expected_protected_terms'].items():
             self.assertIn(source_value,fixture['source'])
             self.assertIn(expected,mapping.values())
-        self.assertNotIn('6.5%',mapping.values())
-        self.assertNotIn('18.4',mapping.values())
+        self.assertIn('6.5%',mapping.values())
+        self.assertTrue(any('18.4' in value for value in mapping.values()))
+    def test_run24_numeric_fields_and_short_title_retry(self):
+        sources=[
+            'Centre releases in advance ₹1.09 lakh cr. tax devolution to states',
+            'India announces extension of $500 million line of credit for Guyana',
+            'The rate remained 6.5% on 5 November 2026.',
+            'This supports 25 projects with Rs 18.4 crore in funding.',
+            'Supreme Court reviews UGC equity regulations for 2026.',
+        ]
+        for source in sources:
+            with self.subTest(source=source):
+                engine=MarkerLossOnceEngine();service=TranslationService(engine)
+                result=service.translate(source)
+                self.assertEqual(numeric_tokens(source),numeric_tokens(result))
+                self.assertGreater(len(engine.calls),1)
+                self.assertNotIn('ACENEWSPROTECT',result)
+        with self.assertRaises(TranslationError):
+            TranslationService(MarkerLossAlwaysEngine()).translate('RBI approved 25 projects.')
     def test_lost_marker_retries_bounded_smaller_chunks(self):
         engine=MarkerLossOnceEngine();service=TranslationService(engine)
         source=' '.join('Narendra Modi reviewed public programmes for rural communities and public services.' for _ in range(40))

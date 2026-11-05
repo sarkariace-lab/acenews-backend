@@ -32,7 +32,8 @@ def validate_payload(article, questions=None):
 def preserve_previous(old, metadata):
     if old.get('translation_status') == 'ready' and metadata.get('translation_status') != 'ready':
         return True
-    if (old.get('quiz_status') == 'ready' and metadata.get('quiz_status') != 'ready'
+    if (metadata.get('translation_status') != 'ready'
+            and old.get('quiz_status') == 'ready' and metadata.get('quiz_status') != 'ready'
             and old.get('quiz_content_hash') != metadata.get('quiz_content_hash')):
         return True
     return False

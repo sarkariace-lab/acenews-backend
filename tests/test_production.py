@@ -83,6 +83,19 @@ class ProductionTests(unittest.TestCase):
         with patch.dict(sys.modules,{'firebase_admin':SimpleNamespace(firestore=fs)}):
             publish(db,ref,a,gen);version=db.versions[ref.path]
             publish(db,ref,a,gen);self.assertEqual(db.versions[ref.path],version)
+    def test_quiz_outage_does_not_block_hindi_and_retries_later(self):
+        db=DB();ref=db.collection('current_affairs').document('stable');gen=FakeGenerator();a,_,_=fixture()
+        fs=SimpleNamespace(transactional=transactional,SERVER_TIMESTAMP='timestamp')
+        with patch.dict(sys.modules,{'firebase_admin':SimpleNamespace(firestore=fs)}):
+            publish(db,ref,a,gen)
+            previous=copy.deepcopy(db.data[ref.path+'/mcqs/q01'])
+            gen.quiz=lambda _:None
+            changed={**a,'brief':'A source correction.'}
+            self.assertEqual(publish(db,ref,changed,gen),'pending_review')
+            self.assertEqual(db.data[ref.path]['translation_status'],'ready')
+            self.assertEqual(db.data[ref.path+'/mcqs/q01'],previous)
+            gen.quiz=lambda _:copy.deepcopy(gen.qs)
+            self.assertEqual(publish(db,ref,changed,gen),'ready')
     def test_deterministic_mcq_grounding_and_answer_consistency(self):
         source='The national education programme established 25 research centres to support public scientific education.'
         q=next(candidates(source));validate_grounding(q,source)

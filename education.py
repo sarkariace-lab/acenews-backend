@@ -256,6 +256,7 @@ class Generator:
             except Unavailable as exc:
                 self.stats['quiz_generation_unavailable'] += 1
                 self.last_quiz_error = str(exc)
+                return None
             except ValidationError as exc:
                 self.stats['quiz_grounding_rejected'] += 1
                 self.last_quiz_error = str(exc)[:100]
@@ -446,7 +447,7 @@ def publish(db, ref, article, generator):
         if (old.get('translation_status') == 'ready' and old.get('translation_content_hash') == digest(article)
                 and old.get('translation_version') == TRANSLATION_VERSION and old.get('translation_model_revision') == REVISION
                 and old.get('translation_glossary_hash') == generator.translator.glossary_hash
-                and old.get('quiz_generation_version') == QUIZ_VERSION and old.get('quiz_status') in ('ready','pending_review')):
+                and old.get('quiz_generation_version') == QUIZ_VERSION and old.get('quiz_status') == 'ready'):
             try:
                 validate_translation(english(article), old.get('localizations',{}).get('hi'))
                 if old.get('quiz_status') == 'ready': validate_quiz(cached, article.get('source_text') or grounding(article))

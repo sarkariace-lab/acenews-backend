@@ -3519,6 +3519,7 @@ def request_gemini_with_fallback(
                 return None, 'provider_client_error'
 
     gemini_event('all_models_unavailable', reason=last_error)
+    open_gemini_global_circuit(last_error)
     return None, last_error
 
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
-VERSION = 'indictrans2-cpu-v3.0.2'
+VERSION = 'indictrans2-cpu-v3.0.3'
 SOURCE_LANGUAGE, TARGET_LANGUAGE = 'eng_Latn', 'hin_Deva'
 EDITORIAL_HEADINGS = {'WHAT HAPPENED', 'BACKGROUND / CONTEXT', 'KEY FACTS', 'WHY IT MATTERS', 'EXAM RELEVANCE', 'QUICK REVISION'}
 MAX_CUSTOM_PROTECTIONS = 6
@@ -288,12 +288,12 @@ class TranslationService:
     def key(self, text):
         return stable_hash({'source': unicodedata.normalize('NFC', text), **self.identity})
 
-    def protect(self, source):
+    def protect(self, source, *, minimal=False):
         """Protect a small set of terms via the toolkit's native @entity path.
 
         IndicProcessor recognizes these @ markers and converts them to its own
-        <IDn> placeholders before SentencePiece tokenization. Numeric facts are
-        left to that native path and independently checked by validate_text.
+        <IDn> placeholders before SentencePiece tokenization. Numeric facts use
+        the same path and are independently checked by validate_text.
         Glossary values are restored in Hindi; only a bounded number of likely
         multiword names are retained verbatim. Every custom marker is still
         required exactly once after toolkit postprocessing.
@@ -307,7 +307,23 @@ class TranslationService:
             re.escape(k) for k in sorted(terms, key=len, reverse=True)
             if k.casefold() not in months
         )
+        # Small numbers and decimal quantities can be verbalised or rescaled by
+        # the model. Protect them through the toolkit's @entity path as well.
+        units = {'million': 'मिलियन', 'billion': 'बिलियन', 'trillion': 'ट्रिलियन',
+                 'lakh': 'लाख', 'crore': 'करोड़', 'cr.': 'करोड़', 'cr': 'करोड़',
+                 'percent': 'प्रतिशत', 'per cent': 'प्रतिशत'}
+        date_pattern = r'\b\d{1,2}\s+(?:' + '|'.join(k for k in terms if k.casefold() in months) + r')(?:\s+\d{4})?\b|'
+        number_pattern = (date_pattern + r'\b[A-Z][A-Z0-9]*\d[A-Z0-9]*\b|'
+            r'(?:[$₹€£]|\bRs\.?[ \t]*|\bINR[ \t]+|\bUSD[ \t]+)?'
+            r'\d+(?:[.,:/-]\d+)*(?:[ \t]*%|[ \t]+(?:million|billion|trillion|lakh|crore|cr\.?|percent|per cent)\b(?:[ \t]+cr\.)?)?|____')
         selected = []
+        for match in re.finditer(number_pattern, source):
+            value = re.sub(r'\b(?:million|billion|trillion|lakh|crore|cr\.?|percent|per cent)\b',
+                           lambda m: units[m.group()], match.group())
+            for month, hindi in terms.items():
+                if month.casefold() in months:
+                    value = re.sub(r'\b' + month + r'\b', hindi, value)
+            selected.append((match.start(), match.end(), value, -1))
         if glossary_pattern:
             for match in re.finditer(r'(?<!\w)(?:' + glossary_pattern + r')(?!\w)', source, re.I):
                 value = next((v for k, v in terms.items() if k.casefold() == match.group(0).casefold()), match.group(0))
@@ -318,7 +334,7 @@ class TranslationService:
                 selected.append((match.start(), match.end(), match.group(0), 1))
 
         name_pattern = re.compile(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2}\b')
-        for match in name_pattern.finditer(source):
+        for match in ([] if minimal else name_pattern.finditer(source)):
             words = match.group(0).split()
             # Sentence-initial articles/prepositions are not themselves names.
             if words[0].casefold() in PROPER_NAME_STOPWORDS:
@@ -337,8 +353,10 @@ class TranslationService:
             if any(start < selected_end and end > selected_start for selected_start, selected_end, _ in bounded):
                 continue
             bounded.append((start, end, value))
-            if len(bounded) == MAX_CUSTOM_PROTECTIONS:
-                break
+        # Never silently drop a factual span to meet the marker budget.
+        # Dense segments are split by the caller before inference.
+        if len(bounded) > MAX_CUSTOM_PROTECTIONS:
+            raise TranslationError('protected_span_limit')
         bounded.sort(key=lambda item: item[0])
         mapping = {}
         pieces = []
@@ -392,6 +410,23 @@ class TranslationService:
             error = TranslationError('model_initialization_error')
             raise annotate_translation_error(error, phase='model_initialization') from exc
 
+    def _units(self, text, limit):
+        units = split_units(text, self._measure, limit=limit)
+        result = []
+        for prefix, body, suffix in units:
+            try:
+                self.protect(body)
+            except TranslationError as exc:
+                if exc.code != 'protected_span_limit' or limit <= 12:
+                    raise
+                smaller = self._units(body, max(12, limit // 2))
+                for i, (a, b, c) in enumerate(smaller):
+                    result.append((prefix + a if i == 0 else a, b,
+                                   c + suffix if i == len(smaller)-1 else c))
+            else:
+                result.append((prefix, body, suffix))
+        return result
+
     def translate(self, text, *, allow_literal=False):
         if not text.strip(): return text
         cached = self.cache.get(self.key(text))
@@ -406,7 +441,7 @@ class TranslationService:
         direct = self.glossary.get('headings', {}).get(text.strip())
         if direct: return direct
         try:
-            units = split_units(text, self._measure, limit=120)
+            units = self._units(text, 120)
         except TranslationError as exc:
             raise annotate_translation_error(exc, phase='source_segmentation') from exc
         headings = self.glossary.get('headings', {})
@@ -456,14 +491,33 @@ class TranslationService:
             raise annotate_translation_error(failure, retry_attempted=True, retry_depth=depth)
         limit = 60 if depth == 0 else 30
         try:
-            units = split_units(source, self._measure, limit=limit)
+            units = self._units(source, limit)
         except TranslationError as exc:
             raise annotate_translation_error(
                 exc, phase='source_segmentation', retry_attempted=True,
                 retry_depth=depth + 1,
             ) from exc
         if len(units) < 2:
-            raise annotate_translation_error(failure, retry_attempted=True, retry_depth=depth + 1)
+            # Short headlines need an actual second inference. Remove only the
+            # guessed-name markers; numbers, glossary and acronyms stay protected.
+            protected, mapping = self.protect(source, minimal=True)
+            _, required = self.protect(source)
+            output = self._translate_batch([(protected, mapping)],
+                protected_entities=len(mapping), retry_depth=depth + 1)[0]
+            try:
+                target = self.restore(ascii_digits(output), mapping)
+                # A raw name may now be translated by the model; accept only if
+                # all original required values still occur, with exact counts.
+                if any(target.count(value) != count for value, count in Counter(required.values()).items()):
+                    raise TranslationError('protected_entity_lost_or_repeated')
+                return validate_text(source, target)
+            except TranslationError as exc:
+                exc = annotate_translation_error(exc, phase='entity_restoration' if
+                    exc.code == 'protected_entity_lost_or_repeated' else 'field_validation',
+                    retry_attempted=True, retry_depth=depth + 1, protected_entities=len(mapping))
+                if depth == 0 and exc.code in RETRYABLE_TRANSLATION_ERRORS:
+                    return self._retry_smaller(source, depth=1, failure=exc)
+                raise exc from failure
         rebuilt = []
         for prefix, body, suffix in units:
             if not body:
