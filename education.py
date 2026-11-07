@@ -8,7 +8,7 @@ import re
 import unicodedata
 from collections import Counter
 from difflib import SequenceMatcher
-from translation import TranslationService, TranslationError, MODEL, REVISION, VERSION as TRANSLATION_VERSION
+from translation import TranslationService, TranslationError, validate_text, MODEL, REVISION, VERSION as TRANSLATION_VERSION
 from mcq import VERSION as QUIZ_VERSION
 
 LOG = logging.getLogger(__name__)
@@ -124,15 +124,49 @@ def protected_acronyms(en):
     return set(re.findall(r'\b[A-Z]{2,}\b', prose)) - {'THE', 'AND'}
 
 def validate_pair(en, hi, path, devanagari=True):
+    """Validate editorial translations without changing the established MCQ contract.
+
+    Editorial fields may legitimately convert 500 million to 50 crore and
+    transliterate institutional names. MCQ stems, explanations and literal
+    options retain the original evidence-focused checks, including exact
+    numeric tokens. Never apply article-length heuristics to a quiz question.
+    """
+    require(isinstance(en, str), f'{path}: expected English text')
     require(isinstance(hi, str), f'{path}: expected text')
-    if not en.strip():
-        require(not hi.strip(), f'{path}: added content')
+
+    # Quiz questions/explanations and short literal options used the original
+    # pair contract before editorial validation was aligned with translation.py.
+    # A short Hindi question can be perfectly valid even when its English
+    # source is much longer; it must not trigger article-length heuristics.
+    if path in ('question', 'explanation') or not devanagari:
+        if not en.strip():
+            require(not hi.strip(), f'{path}: added content')
+            return
+        require(text(hi), f'{path}: missing Hindi')
+        if devanagari:
+            require(bool(re.search(r'[\u0900-\u097f]', hi)),
+                    f'{path}: no Devanagari')
+        require(numbers(en) == numbers(hi),
+                f'{path}: preserve numeric tokens and counts exactly: {dict(numbers(en))}')
+        missing = sorted(a for a in protected_acronyms(en) if a not in hi)
+        require(not missing, f'{path}: preserve these acronyms verbatim: {missing}')
         return
-    require(text(hi), f'{path}: missing Hindi')
-    if devanagari: require(bool(re.search('[\u0900-\u097f]', hi)), f'{path}: no Devanagari')
-    require(numbers(en) == numbers(hi), f'{path}: preserve numeric tokens and counts exactly: {dict(numbers(en))}')
-    missing = sorted(a for a in protected_acronyms(en) if a not in hi)
-    require(not missing, f'{path}: preserve these acronyms verbatim: {missing}')
+
+    # Article/editorial validation: use the SAME numeric-equivalence and Hindi
+    # acronym policy as the translation engine. A mismatched number or lost
+    # required fact still fails closed.
+    try:
+        validate_text(en, hi)
+    except TranslationError as exc:
+        # Full editorial content can be a composed summary rather than a
+        # character-for-character translation of the long English source.
+        # The translator has already checked its individual sections.
+        # Suppress ONLY the length heuristic at the publication boundary.
+        if path == 'content' and exc.code == 'suspiciously_short':
+            require(not re.search(r'<\s*ID\s*\d+|ACENEWSPROTECT', hi, re.I),
+                    f'{path}: unresolved_placeholder')
+            return
+        raise ValidationError(f'{path}: {exc.code}') from exc
 
 def validate_translation(en, hi):
     require(isinstance(hi, dict) and set(hi) == set(en), 'localization keys mismatch')
