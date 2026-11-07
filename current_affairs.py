@@ -5663,11 +5663,15 @@ def save_articles_to_firestore(
                 firestore_data, old, article_id=document_id,
             )
             validate_payload({**firestore_data, **metadata}, questions)
-            status = metadata['quiz_status']
+            status = (metadata['quiz_status'] if metadata['translation_status'] == 'ready'
+                      else 'translation_failed_skipped')
             generator.stats['dry_run_articles'] += 1
         else:
+            # Publish only validated bilingual news while preserving the
+            # established pipeline entrypoint used by other integrations.
+            generator.require_bilingual = True
             status = publish(db, document_ref, firestore_data, generator)
-        if status != "concurrent_skipped":
+        if status not in ('concurrent_skipped', 'last_good_preserved', 'translation_failed_skipped'):
             total_saved += 1
         if status == "ready":
             ready_count += 1
@@ -5679,16 +5683,34 @@ def save_articles_to_firestore(
         'translation_failures': translation_diagnostics,
     }, sort_keys=True))
     summary = {'mode': 'dry-run' if dry_run else 'publish', 'articles': total_saved,
+               'articles_attempted': len(articles),
+               'articles_skipped': len(articles) - total_saved,
+               'publication_result': ('complete' if total_saved == len(articles)
+                                      and not generator.stats['translation_failures']
+                                      and not generator.stats['last_good_preserved']
+                                      else 'partial' if total_saved else 'failed'),
                'quiz_ready': ready_count, 'stats': dict(generator.stats),
                'translation_failures': translation_diagnostics,
                'gemini': gemini_runtime_summary(),
                'translation': dict(generator.translator.stats), 'cache': dict(cache.stats),
                'scrape_document_reads': PIPELINE_READS, 'seconds': time.perf_counter()-started}
     write_summary(summary)
-    if not dry_run and total_saved and not generator.stats['translation_failures'] and not generator.stats['last_good_preserved']:
+    if not dry_run and summary['publication_result'] == 'complete':
         record_success(db, summary)
-    if generator.stats['translation_failures'] or generator.stats['last_good_preserved']:
-        raise RuntimeError('translation_validation_incomplete; previous publications preserved')
+    # Only complete publication updates the freshness marker. Partial runs are
+    # nonfatal if at least one verified article exists, but are clearly labeled
+    # partial in the summary. A run with ZERO valid articles remains a failure.
+    if total_saved == 0:
+        raise RuntimeError('no_validated_bilingual_articles; previous publications preserved')
+    if summary['publication_result'] == 'partial':
+        print('PARTIAL_BILINGUAL_PUBLICATION:', json.dumps({
+            'mode': summary['mode'],
+            'validated_articles': total_saved,
+            'attempted': len(articles),
+            'translation_failures': generator.stats['translation_failures'],
+            'last_good_preserved': generator.stats['last_good_preserved'],
+            'retryable_failures': generator.stats['translation_failure_records'],
+        }, sort_keys=True))
 
     print()
     print(
@@ -5701,9 +5723,11 @@ def save_articles_to_firestore(
         FIRESTORE_COLLECTION
     )
 
-    print(
-        "Firestore upload completed successfully."
-    )
+    print("Bilingual batch result:", summary['publication_result'])
+    if dry_run:
+        print("Dry-run: no new articles written to Firestore.")
+    else:
+        print("Firestore write completed for validated bilingual articles only.")
 
 
 # ============================================================

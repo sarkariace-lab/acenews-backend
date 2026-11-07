@@ -15,13 +15,13 @@ from decimal import Decimal
 
 MODEL = 'ai4bharat/indictrans2-en-indic-dist-200M'
 REVISION = '2cfd0a20057756d756bf3e53528f492afc52f91a'
-VERSION = 'indictrans2-cpu-v3.0.4'
+VERSION = 'indictrans2-cpu-v3.0.5'
 SOURCE_LANGUAGE, TARGET_LANGUAGE = 'eng_Latn', 'hin_Deva'
 EDITORIAL_HEADINGS = {'WHAT HAPPENED', 'BACKGROUND / CONTEXT', 'KEY FACTS', 'WHY IT MATTERS', 'EXAM RELEVANCE', 'QUICK REVISION'}
 MAX_CUSTOM_PROTECTIONS = 6
 RETRYABLE_TRANSLATION_ERRORS = {
     'protected_entity_lost_or_repeated', 'numeric_information_changed',
-    'official_reference_lost',
+    'official_reference_lost', 'missing_devanagari',
 }
 PROPER_NAME_STOPWORDS = {
     'a', 'an', 'and', 'as', 'at', 'after', 'before', 'by', 'during', 'for',
@@ -95,72 +95,83 @@ def numeric_tokens(value):
         re.findall(r'\d+(?:\.\d+)?', text)
     )
 
+# Canonical numeric magnitudes (Decimal, never floating point). A translation
+# may convert between Western and Indian scales without changing the fact.
+_SCALE_FACTORS = {
+    'thousand': Decimal('1000'), 'हजार': Decimal('1000'),
+    'हज़ार': Decimal('1000'), 'हज़ार': Decimal('1000'),
+    'lakh': Decimal('100000'), 'lakhs': Decimal('100000'),
+    'लाख': Decimal('100000'),
+    'million': Decimal('1000000'), 'millions': Decimal('1000000'),
+    'मिलियन': Decimal('1000000'),
+    'crore': Decimal('10000000'), 'crores': Decimal('10000000'),
+    'cr': Decimal('10000000'),
+    'करोड़': Decimal('10000000'), 'करोड़': Decimal('10000000'),
+    'billion': Decimal('1000000000'), 'billions': Decimal('1000000000'),
+    'बिलियन': Decimal('1000000000'), 'अरब': Decimal('1000000000'),
+    'trillion': Decimal('1000000000000'), 'trillions': Decimal('1000000000000'),
+    'ट्रिलियन': Decimal('1000000000000'), 'खरब': Decimal('100000000000'),
+}
+_SCALE_SUFFIX = re.compile(
+    r'^[ \t]*(?P<unit>' + '|'.join(
+        re.escape(key) for key in sorted(_SCALE_FACTORS, key=len, reverse=True)
+    ) + r')(?:\.)?(?![\w])', re.I
+)
+_PERCENT_SUFFIX = re.compile(r'^[ \t]*(?:%|प्रतिशत|per[ \t]+cent|percent)(?![\w])', re.I)
+_NUMERIC_SPAN = re.compile(r'(?<![\d])(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?(?![\d])')
+_USD_REFERENCE = re.compile(r'\$|\bUSD\b|\bdollars?\b|डॉलर', re.I)
+_INR_REFERENCE = re.compile(r'₹|\bINR\b|\bRs\.?\b|\brupees?\b|रुप(?:या|ये|ए|यों)?', re.I)
+
+
+def _currency_kinds(value):
+    kinds = set()
+    if _USD_REFERENCE.search(value): kinds.add('USD')
+    if _INR_REFERENCE.search(value): kinds.add('INR')
+    return kinds
+
+
+def _numeric_facts(value):
+    """Convert EVERY written number into a canonical (kind, magnitude) fact.
+
+    Scale suffixes may contain two words, e.g. 1.09 lakh crore. No arithmetic
+    across separate numbers: '1 crore 20 lakh' is deliberately not treated as
+    equal to '1.2 crore' without more specialized phrase parsing.
+    """
+    value = ascii_digits(unicodedata.normalize('NFKC', value))
+    facts = Counter()
+    for number in _NUMERIC_SPAN.finditer(value):
+        quantity = Decimal(number.group().replace(',', ''))
+        remainder = value[number.end():]
+        scales = 0
+        while scales < 2:
+            scale = _SCALE_SUFFIX.match(remainder)
+            if not scale:
+                break
+            quantity *= _SCALE_FACTORS[scale.group('unit').lower()]
+            remainder = remainder[scale.end():]
+            scales += 1
+        percentage = _PERCENT_SUFFIX.match(remainder)
+        if percentage and scales:
+            return None  # unrecognized scaled-percent construction: fail closed
+        facts[('percent' if percentage else 'number', quantity)] += 1
+    return facts
+
+
 def equivalent_scaled_quantities(source, target):
-    """Accept equivalent quantities across lakh/crore/million/billion."""
-    scales = {
-        'thousand': Decimal('1000'),
-        'हजार': Decimal('1000'),
-        'हज़ार': Decimal('1000'),
-        'lakh': Decimal('100000'),
-        'लाख': Decimal('100000'),
-        'million': Decimal('1000000'),
-        'मिलियन': Decimal('1000000'),
-        'crore': Decimal('10000000'),
-        'करोड़': Decimal('10000000'),
-        'करोड़': Decimal('10000000'),
-        'billion': Decimal('1000000000'),
-        'बिलियन': Decimal('1000000000'),
-    }
+    """Accept one-to-one scale conversions, including multiple numbers.
 
-    units = '|'.join(
-        re.escape(unit)
-        for unit in sorted(scales, key=len, reverse=True)
-    )
-
-    pattern = re.compile(
-        r'(?<!\w)(\d+(?:,\d{3})*(?:\.\d+)?)\s*('
-        + units + r')(?!\w)',
-        re.I
-    )
-
-    def extract(text):
-        text = ascii_digits(text)
-        match = pattern.search(text)
-
-        if not match:
-            return None
-
-        number = Decimal(match.group(1).replace(',', ''))
-        unit = match.group(2).lower()
-
-        return number * scales[unit]
-
-    # Only relax comparison for one clearly identifiable quantity.
-    if sum(numeric_tokens(source).values()) != 1:
+    Wrong values, missing/additional dates, mismatched percentages and changed
+    currencies remain invalid. Different currency types in the same field are
+    deliberately not converted because their amount-to-currency associations
+    cannot be verified from a bag of numbers alone.
+    """
+    currencies_source = _currency_kinds(source)
+    currencies_target = _currency_kinds(target)
+    if currencies_source != currencies_target or len(currencies_source) > 1:
         return False
-
-    if sum(numeric_tokens(target).values()) != 1:
-        return False
-
-    # Do not accept an omitted or changed currency.
-    if '$' in source and not re.search(
-        r'\$|\bUSD\b|डॉलर', target, re.I
-    ):
-        return False
-
-    if '₹' in source and not re.search(
-        r'₹|\bINR\b|रुप', target, re.I
-    ):
-        return False
-
-    original = extract(source)
-    translated = extract(target)
-
-    return (
-        original is not None
-        and translated is not None
-        and original == translated
-    )
+    src = _numeric_facts(source)
+    tgt = _numeric_facts(target)
+    return bool(src) and src is not None and tgt is not None and src == tgt
 
 
 def validate_text(source, target, *, allow_literal=False):
@@ -179,17 +190,11 @@ def validate_text(source, target, *, allow_literal=False):
             numeric_tokens(source) != numeric_tokens(target)
             and not equivalent_scaled_quantities(source, target)
     ):
-        if (
-                len(source) < 180
-                and any(word in source.lower() for word in ('guyana', 'credit'))
-        ):
-            print("ACENEWS_NUMERIC_DEBUG", {
-                "source": source,
-                "target": target,
-                "source_numbers": dict(numeric_tokens(source)),
-                "target_numbers": dict(numeric_tokens(target)),
-            }, flush=True)
+        raise TranslationError('numeric_information_changed')
 
+    # Also compare the *assignment* of scales and percentages when digit
+    # strings happen to match. '6.5% and 7' is NOT '6.5 and 7%'.
+    if _numeric_facts(source) != _numeric_facts(target):
         raise TranslationError('numeric_information_changed')
 
     source_percent = bool(re.search(
@@ -203,6 +208,11 @@ def validate_text(source, target, *, allow_literal=False):
     ))
 
     if source_percent != target_percent:
+        raise TranslationError('numeric_information_changed')
+
+    # A translation must not silently switch dollars and rupees even when
+    # digits are unchanged; accepted variants include symbols and Hindi words.
+    if numeric_tokens(source) and _currency_kinds(source) != _currency_kinds(target):
         raise TranslationError('numeric_information_changed')
 
     if len(source) > 80 and len(target) < len(source) * .30:
@@ -563,6 +573,73 @@ class TranslationService:
                 result.append((prefix, body, suffix))
         return result
 
+    def _recover_by_splitting(self, source, *, failure, depth=0):
+        """Recover incomplete/non-Hindi generation using bounded, source-exact pieces.
+
+        Do not publish partially generated batches or skip invalid segments.
+        Split only at word boundaries, preserve source whitespace, and validate
+        every translated piece plus the reassembled source.
+        """
+        if depth >= 5:
+            raise annotate_translation_error(
+                failure, retry_attempted=True, retry_depth=depth,
+            )
+        words = list(re.finditer(r'\S+', source))
+        if len(words) < 2:
+            raise annotate_translation_error(
+                failure, retry_attempted=True, retry_depth=depth,
+            )
+        # A balanced split always shortens both pieces and retains the exact
+        # single separator between them. This works for short briefs too.
+        mid = len(words) // 2
+        split = words[mid].start()
+        left = source[:split].rstrip()
+        separator = source[len(left):split]
+        right = source[split:]
+        if not left or not right:
+            raise annotate_translation_error(failure, retry_attempted=True, retry_depth=depth)
+        pieces = []
+        for part in (left, right):
+            try:
+                protected, mapping = self.protect(part, minimal=True)
+                output = self._translate_batch(
+                    [(protected, mapping)], protected_entities=len(mapping),
+                    retry_depth=depth + 1,
+                )[0]
+                translated = self.restore(ascii_digits(output), mapping)
+                translated = validate_text(part, translated)
+            except TranslationError as exc:
+                if exc.code not in (
+                    RETRYABLE_TRANSLATION_ERRORS | {'incomplete_generation'}
+                ):
+                    raise
+                # On a short failed segment, first try natural Hindi without
+                # protected names, while preserving strict final validation.
+                if len(part.split()) <= 3 and exc.code != 'incomplete_generation':
+                    try:
+                        raw = self._translate_batch(
+                            [(part, {})], protected_entities=0,
+                            retry_depth=depth + 1,
+                        )[0]
+                        translated = validate_text(part, ascii_digits(raw))
+                    except TranslationError:
+                        translated = self._recover_by_splitting(
+                            part, failure=exc, depth=depth + 1,
+                        )
+                else:
+                    translated = self._recover_by_splitting(
+                        part, failure=exc, depth=depth + 1,
+                    )
+            pieces.append(translated)
+        combined = pieces[0] + separator + pieces[1]
+        try:
+            return validate_text(source, combined)
+        except TranslationError as exc:
+            raise annotate_translation_error(
+                exc, phase='field_validation', retry_attempted=True,
+                retry_depth=depth + 1,
+            ) from failure
+
     def translate(self, text, *, allow_literal=False):
         if not text.strip(): return text
         cached = self.cache.get(self.key(text))
@@ -587,9 +664,34 @@ class TranslationService:
             group = indices[start:start+self.engine.batch_size]
             bodies = [units[i][1] for i in group]
             protected = [self.protect(body) for body in bodies]
-            outputs = self._translate_batch(
-                protected, protected_entities=sum(len(mapping) for _, mapping in protected),
-            )
+            try:
+                outputs = self._translate_batch(
+                    protected, protected_entities=sum(len(mapping) for _, mapping in protected),
+                )
+            except TranslationError as exc:
+                if exc.code != 'incomplete_generation':
+                    raise
+                self.stats['bounded_retries'] += 1
+                # The engine raises for the entire batch; never cache partial
+                # outputs. Retry individual source segments, then split only
+                # the segment that cannot finish.
+                for i, source in zip(group, bodies):
+                    try:
+                        single, mapping = self.protect(source, minimal=True)
+                        output = self._translate_batch(
+                            [(single, mapping)], protected_entities=len(mapping),
+                            retry_depth=1,
+                        )[0]
+                        results[i] = validate_text(
+                            source, self.restore(ascii_digits(output), mapping)
+                        )
+                    except TranslationError as inner:
+                        if inner.code not in (
+                            RETRYABLE_TRANSLATION_ERRORS | {'incomplete_generation'}
+                        ):
+                            raise
+                        results[i] = self._recover_by_splitting(source, failure=inner)
+                continue
             for i, source, target, (_, mapping) in zip(group, bodies, outputs, protected):
                 try:
                     target = self.restore(ascii_digits(target), mapping)
@@ -611,7 +713,10 @@ class TranslationService:
                     if str(exc) not in RETRYABLE_TRANSLATION_ERRORS:
                         raise
                     self.stats['bounded_retries'] += 1
-                    results[i] = self._retry_smaller(source, depth=0, failure=exc)
+                    if exc.code == 'missing_devanagari':
+                        results[i] = self._recover_by_splitting(source, failure=exc)
+                    else:
+                        results[i] = self._retry_smaller(source, depth=0, failure=exc)
         result = ''.join(prefix + results.get(i, '') + suffix for i, (prefix, _, suffix) in enumerate(units))
         try:
             validate_text(text, result, allow_literal=allow_literal)
@@ -649,57 +754,9 @@ class TranslationService:
                         'official_reference_lost'
                     )
 
-            # Verify numeric quantities retain their units.
-            unit_map = {
-                'million': 'मिलियन',
-                'billion': 'बिलियन',
-                'trillion': 'ट्रिलियन',
-                'lakh': 'लाख',
-                'crore': 'करोड़',
-                'cr': 'करोड़',
-                'cr.': 'करोड़',
-                'percent': 'प्रतिशत',
-                'per cent': 'प्रतिशत',
-            }
-
-            pattern = (
-                r'(?:[$₹€£]|\bRs\.?\s*|'
-                r'\bINR\s+|\bUSD\s+)?'
-                r'\d+(?:[.,:/-]\d+)*'
-                r'(?:\s*%|\s+(?:million|billion|'
-                r'trillion|lakh|crore|cr\.?|percent|'
-                r'per cent)\b(?:\s+cr\.)?)'
-            )
-
-            normalized_target = re.sub(
-                r'[\s.]', '', target
-            )
-
-            for match in re.finditer(
-                pattern, source, re.I
-            ):
-                converted = re.sub(
-                    r'\b(?:million|billion|trillion|'
-                    r'lakh|crore|cr\.?|percent|'
-                    r'per cent)\b',
-                    lambda m: unit_map[
-                        m.group(0).lower()
-                    ],
-                    match.group(0),
-                    flags=re.I
-                )
-
-                normalized = re.sub(
-                    r'[\s.]', '', converted
-                )
-
-                if (
-                        normalized not in normalized_target
-                        and not equivalent_scaled_quantities(source, target)
-                ):
-                    raise TranslationError(
-                        'numeric_information_changed'
-                    )
+            # validate_text above already checked every number, scale,
+            # percentage, currency and output placeholder. A second text-level
+            # unit-string comparison wrongly rejects 3.2 billion -> 320 करोड़.
 
             return target
 

@@ -445,7 +445,7 @@ class Generator:
         return metadata, questions
 
 
-def publish(db, ref, article, generator):
+def publish(db, ref, article, generator, *, require_bilingual=False):
     """Lease prevents duplicate AI spend; compare-and-set prevents stale publication.
 
     Questions and ready metadata share one transaction. A reader can never see
@@ -519,6 +519,31 @@ def publish(db, ref, article, generator):
             generator.stats['last_good_preserved'] += 1
             LOG.warning('publication_preserved article_id=%s reason=%s', ref.id, metadata.get('translation_error') or metadata.get('quiz_error'))
             return 'last_good_preserved'
+        if (require_bilingual or getattr(generator, 'require_bilingual', False)) and metadata['translation_status'] != 'ready':
+            # Do not create/update a visible English-only document when this
+            # publication job promises bilingual news. Save a retryable failure
+            # separately; already published article and MCQs are untouched.
+            previous_failure = failure_ref.get().to_dict() or {}
+            same_failure = previous_failure.get('source_hash') == metadata['translation_content_hash']
+            failure_ref.set({
+                'article_id': ref.id,
+                'source_hash': metadata['translation_content_hash'],
+                'source_link': article.get('link', ''),
+                'translation_status': metadata['translation_status'],
+                'translation_error': metadata.get('translation_error', ''),
+                'translation_diagnostic': metadata.get('translation_diagnostic', {}),
+                'translation_version': metadata['translation_version'],
+                'translation_model_revision': metadata['translation_model_revision'],
+                'retryable': True,
+                'retry_policy': 'next_eligible_publish',
+                'attempt_count': (previous_failure.get('attempt_count', 0) if same_failure else 0) + 1,
+                'updated_at': firestore.SERVER_TIMESTAMP,
+            }, merge=True)
+            generator.stats['translation_failure_records'] += 1
+            generator.stats['bilingual_skipped'] += 1
+            LOG.warning('bilingual_publication_skipped article_id=%s reason=%s',
+                        ref.id, metadata.get('translation_error') or 'not_ready')
+            return 'translation_failed_skipped'
         metadata.update(schema_version=3, content_hash=digest(article), publish_state='published',
                         translation_updated_at=firestore.SERVER_TIMESTAMP)
         data = {**article, **metadata, 'quiz_updated_at': firestore.SERVER_TIMESTAMP}
