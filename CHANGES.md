@@ -82,3 +82,11 @@ GET /v1/config exposes features.ask_ace=false. GET /v1/sources lists names and b
 ## Curated images
 
 Use the image repository's curated/<category>/ directories. Add around 30 owned or appropriately licensed, people-free JPEGs per category with reviewed matching .json sidecars such as `{"author":"AceNews Studio","license":"Owned by AceNews","approved":true}`. Use 1200 × 675 or larger under the configured limits. Only add assets for which local credit pages are sufficient. Keep credit_text and credit_url visible and clickable for Pexels media. Unsplash is outside the active allowlist.
+
+## Reader section repair
+
+The full reader renders the brief and article body. Deep Dive also renders each DNA field before the same body. The new writer requests a separate body paragraph. It moves a distinct optional detail into an empty body where possible and holds a hero with no additional body material. A low-score HTTP-only brief can have empty body fields. Translation validation uses the same separation. The section_bonus setting defaults to 15 when the subject is corroborated by keywords and the source category.
+
+Run python repair_sections.py for a Firestore read-only preview of old concatenated editions. Use python repair_sections.py --apply --backup /secure/sections.jsonl to apply after reviewing counts. This tool edits existing material locally without external text generation. It aligns English and Hindi fields by index, drops repeated openings and unsupported exam and revision advice, uses supplementary paragraphs once, limits distinct bullets, and only retains quizzes that validate against the remaining material. It never writes image fields. Because the current client can promote any active record, it holds non-hero candidates, direct quotations, language mismatches and thin stories. Legacy text stays unverified for overlap and headline originality. Only backfill_compliance.py with generation enabled can perform that comparison and publish a passed report.
+
+No live migration should be treated as editorial sign-off. Review the bylines, Pexels credits, claims, headlines, both languages, quiz support, and the actual rendered article. The old Android Revise and reader screens have hardcoded fallback strings for missing study material.

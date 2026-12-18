@@ -117,3 +117,19 @@ def test_repeated_field_or_image_spoof_cannot_pass():
     )
     assert not report["passed"]
     assert {"image", "distinct_sections"} <= set(report["reasons"])
+
+
+def test_deep_reader_never_renders_body_twice():
+    facts = {**F, "what": ["equipment calibration", "river sampling", "survey funding"]}
+    d = dict(
+        brief="The city opened a new river station this week.",
+        content="Equipment calibration took place before launch.",
+        background="Equipment calibration took place before launch.",
+        key_facts=["Sampling begins after the rains."],
+    )
+    out = sections(d, facts, True)
+    assert out["content"] and not out["background"] and out["key_facts"]
+    d["content"] = ""
+    moved = sections(d, facts, True)
+    assert moved["content"] == out["content"] and not moved["background"]
+    assert distinct(dict(moved, brief=d["brief"]))

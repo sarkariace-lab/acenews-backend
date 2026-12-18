@@ -39,9 +39,13 @@ def test_fallback_and_bad_quiz():
         title=row["title"],
         story_title=row["title"],
         brief="Ocean Institute recorded 82 passes in its June examinations.",
+        content="Research focused on restoring reef habitats.",
     )
     gen.ask.side_effect = [f, d.copy(), d.copy(), d.copy()]
-    gen.translate.return_value = a["localizations"]["hi"]
+    gen.translate.return_value = dict(
+        a["localizations"]["hi"],
+        content="अनुसंधान का लक्ष्य प्रवाल भित्तियों के आवास को बहाल करना था।",
+    )
     gen.quiz.side_effect = ValueError("malformed quiz")
     out, _ = P.process(
         row, RAW, gen, resolve=lambda a: M.legacy(M.generated("science", "one"))

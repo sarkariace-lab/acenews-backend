@@ -89,7 +89,7 @@ def validate_translation(en, hi):
     for k in LIST_FIELDS:
         require(isinstance(hi[k], list) and len(hi[k]) == len(en[k]), f'{k}: count mismatch')
         for i, (a, b) in enumerate(zip(en[k], hi[k])): validate_pair(a, b, f'{k}[{i}]')
-    require(all(text(en[k]) for k in ('title', 'brief', 'content')), 'incomplete English article')
+    require(all(text(en[k]) for k in ('title', 'brief')), 'incomplete English article')
     return hi
 
 def grounding(article):

@@ -13,6 +13,7 @@ BODY = edu.obj(
                 "title",
                 "story_title",
                 "brief",
+                "content",
                 "what_happened",
                 "background",
                 "why_it_matters",
@@ -35,7 +36,7 @@ def sections(d, f, relevant):
         seen.append(s)
         return s
 
-    out = {}
+    out = {"content": add(d.get("content"))}
     for k in (
         "what_happened",
         "background",
@@ -63,6 +64,14 @@ def sections(d, f, relevant):
         else:
             out[k] = add(v)
     out["key_takeaway"] = out["key_takeaway"] or None
+    if not out["content"]:
+        # The reader renders DNA fields and body together. Move, never mirror.
+        for name in ("background", "why_it_matters", "what_happened"):
+            if out[name]:
+                out["content"], out[name] = out[name], ""
+                break
+    if not out["content"] and out["key_facts"]:
+        out["content"] = out["key_facts"].pop(0)
     return out
 
 
@@ -70,7 +79,7 @@ def distinct(a):
     seen = [a.get("brief") or ""]
     if len(a.get("key_facts", [])) > 3 or len(a.get("quick_revision", [])) > 3:
         return False
-    for k in (*edu.SECTION_KEYS, "key_takeaway"):
+    for k in ("content", *edu.SECTION_KEYS, "key_takeaway"):
         for value in E.strings(a.get(k)):
             if not value:
                 continue
@@ -114,7 +123,7 @@ def publish_gate(article):
     lang = a.get("localizations", {})
     try:
         edu.validate_translation(edu.english(a), lang["hi"])
-        language = lang["en"] == edu.english(a)
+        language = lang["en"] == edu.english(a) and distinct(lang["hi"])
     except (ValueError, KeyError, TypeError):
         language = False
     image = a.get("image")
@@ -212,6 +221,7 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
         try:
             d = gen.ask(
                 E.WRITE
+                + " Provide content as a standalone explanatory paragraph using additional facts and connections beyond the brief. Never concatenate study sections. Do not repeat its details in any section. If there is insufficient material, use an empty string."
                 + f" Headline <= {C.TITLE} characters. Story title <= {C.CARD} characters."
                 + i * E.RETRY,
                 facts,
@@ -239,7 +249,8 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
                 E.grounded(a[k], facts) for k in ("title", "story_title", "brief")
             ):
                 raise ValueError("grounded")
-            a["content"] = edu.compose_localized_content(a) or a["brief"]
+            if not a["content"] and a["hero_eligible"]:
+                raise ValueError("insufficient_body")
             a["reading_time_minutes"] = max(1, (len(a["content"].split()) + 199) // 200)
             en = edu.english(a)
             hi = gen.translate(
@@ -299,7 +310,15 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
         except (KeyError, ValueError, TypeError, AttributeError, IndexError) as e:
             last = held(
                 str(e)
-                if str(e) in {"headline", "brief", "overlap", "language", "grounded"}
+                if str(e)
+                in {
+                    "headline",
+                    "brief",
+                    "overlap",
+                    "language",
+                    "grounded",
+                    "insufficient_body",
+                }
                 else "invalid_generation"
             )
     return last, private

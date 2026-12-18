@@ -175,7 +175,7 @@ def score(text, section=""):
     return min(
         100,
         (75 if high else 55)
-        + 10 * (media.category(section) in matches)
+        + C.SECTION_BONUS * (media.category(section) in matches)
         + 5 * (len(matches) - 1),
     ), primary
 

@@ -23,6 +23,7 @@ OVERLAP = setting("fourgram_fraction", 0.15)
 REPEAT = setting("section_overlap", 0.60)
 DUPLICATE = setting("duplicate_similarity", 84)
 EXAM = setting("exam_threshold", 40)
+SECTION_BONUS = setting("section_bonus", 15)
 HERO = setting("hero_threshold", 70)
 ATTEMPTS = min(3, setting("attempts", 3))
 TITLE = min(90, setting("title_length", 90))
@@ -76,7 +77,7 @@ THEMES = setting(
         "science": r"science|scientific|technolog\w*|satellite\w*|space|isro|nasa|lunar|quantum|artificial intelligence|genome|biolog\w*",
         "environment": r"environment\w*|climate|emissions|biodiversity|conservation|wetlands?|water quality|global \w+ report",
         "defence": r"defen[cs]e|missile\w*|military|drdo|naval",
-        "sports": r"olympic\w*|world cup|world championship\w*|asian games|commonwealth games|grand slam",
+        "sports": r"olympic\w*|paralympic\w*|world cup|world championship\w*|asian games|commonwealth games|grand slam",
     },
 )
 HOOK = patterns(
