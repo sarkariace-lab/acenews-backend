@@ -1,0 +1,274 @@
+"""One path for new articles, backfill, translations and quizzes."""
+
+from datetime import datetime, timezone
+from . import config as C, editor as E, media as M
+import education as edu
+from image_client import resolve_article_image
+
+BODY = edu.obj(
+    {
+        **{
+            k: edu.STR
+            for k in (
+                "title",
+                "story_title",
+                "brief",
+                "what_happened",
+                "background",
+                "why_it_matters",
+                "exam_relevance",
+                "key_takeaway",
+            )
+        },
+        "key_facts": edu.arr(edu.STR),
+        "quick_revision": edu.arr(edu.obj({"question": edu.STR, "answer": edu.STR})),
+    }
+)
+
+
+def sections(d, f, relevant):
+    seen = [d["brief"]]
+
+    def add(s):
+        if not s or not E.safe(s) or E.repeats(s, seen) or not E.grounded(s, f):
+            return ""
+        seen.append(s)
+        return s
+
+    out = {}
+    for k in (
+        "what_happened",
+        "background",
+        "key_facts",
+        "why_it_matters",
+        "exam_relevance",
+        "quick_revision",
+        "key_takeaway",
+    ):
+        v = d.get(k)
+        if k == "key_facts":
+            out[k] = [s for b in (v or []) if (s := add(b))][:3]
+        elif k == "quick_revision":
+            out[k] = []
+            out["revision_points"] = []
+            for card in (v or []) if relevant else []:
+                q, a = card["question"], card["answer"]
+                if q.endswith("?") and a and add(q + " " + a):
+                    out[k].append(dict(question=q, answer=a))
+                    out["revision_points"].append(q + " → " + a)
+                    if len(out[k]) == 3:
+                        break
+        elif k == "exam_relevance":
+            out[k] = add(v) if relevant and v and E.hook(v, f) else ""
+        else:
+            out[k] = add(v)
+    out["key_takeaway"] = out["key_takeaway"] or None
+    return out
+
+
+def publish_gate(article):
+    a = article
+    f = a.get("_facts", {})
+    guard = a.get("_guard")
+    score = a.get("exam_relevance_score", -1)
+    relevant = score >= C.EXAM
+    texts = list(
+        E.strings(
+            [
+                a.get(k)
+                for k in (
+                    *edu.TEXT_FIELDS,
+                    *edu.LIST_FIELDS,
+                    "story_title",
+                    "key_takeaway",
+                    "quick_revision",
+                    "localizations",
+                    "quiz",
+                )
+            ]
+        )
+    )
+    lang = a.get("localizations", {})
+    try:
+        edu.validate_translation(edu.english(a), lang["hi"])
+        language = lang["en"] == edu.english(a)
+    except (ValueError, KeyError, TypeError):
+        language = False
+    image = a.get("image")
+    checks = {
+        "image": M.valid(image)
+        and not image.get("video")
+        and all(a.get(k) == v for k, v in M.legacy(image).items()),
+        "headline": bool(
+            guard
+            and E.headline(a.get("title"), guard, C.TITLE)
+            and E.headline(a.get("story_title"), guard, C.CARD)
+        ),
+        "overlap": bool(guard and all(guard.ok(s) for s in texts)),
+        "clean": all(E.safe(s) for s in texts),
+        "brief": E.brief_ok(a.get("brief")),
+        "facts": E.facts_ok(f),
+        "grounded": bool(
+            f
+            and all(
+                E.grounded(a.get(k, ""), f) for k in ("title", "story_title", "brief")
+            )
+        ),
+        "language": language,
+        "unique": not E.duplicate(a.get("title", ""), f, a.get("_prior", [])),
+        "relevance": 0 <= score <= 100
+        and a.get("hero_eligible") == (score >= C.HERO)
+        and a.get("exam_relevant") == relevant
+        and (not a.get("exam_relevance") or E.hook(a["exam_relevance"], f))
+        and (
+            relevant
+            or not any(
+                a.get(k)
+                for k in ("exam_relevance", "quick_revision", "revision_points", "quiz")
+            )
+        ),
+    }
+    reasons = [k for k, v in checks.items() if not v]
+    return dict(passed=not reasons, checks=checks, reasons=reasons)
+
+
+def held(reason):
+    return dict(
+        status="held",
+        is_active=False,
+        publish_state="held",
+        quality_report=dict(passed=False, checks={reason: False}, reasons=[reason]),
+    )
+
+
+def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None):
+    title = row["title"]
+    guard = E.Guard(title, raw)
+    facts = stored if stored and E.facts_ok(stored) else E.extract(gen, raw, title)
+    private = dict(
+        source=row["source"],
+        link=row["link"],
+        published_at=row.get("date"),
+        source_title=title,
+        sha256=M.digest(raw),
+        facts=facts,
+    )
+    score, topic = E.score(
+        title + " " + " ".join(E.strings(facts)), row.get("category", "")
+    )
+    relevant = score >= C.EXAM
+    base = dict(
+        id=row["id"],
+        article_id=row["id"],
+        date=row.get("date"),
+        link=row["link"],
+        source=row["source"],
+        topic=topic,
+        category={
+            "international": "International",
+            "economy": "Economy",
+            "science": "Science",
+            "sports": "Sports",
+            "environment": "Science",
+        }.get(topic, "National"),
+        exam_relevant=relevant,
+        exam_relevance_score=score,
+        hero_eligible=score >= C.HERO,
+        quality_score=score,
+        source_type="news",
+        source_sufficient=True,
+        explanation_mode="facts",
+        content_version="facts_v1",
+        language="en",
+    )
+    last = held("writing")
+    for i in range(C.ATTEMPTS):
+        try:
+            d = gen.ask(
+                E.WRITE
+                + f" Headline <= {C.TITLE} characters. Story title <= {C.CARD} characters."
+                + i * E.RETRY,
+                facts,
+                BODY,
+            )
+            for k, limit in (("title", C.TITLE), ("story_title", C.CARD)):
+                if not E.headline(d.get(k), guard, limit):
+                    if i == C.ATTEMPTS - 1:
+                        d[k] = E.template(facts, guard, limit)
+                    if not E.headline(d.get(k), guard, limit):
+                        raise ValueError("headline")
+            a = {
+                **base,
+                **{k: d[k] for k in ("title", "brief", "story_title")},
+                **sections(d, facts, relevant),
+            }
+            if not E.brief_ok(a["brief"]):
+                raise ValueError("brief")
+            if not all(
+                E.safe(v) and guard.ok(v)
+                for v in E.strings([a[k] for k in BODY["properties"]])
+            ):
+                raise ValueError("overlap")
+            if not all(
+                E.grounded(a[k], facts) for k in ("title", "story_title", "brief")
+            ):
+                raise ValueError("grounded")
+            a["content"] = edu.compose_localized_content(a) or a["brief"]
+            a["reading_time_minutes"] = max(1, (len(a["content"].split()) + 199) // 200)
+            en = edu.english(a)
+            hi = gen.translate(en)
+            edu.validate_translation(en, hi)
+            if not all(E.safe(s) and guard.ok(s) for s in E.strings(hi)):
+                raise ValueError("language")
+            h = edu.digest(a)
+            qs = None
+            if relevant:
+                try:
+                    questions = gen.quiz(a)
+                    if questions and all(
+                        E.safe(s) and guard.ok(s) for s in E.strings(questions)
+                    ):
+                        qs = [
+                            {**q, "content_hash": h}
+                            for q in edu.validate_quiz(questions, edu.grounding(a))
+                        ]
+                except (ValueError, RuntimeError, KeyError, AttributeError, TypeError):
+                    pass
+            a.update(
+                localizations={"en": en, "hi": hi},
+                translation_status="ready",
+                translation_error=None,
+                translation_version=edu.VERSION,
+                translation_content_hash=h,
+                content_schema_version=3,
+                quiz=qs,
+                has_quiz=bool(qs),
+                quiz_status="ready" if qs else None,
+                quiz_question_count=len(qs or []),
+                quiz_error=None,
+                quiz_schema_version=edu.VERSION,
+                quiz_content_hash=h if qs else None,
+                quiz_generation_version=edu.VERSION,
+                quiz_updated_at=datetime.now(timezone.utc),
+            )
+            a.update(resolve(a))
+            report = publish_gate(dict(a, _guard=guard, _facts=facts, _prior=prior))
+            if report["passed"]:
+                # Legacy clients always promote their first active result, even after filtering.
+                a.update(
+                    status="published",
+                    publish_state="published",
+                    is_active=a["hero_eligible"],
+                    quality_report=report,
+                )
+                return a, private
+            last = {**held("gate"), "quality_report": report}
+            if "unique" in report["reasons"]:
+                break
+        except (KeyError, ValueError, TypeError, AttributeError, IndexError) as e:
+            last = held(
+                str(e)
+                if str(e) in {"headline", "brief", "overlap", "language", "grounded"}
+                else "invalid_generation"
+            )
+    return last, private

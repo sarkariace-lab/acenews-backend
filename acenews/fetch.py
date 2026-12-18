@@ -1,0 +1,140 @@
+"""Single-process, sequential crawler with a bounded in-memory page cache."""
+
+from collections import OrderedDict
+from email.utils import parsedate_to_datetime
+import hashlib, os, re, time
+from urllib.parse import urlsplit, urljoin, urlunsplit
+from urllib.robotparser import RobotFileParser
+import requests
+from bs4 import BeautifulSoup
+from . import config as C
+
+
+def canonical(url):
+    p = urlsplit(url)
+    if (
+        p.scheme not in ("http", "https")
+        or not p.hostname
+        or p.username
+        or p.password
+        or p.port not in (None, 80, 443)
+        or "\\" in url
+    ):
+        raise ValueError("invalid_source_url")
+    return urlunsplit((p.scheme, p.netloc.lower(), p.path or "/", p.query, ""))
+
+
+def clean(text):
+    return " ".join(
+        s.strip()
+        for s in re.split(r"(?<=[.!?।])\s+|\n+", text)
+        if not C.JUNK.search(s) and not C.WALL.search(s)
+    ).strip()
+
+
+def page_text(html):
+    soup = BeautifulSoup(html, "html.parser")
+    visible = soup.get_text(" ", strip=True)
+    if (
+        C.WALL.search(visible)
+        or C.WALL.search(html)
+        or soup.select_one("input[type=password],.g-recaptcha,#captcha")
+    ):
+        raise ValueError("restricted")
+    for el in soup.select(
+        "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button"
+    ):
+        el.decompose()
+    root = soup.find("article") or soup.find("main") or soup
+    return "\n".join(p.get_text(" ", strip=True) for p in root.select("p"))
+
+
+def wait_seconds(value):
+    try:
+        return max(0, int(value))
+    except (ValueError, TypeError):
+        try:
+            return max(0, parsedate_to_datetime(value).timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError):
+            return 60
+
+
+class Crawler:
+    def __init__(self, hosts, blocked=lambda u: False):
+        contact = os.getenv("CONTACT_EMAIL", "").strip()
+        if not re.fullmatch(r"[^@\s()]+@[^@\s()]+\.[^@\s()]+", contact):
+            raise ValueError("CONTACT_EMAIL required")
+        self.agent = f"AceNewsBot/1.0 (+contact: {contact})"
+        self.hosts = set(hosts)
+        self.blocked = blocked
+        self.robots = {}
+        self.next = {}
+        self.cache = OrderedDict()
+
+    def raw(self, url, delay):
+        host = urlsplit(url).hostname
+        pause = self.next.get(host, 0) - time.monotonic()
+        if pause > 30:
+            raise ValueError("host_backoff")
+        if pause > 0:
+            time.sleep(pause)
+        self.next[host] = time.monotonic() + max(C.DELAY, delay)
+        with requests.get(
+            url,
+            headers={"User-Agent": self.agent},
+            timeout=(5, 15),
+            allow_redirects=False,
+            stream=True,
+        ) as r:
+            if r.status_code == 429 or "Retry-After" in r.headers:
+                self.next[host] = max(
+                    self.next[host],
+                    time.monotonic() + wait_seconds(r.headers.get("Retry-After")),
+                )
+                raise ValueError("host_backoff")
+            chunks = bytearray()
+            for chunk in r.iter_content(65536):
+                chunks.extend(chunk)
+                if len(chunks) > 2500000:
+                    raise ValueError("oversize")
+            r._content = bytes(chunks)
+            r._content_consumed = True
+            return r
+
+    def get(self, url, **kwargs):
+        for _ in range(4):
+            url = canonical(url)
+            p = urlsplit(url)
+            if p.hostname not in self.hosts or self.blocked(url):
+                raise ValueError("blocked")
+            origin = p.scheme + "://" + p.netloc
+            if origin not in self.robots:
+                resp = self.raw(origin + "/robots.txt", C.DELAY)
+                if resp.status_code not in (200, 404, 410):
+                    raise ValueError("robots_unavailable")
+                rules = RobotFileParser()
+                rules.parse(resp.text.splitlines() if resp.status_code == 200 else [])
+                self.robots[origin] = rules
+            rules = self.robots[origin]
+            if not rules.can_fetch(self.agent, url):
+                raise ValueError("robots_denied")
+            key = hashlib.sha256(url.encode()).hexdigest()
+            if key in self.cache:
+                return self.cache[key]
+            delay = rules.crawl_delay(self.agent) or C.DELAY
+            rate = rules.request_rate(self.agent)
+            if rate:
+                delay = max(delay, rate.seconds / max(rate.requests, 1))
+            resp = self.raw(url, delay)
+            if resp.is_redirect:
+                url = urljoin(url, resp.headers["Location"])
+                continue
+            if resp.status_code != 200:
+                raise ValueError("source_unavailable")
+            if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
+                resp.encoding = "utf-8"
+            self.cache[key] = resp
+            while len(self.cache) > 8:
+                self.cache.popitem(last=False)
+            return resp
+        raise ValueError("redirect_limit")

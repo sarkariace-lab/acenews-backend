@@ -1,0 +1,175 @@
+"""Firestore operations. All source evidence is kept outside client-readable records."""
+
+import json, os, time
+from datetime import datetime, timezone
+from pathlib import Path
+from firebase_admin import firestore, credentials, initialize_app, get_app
+from . import config as C, media as M
+from .fetch import canonical
+
+
+def database():
+    try:
+        get_app()
+    except ValueError:
+        raw = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")
+        initialize_app(
+            credentials.Certificate(
+                json.loads(raw)
+                if raw
+                else os.getenv(
+                    "GOOGLE_APPLICATION_CREDENTIALS", "firebase-service-account.json"
+                )
+            )
+        )
+    db = firestore.client()
+    if db.project != os.getenv("ACENEWS_PROJECT", "acenews-a8c01"):
+        raise ValueError("unexpected_project")
+    return db
+
+
+def encode(value):
+    if isinstance(value, datetime):
+        return {
+            "timestamp": value.rfc3339()
+            if hasattr(value, "rfc3339")
+            else value.isoformat()
+        }
+    raise TypeError("Unsupported export value")
+
+
+def backup(path, snaps):
+    """Export complete documents before each mutation. Never download media."""
+    file = Path(path)
+    if file.is_symlink():
+        raise ValueError("unsafe backup path")
+    with os.fdopen(
+        os.open(file, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600),
+        "a",
+    ) as out:
+        os.fchmod(out.fileno(), 0o600)
+        for snap in snaps:
+            if snap.exists:
+                out.write(
+                    json.dumps(
+                        dict(
+                            path=snap.reference.path,
+                            version=snap.update_time,
+                            data=snap.to_dict(),
+                        ),
+                        default=encode,
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+        out.flush()
+        os.fsync(out.fileno())
+
+
+def pages(col, size=100):
+    q = col.order_by("__name__").limit(size)
+    while True:
+        batch = list(q.stream())
+        if not batch:
+            return
+        yield from batch
+        if len(batch) < size:
+            return
+        q = col.order_by("__name__").start_after(batch[-1]).limit(size)
+
+
+def keys(url, source):
+    return (
+        "url-"
+        + M.digest(
+            canonical(url).split("?")[0].rstrip("/").replace("http://", "https://", 1)
+        ),
+        "source-" + M.digest(source.strip().casefold()),
+    )
+
+
+def blocklist(db):
+    return {s.id for s in db.collection("_blocks").select([]).stream()}
+
+
+def blocked(blocks, url, source):
+    return bool(set(keys(url, source)) & blocks)
+
+
+def reserve(db, tx, m, story):
+    """Durable rolling limit shared by both publishers, even on ephemeral hosts."""
+    if m["source"] == "generated":
+        return True
+    ref = db.collection("_media_usage").document(M.digest(m["source"] + m["asset_id"]))
+    now = time.time()
+    uses = {
+        k: v
+        for k, v in (ref.get(transaction=tx).to_dict() or {}).items()
+        if v > now - C.DAYS * 86400
+    }
+    key = M.digest(story)
+    if key not in uses and len(uses) >= C.REUSE:
+        return False
+    tx.set(ref, {**uses, key: now})
+    return True
+
+
+def save(db, uid, data, private, version=None, questions=()):
+    """Commit visibility, replacement questions, rejection and private facts together."""
+    ref = db.collection("current_affairs").document(uid)
+    src = db.collection("_article_sources").document(uid)
+
+    @firestore.transactional
+    def write(tx):
+        if ref.get(transaction=tx).update_time != version:
+            raise RuntimeError("stale_write")
+        if any(
+            db.collection("_blocks").document(k).get(transaction=tx).exists
+            for k in keys(private["link"], private["source"])
+        ):
+            raise RuntimeError("blocked")
+        item = dict(data, updated_at=firestore.SERVER_TIMESTAMP)
+        if item.get("status") == "published":
+            if not item.get("quality_report", {}).get("passed") or not M.valid(
+                item.get("image")
+            ):
+                raise ValueError("gate_required")
+            if not reserve(db, tx, item["image"], uid):
+                item.update(M.legacy(M.generated(item["topic"], uid)))
+        else:
+            tx.set(
+                db.collection("rejections").document(),
+                dict(
+                    article_id=uid,
+                    reasons=item["quality_report"]["reasons"],
+                    at=firestore.SERVER_TIMESTAMP,
+                ),
+            )
+        new = {q["question_id"]: q for q in item.get("quiz") or []}
+        for old in questions:
+            if old.id not in new:
+                tx.delete(old.reference)
+        for qid, q in new.items():
+            tx.set(ref.collection("mcqs").document(qid), q)
+        tx.set(src, private)
+        tx.set(ref, item)
+
+    write(db.transaction())
+
+
+def prior_articles(db):
+    return {
+        doc.id: (d["title"], d["facts"])
+        for doc in db.collection("_article_sources").select(["title", "facts"]).stream()
+        if (d := doc.to_dict()).get("title") and d.get("facts")
+    }
+
+
+def add_block(db, url, source, reason):
+    k = keys(url or "https://unused.invalid", source or "")[0 if url else 1]
+    data = {"reason": reason, "at": firestore.SERVER_TIMESTAMP}
+    batch = db.batch()
+    batch.set(db.collection("_blocks").document(k), data)
+    batch.set(db.collection("_takedowns").document(), {**data, "key": k})
+    batch.commit()
+    return k

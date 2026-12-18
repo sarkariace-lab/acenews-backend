@@ -9,7 +9,7 @@ GOOD={'schema_version':IMAGE_VERSION,'status':'success','image':{
  'image_license_url':'https://creativecommons.org/licenses/by/4.0/','image_credit':'Photographer / CC BY 4.0','image_license':'CC BY 4.0',
  'image_type':'person_file_photo','image_selection_version':IMAGE_VERSION}}
 class ImageTest(unittest.TestCase):
- def test_commons_accepted(self): self.assertEqual(image_update(GOOD)['image_status'],'ready')
+ def test_commons_rejected(self): self.assertEqual(image_update(GOOD),{})
  def test_stock_rejected(self):
   r=copy.deepcopy(GOOD);r['image']['image_type']='illustrative_stock';self.assertEqual(image_update(r),{})
  def test_review_and_outage_preserve_existing(self):
@@ -17,7 +17,7 @@ class ImageTest(unittest.TestCase):
    self.assertEqual(image_update({**GOOD,'status':status}),{})
  def test_no_match_clears_old_stock(self):
   r=image_update({'schema_version':IMAGE_VERSION,'status':'no_match','reason':'no_licensed_subject_photograph'})
-  self.assertEqual(r['image_url'],'');self.assertEqual(r['image_status'],'no_match')
+  self.assertEqual(r,{})
  def test_non_https_rejected(self):
   r=copy.deepcopy(GOOD);r['image']['image_url']='http://example.com/x.jpg';self.assertEqual(image_update(r),{})
  def test_existing_image_can_be_replaced(self):
@@ -25,7 +25,7 @@ class ImageTest(unittest.TestCase):
   with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post:
    post.return_value.json.return_value=GOOD
    result=resolve_article_image({'id':'1','title':'Amit Shah','image_url':'https://old.example/x.jpg'},refresh=True)
-   self.assertEqual(result['image_url'],GOOD['image']['image_url']);self.assertTrue(post.call_args.kwargs['json']['refresh'])
+   self.assertEqual(result['image']['source'],'generated');self.assertTrue(post.call_args.kwargs['json']['refresh'])
  def test_backup_scope(self):
   self.assertEqual(image_fields({'title':'Keep','content':'Keep','image_url':'old','photo_id':'1'}),{'image_url':'old','photo_id':'1'})
  def test_content_conflict_fingerprint(self):
@@ -43,16 +43,16 @@ class ImageTest(unittest.TestCase):
   with self.assertRaises(ValueError): apply_plan(type('DB',(),{'project':'acenews-a8c01'})(),{'version':IMAGE_VERSION,'project':'wrong','rows':[]})
 
 class SourceImageTests(unittest.TestCase):
- def test_publisher_preview_and_fallbacks_retained(self):
+ def test_publisher_preview_and_fallbacks_rejected(self):
   r=copy.deepcopy(GOOD);r['image'].update(image_type='publisher_photo',image_license='Publisher rights retained',image_fallback_urls=['https://acenews-image-backend.onrender.com/api/v1/media/signed'])
   update=image_update(r)
-  self.assertEqual(update['image_status'],'ready');self.assertTrue(update['image_fallback_urls'])
- def test_link_is_forwarded_for_exact_story_lookup(self):
+  self.assertEqual(update,{})
+ def test_link_never_forwarded(self):
   import os
   with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post:
    post.return_value.json.return_value=GOOD
    resolve_article_image({'id':'1','title':'Public story','link':'https://www.thehindu.com/news/story'})
-   self.assertEqual(post.call_args.kwargs['json']['link'],'https://www.thehindu.com/news/story')
+   self.assertNotIn('link',post.call_args.kwargs['json'])
  def test_temporary_error_retries(self):
   import os
   with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post,patch('image_client.time.sleep'):
@@ -60,10 +60,10 @@ class SourceImageTests(unittest.TestCase):
    post.side_effect=[Mock(status_code=503),Mock(status_code=200,json=lambda:GOOD)]
    self.assertEqual(resolve_article_image({'id':'1','title':'Public story'})['image_status'],'ready')
    self.assertEqual(post.call_count,2)
- def test_failed_search_does_not_erase_ready_photo(self):
+ def test_failed_search_replaces_unverified_photo(self):
   import os
   with patch.dict(os.environ,{'ACENEWS_IMAGE_API_TOKEN':'fixture'}),patch('image_client.requests.post') as post:
    post.return_value.json.return_value={'schema_version':IMAGE_VERSION,'status':'no_match'}
-   self.assertEqual(resolve_article_image({'id':'1','title':'Public story','image_url':'https://example.com/photo.jpg','image_status':'ready'}),{})
+   self.assertEqual(resolve_article_image({'id':'1','title':'Public story','image_url':'https://example.com/photo.jpg','image_status':'ready'})['image']['source'],'generated')
 
 if __name__=='__main__':unittest.main()

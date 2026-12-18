@@ -42,7 +42,7 @@ jobs:
         run: |
           python -m py_compile current_affairs.py education.py backfill.py
           python -c "import current_affairs, education, backfill"
-          python -m unittest discover -s tests -v
+          python -m pytest -q
 
   publish:
     needs: validate
@@ -52,6 +52,7 @@ jobs:
     timeout-minutes: 180
 
     env:
+      CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
       PYTHONUNBUFFERED: "1"
       ACENEWS_PUBLISH: "1"
       ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
@@ -78,7 +79,7 @@ jobs:
       - name: Verify publisher
         run: |
           python -m py_compile current_affairs.py education.py backfill.py
-          python -m unittest discover -s tests -v
+          python -m pytest -q
 
       - name: Configure Firebase securely
         env:
@@ -131,7 +132,7 @@ jobs:
         if: inputs.mode == 'image-check'
         run: python -u verify_image_pipeline.py
 
-      - name: Inspect bounded backfill plan (no writes or AI calls)
+      - name: Test five rewrites without Firestore writes
         if: inputs.mode == 'backfill-plan'
         run: python -u current_affairs.py --backfill --limit 5
 

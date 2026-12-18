@@ -5801,7 +5801,7 @@ def main():
                 DEEP_AI_ENABLED
                 and GEMINI_API_KEY
             )
-            else "source-grounded fallback"
+            else "generation unavailable"
         )
     )
 
@@ -5833,8 +5833,7 @@ def main():
 
         print(
             "WARNING: GEMINI_API_KEY is not set. "
-            "The scraper will use the zero-hallucination "
-            "source-grounded fallback."
+            "Publication will be skipped."
         )
 
     print(
@@ -5874,7 +5873,14 @@ def main():
     # INITIALIZE FIREBASE
     # ========================================================
 
+    # Keep the existing selection queue and the same Gemini transport.
+    from acenews.publication import Run, commit_selected
+    from education import Generator
     db = initialize_firebase()
+    generation = Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
+    if not GEMINI_API_KEY or not DEEP_AI_ENABLED:
+        return
+    run = Run(db, generation)
 
     all_articles = []
 
@@ -5884,10 +5890,7 @@ def main():
 
     for source_name, rss_url in RSS_SOURCES:
 
-        articles = fetch_rss_source(
-            source_name,
-            rss_url
-        )
+        articles = run.feeds(source_name)
 
         all_articles.extend(
             articles
@@ -5993,9 +5996,9 @@ def main():
                 f"[{index}/{len(processing_queue)}]"
             )
 
-            processed = process_article(
-                article
-            )
+            if generation.remaining < 4:
+                break
+            processed = run.process(article)
 
             if not processed.get(
                 "_quality_pass",
@@ -6462,10 +6465,7 @@ def main():
     # SAVE TO FIRESTORE
     # ========================================================
 
-    save_articles_to_firestore(
-        db,
-        processed_articles
-    )
+    commit_selected(db, processed_articles)
 
     # ========================================================
     # DISPLAY
@@ -6598,7 +6598,9 @@ if __name__ == "__main__":
     parser.add_argument("--apply", action="store_true", help="Apply a previously reviewed backfill plan")
     args = parser.parse_args()
     if args.backfill:
-        from backfill import run
-        run(initialize_firebase(), request_gemini_with_fallback, bool(GEMINI_API_KEY), args.limit, args.after, args.apply)
+        from backfill_compliance import run
+        from education import Generator
+        run(initialize_firebase(), Generator(request_gemini_with_fallback, bool(GEMINI_API_KEY)),
+            args.limit, args.apply, args.after, "backfill-export.jsonl" if args.apply else None)
     else:
         main()

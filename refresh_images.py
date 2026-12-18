@@ -33,7 +33,7 @@ def save_plan(path, plan):
 
 
 def image_fields(article):
-    return {k:v for k,v in article.items() if k.startswith('image_') or k == 'photo_id'}
+    return {k:v for k,v in article.items() if k.startswith('image_') or k in ('photo_id','image')}
 
 
 def content_fingerprint(article):
@@ -71,8 +71,11 @@ def apply_plan(db, plan, restore=False):
         target=row['before'] if restore else row['after']
         if not snap.exists or content_fingerprint(a)!=row['content_fingerprint'] or image_fields(a)!=expected:
             counts['conflict']+=1;continue
-        if any(not (k.startswith('image_') or k=='photo_id') for k in target):
+        if any(not (k.startswith('image_') or k in ('photo_id','image')) for k in target):
             raise ValueError('Plan contains non-image fields')
+        from acenews.media import valid, legacy
+        if not valid(target.get("image")) or target != legacy(target["image"]):
+            raise ValueError("Disallowed media in plan")
         update={k:firestore.DELETE_FIELD for k in image_fields(a) if k not in target}
         update.update(target)
         try:

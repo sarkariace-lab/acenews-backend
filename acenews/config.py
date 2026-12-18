@@ -1,0 +1,166 @@
+"""Shared policy. ACENEWS_POLICY is a JSON object of validated deployment overrides."""
+
+import json
+import os
+import re
+
+ENV = json.loads(os.getenv("ACENEWS_POLICY", "{}"))
+
+
+def setting(key, default):
+    value = ENV.get(key, default)
+    if not isinstance(value, type(default)):
+        raise ValueError(key)
+    return value
+
+
+def patterns(key, items):
+    return re.compile("|".join(setting(key, items)), re.I)
+
+
+SIMILARITY = setting("headline_similarity", 70)
+OVERLAP = setting("fourgram_fraction", 0.15)
+REPEAT = setting("section_overlap", 0.60)
+DUPLICATE = setting("duplicate_similarity", 84)
+EXAM = setting("exam_threshold", 40)
+HERO = setting("hero_threshold", 70)
+ATTEMPTS = min(3, setting("attempts", 3))
+TITLE = min(90, setting("title_length", 90))
+CARD = min(70, setting("card_length", 70))
+MIN_WORDS = setting("source_words", 15)
+MIN_BRIEF = setting("brief_min", 8)
+MAX_BRIEF = min(45, setting("brief_max", 45))
+MIN_FACTS = max(2, setting("min_facts", 2))
+DELAY = max(2, setting("host_delay", 2))
+REPORT_LIMIT = setting("reports_per_minute", 5)
+DANGLING = setting(
+    "dangling",
+    "in of the and to for with a an on at by from or into over as between under entire",
+).split()
+WALL = patterns(
+    "walls",
+    [
+        r'isAccessibleForFree["\s:]+(?:["\s]*)false',
+        r"upgrade and unlock|subscribe to (?:continue|read)|premium stories|verify you are human|captcha challenge|sign in to read|log in to continue|free articles remaining|metered paywall",
+    ],
+)
+JUNK = patterns(
+    "boilerplate",
+    [
+        r"\b(?:subscri\w+|log[ -]?in|sign[ -]?(?:in|up)|cookies?|newsletters?|upgrade|premium stories|captcha|pending|not connected|coming soon|publisher rights retained|original report|click here|read more)\b",
+        r"https?://|www\.|<[^>]*>|सदस्यता|लॉग इन|जल्द आ रहा|लंबित",
+    ],
+)
+FILLER = patterns(
+    "filler",
+    [
+        r"it highlights the|aspirants should remember|common prelims theme|note the article.? act or constitutional body|^note the |important for exams|prelims\. note|this (?:news|article|story) (?:shows|highlights)"
+    ],
+)
+LOW = patterns(
+    "low_value",
+    [
+        r"\b(?:pass(?:ed|ing)? (?:rate|percentage)|college results?|school results?|local (?:crime|event|fair)|theft|murder|robbery|gossip|bail plea|divorce case|birthday party)\b",
+        r"(?:college|school|mbbs|students?).{0,140}\b(?:pass\w*|results?)\b",
+        r"\b\d+ (?:of|out of) \d+.{0,35}passed",
+    ],
+)
+THEMES = setting(
+    "themes",
+    {
+        "polity": r"constitution\w*|polity|supreme court|parliament\w*|article \d+|election commission|lok sabha|rajya sabha",
+        "economy": r"econom\w*|budget|rbi|reserve bank|monetary policy|repo rate|gdp|inflation|nifty|sensex|stock market|sebi|indices|index",
+        "schemes": r"scheme\w*|yojana|ministr\w*|appointment\w*|appointed|cabinet",
+        "awards": r"award\w*|nobel|padma|international day|national day|world \w+ day",
+        "international": r"summit\w*|treat(?:y|ies)|bilateral|international relations|g20|brics|united nations|diploma(?:cy|tic)",
+        "science": r"science|scientific|technolog\w*|satellite\w*|space|isro|nasa|lunar|quantum|artificial intelligence|genome|biolog\w*",
+        "environment": r"environment\w*|climate|emissions|biodiversity|conservation|wetlands?|water quality|global \w+ report",
+        "defence": r"defen[cs]e|missile\w*|military|drdo|naval",
+        "sports": r"olympic\w*|world cup|world championship\w*|asian games|commonwealth games|grand slam",
+    },
+)
+HOOK = patterns(
+    "hook",
+    [
+        r"\b(?:article \d+\w*|act|scheme|yojana|ministry|index|summit|award|appointment|appointed|commission|university|bank|court|parliament|council|agency|institute|academy|rbi|isro|sebi|drdo|nasa|united nations|g20|brics|fund|board|authority|organisation|organization)\b"
+    ],
+)
+BASE = os.getenv(
+    "ACENEWS_IMAGE_API_BASE",
+    os.getenv(
+        "IMAGE_BACKEND_BASE_URL",
+        os.getenv(
+            "IMAGE_PUBLIC_BASE_URL", "https://acenews-image-backend.onrender.com"
+        ),
+    ),
+).rstrip("/")
+ALLOWED = set(setting("allowed_media", ["pexels", "curated", "generated"])) & {
+    "pexels",
+    "curated",
+    "generated",
+}
+if "generated" not in ALLOWED:
+    raise ValueError("generated fallback required")
+REUSE = min(2, setting("reuse", 2))
+DAYS = max(7, setting("reuse_days", 7))
+PEOPLE = patterns(
+    "people",
+    [
+        r"\b(?:m[ae]n|wom[ae]n|persons?|people|students?|crowds?|portraits?|faces?|child(?:ren)?|boys?|girls?|teams?|groups?|humans?|soldiers?|players?|athletes?|workers?|lad(?:y|ies)|couple|family|bab(?:y|ies)|model|tourists?|audience|politicians?|hands?|silhouettes?)\b"
+    ],
+)
+FOREIGN = patterns(
+    "foreign",
+    [
+        r"\b(?:budapest|hungary|hungarian|london|washington|capitol|big ben|white house|paris|france|berlin|new york|manhattan|usa|america\w*|england|british|eiffel|westminster|rome|italy|moscow|beijing|dubai|tokyo|sydney|canada|istanbul|vienna|ottawa|europe\w*|brussels|china|russia|pakistan)\b"
+    ],
+)
+QUERIES = setting(
+    "queries",
+    {
+        "polity": ["indian flag", "law books"],
+        "economy": ["rupee coins", "market chart"],
+        "science": ["laboratory microscope", "molecule structure"],
+        "environment": ["forest canopy", "wetland lake"],
+        "defence": ["radar antenna", "aircraft sky"],
+        "international": ["world globe", "world map"],
+        "sports": ["empty stadium", "running track"],
+        "awards": ["gold trophy", "medal ribbon"],
+        "schemes": ["solar panels", "agriculture fields"],
+        "regional": ["india landscape", "rice fields"],
+        "general": ["newspaper texture", "paper texture"],
+        "history": ["ancient manuscript", "heritage fort"],
+        "geography": ["river valley", "mountain landscape"],
+        "space": ["galaxy nebula", "telescope sky"],
+        "technology": ["circuit board", "computer chip"],
+        "biology": ["microscope cells", "dna helix"],
+    },
+)
+COLORS = setting(
+    "colors",
+    [
+        "123a50",
+        "235447",
+        "433665",
+        "883e30",
+        "295381",
+        "60482c",
+        "21585e",
+        "7e3657",
+        "433985",
+        "275047",
+        "243457",
+        "5e4038",
+        "245673",
+        "282457",
+        "254163",
+        "3b5e43",
+    ],
+)
+ALIASES = {
+    "national": "regional",
+    "india": "regional",
+    "state": "regional",
+    "state/regional": "regional",
+    "world": "international",
+}

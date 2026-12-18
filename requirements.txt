@@ -3,3 +3,7 @@ requests
 feedparser
 beautifulsoup4
 firebase-admin
+rapidfuzz>=3.10,<4
+Flask>=3.1,<4
+gunicorn>=23,<24
+pytest>=8,<10

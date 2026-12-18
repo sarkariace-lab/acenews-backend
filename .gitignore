@@ -21,3 +21,9 @@ image-refresh*.json
 image-plan*.json
 
 image-repair-*.json
+
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+*.jsonl
+*.cursor
