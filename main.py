@@ -66,10 +66,19 @@ def config():
 @app.get("/v1/sources")
 def sources():
     blocks = S.blocklist(S.database())
+    all_sources = registry()
+    for name, base_url in C.SCIENCE_SOURCES.items():
+        all_sources[name] = {
+            "name": name,
+            "base_url": base_url,
+            "fetch_mode": "full_text",
+            "blocked": False,
+            **C.setting("sources", {}).get(name, {}),
+        }
     return jsonify(
         [
             {"name": s["name"], "base_url": s["base_url"]}
-            for s in registry().values()
+            for s in all_sources.values()
             if active(s, blocks)
         ]
     )

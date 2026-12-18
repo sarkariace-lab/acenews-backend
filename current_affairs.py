@@ -323,11 +323,7 @@ SOURCE_DELAY = 1
 ARTICLE_DELAY = 0.15
 
 
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/140.0.0.0 Safari/537.36"
-)
+USER_AGENT = "AceNewsBot/1.0 (+contact: " + os.getenv("CONTACT_EMAIL", "") + ")"
 
 
 HEADERS = {
@@ -481,11 +477,12 @@ RSS_SOURCES = [
 # SESSION
 # ============================================================
 
-session = requests.Session()
+class RetiredSession:
+    """Only acenews.publication.Run can collect source evidence."""
+    def get(self, *args, **kwargs):
+        raise requests.RequestException("retired_source_path")
 
-session.headers.update(
-    HEADERS
-)
+session = RetiredSession()
 
 
 # ============================================================
@@ -3435,7 +3432,7 @@ def request_gemini_with_fallback(
                         )
 
                         last_error = (
-                            response.text[:300]
+                            "HTTP " + str(status_code)
                         )
 
                         break
@@ -3460,7 +3457,7 @@ def request_gemini_with_fallback(
                 if status_code == 404:
 
                     last_error = (
-                        response.text[:300]
+                        "HTTP " + str(status_code)
                     )
 
                     mark_gemini_model_unavailable(
@@ -3486,7 +3483,7 @@ def request_gemini_with_fallback(
                 ):
 
                     last_error = (
-                        response.text[:300]
+                        "HTTP " + str(status_code)
                     )
 
                     if (
@@ -3543,7 +3540,7 @@ def request_gemini_with_fallback(
                 # ------------------------------------------------
 
                 last_error = (
-                    response.text[:300]
+                    "HTTP " + str(status_code)
                 )
 
                 print(
@@ -5756,8 +5753,6 @@ def save_articles_to_firestore(
         print("Publication progress:", total_saved, "/", len(articles), "quiz:", status)
 
     print("EDUCATION SUMMARY:", json.dumps(dict(generator.stats), sort_keys=True))
-    if total_saved and ready_count == 0:
-        raise RuntimeError("Articles preserved, but no quizzes are ready; inspect education diagnostics")
 
     print()
     print(

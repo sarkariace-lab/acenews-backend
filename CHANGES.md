@@ -1,0 +1,84 @@
+# AceNews publishing and media changes
+
+## Before enabling ads
+
+These checks reduce copying and misleading imagery. They cannot establish copyright permission, factual accuracy, human review or Google approval. Verify each publisher's terms, manually review generated explanations and credits, and keep unreviewed content off monetised screens. Google lists automatically generated material without manual review or curation among its examples of replicated content. See [publisher policy](https://support.google.com/publisherpolicies/answer/11190248?hl=en), [Play functionality](https://support.google.com/googleplay/android-developer/answer/9898783?hl=en) and [Pexels attribution](https://help.pexels.com/hc/en-us/articles/900005852323-How-do-I-get-unlimited-requests).
+
+## Operating the news repository
+
+Use Python 3.12+ and a free-tier-only project for the existing Gemini integration. The code does not change provider, provision infrastructure or enable billing. Provider quotas and billing settings are controlled separately. Never commit keys, article exports or env files.
+
+```sh
+python -m pip install -r requirements.txt
+python -m pytest -q
+python current_affairs.py
+```
+
+The last command reads Firestore, fetches evidence and uses the configured model when available. Set ACENEWS_PUBLISH=1 only for a publishing run. The GitHub daily schedule keeps its original selection queue. Pushes run validation only. Workflow backfill-plan performs a bounded model-assisted preview without Firestore writes when credentials are configured. No source body or unredacted prompt should be logged.
+
+- current_affairs.py calls acenews/publication.py for registry, fetch, guarded generation and publication. Existing category caps, IDs, model transport, retry policy and selection queue remain. The legacy browser-style session is disabled.
+- acenews/fetch.py checks robots for each allowed origin and each redirect, paces hosts, handles HTTP 429 and Retry-After and bounds transient pages to an eight-item memory cache. Restricted, inaccessible or thin evidence cannot be used. Configure the feed list via RSS_SOURCES and the source override below.
+- acenews/editor.py and pipeline.py extract facts, then separately write English sections, shorter story titles and optional revision cards. They screen headline similarity, quotation reuse, overlapping four- and five-word runs, numbers, repetition, concrete exam hooks and near duplicates. Up to three writes are attempted. The headline template still has to pass the gate. Hindi comes from the English rewrite. The existing translation review also checks factual consistency and returns English back-translations for overlap checks. A rejected or missing quiz yields null. Legacy fields remain, including top-level aliases and the bilingual mcqs subcollection.
+- acenews/storage.py atomically writes the article, questions, private provenance, rejection reasons and durable rolling media usage. Client-readable current_affairs records do not carry raw evidence or the internal source title. The protected _article_sources collection holds the source URL, title, name, publication time, SHA-256, facts and the rewritten title for matching. Restrict _article_sources, _blocks, _takedowns, _reports, rejections and _media_usage to administrators. Review deployed Firestore rules separately. Do not replace unrelated mobile rules with this repository's sample rules.
+- New gated records have status=published or held. Only hero-eligible new records have is_active=true because the current app promotes the first active item in each selection. Lower-scoring published briefs remain available via HTTP. Legacy rows still need a full rewrite. The offline audit does not validate source overlap.
+- The Science repository uses factbot/guarded.py for batch extraction, card writing and Pexels photo/video selection. A rejected card never gets an extractive substitute. It retains the last published day when insufficient cards pass. Its shared acenews modules are vendored so the private jobs can deploy independently. Keep shared changes synchronized.
+- image_client.py accepts only v4 credited media from the authenticated image resolver. Stock imagery is identified as illustrative. Old signed routes serve local category cards. No publisher files are downloaded for the export or migration.
+
+## Configuration
+
+Set CONTACT_EMAIL to a monitored mailbox. The workflows default to the existing AceNews public support address and allow a GitHub variable override. Use the ignored firebase-service-account.json for the original scheduler or FIREBASE_SERVICE_ACCOUNT_JSON in Actions. The API and migration commands also accept GOOGLE_APPLICATION_CREDENTIALS. Set ACENEWS_PROJECT only for the intended Firebase project. Science uses FIREBASE_SERVICE_ACCOUNT or GOOGLE_APPLICATION_CREDENTIALS and FIRESTORE_COLLECTION. Keep GEMINI_API_KEY, ACENEWS_IMAGE_API_TOKEN and PEXELS_API_KEY in the environment. The stock refresh uses PEXELS_API_KEY on its own host.
+
+Existing options include GEMINI_PRIMARY_MODEL, GEMINI_FALLBACK_MODEL_1, GEMINI_FALLBACK_MODEL_2, DEEP_AI_ENABLED, ACENEWS_MAX_ARTICLES, ACENEWS_EDUCATION_MAX_CALLS and GEMINI_MODEL for Science. IMAGE_BACKEND_BASE_URL or ACENEWS_IMAGE_API_BASE selects the HTTPS resolver. IMAGE_PUBLIC_BASE_URL selects the image server's published base. MEDIA_DB selects its SQLite ledger. The Firestore ledger remains authoritative across deployments.
+
+ACENEWS_POLICY accepts a JSON object on each service. The defaults and regex lists are in acenews/config.py. Example for a publisher without permission for full pages:
+
+```sh
+export ACENEWS_POLICY='{"sources":{"The Hindu":{"fetch_mode":"rss_summary"},"Example":{"blocked":true}},"hero_threshold":70,"exam_threshold":40}'
+```
+
+Use the exact registered name. Available modes are full_text, rss_summary and disabled. A blocked source is skipped. News source overrides may include feed and base_url. Science uses url and base_url. Google News is summary-only and the existing news ranking filter excludes aggregators. Other keys include headline_similarity, fourgram_fraction, section_overlap, duplicate_similarity, attempts, title_length, card_length, source_words, brief_min, brief_max, min_facts, host_delay, reports_per_minute, dangling, walls, boilerplate, filler, low_value, themes, hook, allowed_media, queries, colors, people, foreign, reuse, reuse_days and science_sources. Use the default value type. List and map overrides replace the whole setting.
+
+## Migration and recovery
+
+Start with previews. For each apply command use a private, durable backup path outside the checkout. Exports are mode 0600 JSONL containing document path, version and complete data before the write. They can contain legacy URLs and text. No media bytes are copied. Preserve them securely. Review versions before restoring individual records and keep unsafe records inactive. Legacy image restore plans cannot reintroduce a publisher image.
+
+```sh
+python migrate_images.py --dry-run
+python sanitize_legacy.py
+python audit_legacy.py
+python refresh_stock.py --dry-run
+python backfill_compliance.py --dry-run --limit 5
+```
+
+migrate_images.py replaces unverified media including covers with distinct generated cards. sanitize_legacy.py clears stored raw text, non-ready status values, errors and unsafe takeaways. audit_legacy.py soft-holds obvious failures, removes failing cards from published arrays after export and hides empty days. refresh_stock.py upgrades generated slots on active articles and stories with filtered Pexels photos. All four accept --apply --backup PATH. Run refresh_stock after migration so approved photos replace cards where possible. The category media ledger is shared between jobs. Always rerun a dry run after conflicts.
+
+With no model credential, backfill_compliance.py prints a conservative offline report and refuses apply. A model-enabled preview refetches evidence where necessary and uses generated cards so no media slots are reserved. The source must be available to verify overlap, even with stored facts. An apply rewrites published articles and retryable legacy holds, replaces images, writes quiz documents and soft-holds failures. Transient outages stop apply before the affected record. A budget cap can require multiple passes. A local preview cursor is separate from the apply cursor next to the backup. Reuse the same backup path when resuming.
+
+```sh
+python backfill_compliance.py --apply --limit 5 --backup /secure/news.jsonl
+python backfill_compliance.py --resume --apply --limit 25 --backup /secure/news.jsonl
+```
+
+## Takedown and reporting
+
+```sh
+python -m acenews.takedown --id DOCUMENT_ID --reason "Editorial withdrawal"
+python -m acenews.takedown --url https://example.org/report --reason "Correction"
+python -m acenews.takedown --source "The Hindu" --reason "Rights request"
+```
+
+Use --backup PATH to choose the export location. By default the CLI writes a dated ignored JSONL in the current directory. The block and audit log commit first. URLs are matched without query strings or fragments. A source block includes matching section aliases. The command deactivates matching parents, clears media references and filters the story editions. Source and image bytes are not stored by the API. Clients may retain saved or offline copies. A source-wide operation may take longer than an ID withdrawal.
+
+## HTTP service
+
+Run the new news Flask service separately from the existing image service. No new hosting is required for the publisher jobs. An accessible HTTPS deployment is needed for in-app reporting.
+
+```sh
+gunicorn --workers 1 --threads 4 --bind 0.0.0.0:8000 main:app
+```
+
+GET /v1/config exposes features.ask_ace=false. GET /v1/sources lists names and base URLs. GET /v1/articles and GET /v1/articles/{id} expose only passing publications and recheck the blocklist. POST /v1/report takes an unauthenticated JSON body such as `{"article_id":"one","reason":"Please review this item"}`. Optional contact is private. Rate limiting is per remote address per worker. Configure a trusted proxy and appropriate contact retention before public rollout. Android currently reads Firestore directly and has its own missing-quiz UI, Ask Ace strings, on-device media fetches, saved copies and hero selection. The new HTTP feature flags need client adoption.
+
+## Curated images
+
+Use the image repository's curated/<category>/ directories. Add around 30 owned or appropriately licensed, people-free JPEGs per category with reviewed matching .json sidecars such as `{"author":"AceNews Studio","license":"Owned by AceNews","approved":true}`. Use 1200 × 675 or larger under the configured limits. Only add assets for which local credit pages are sufficient. Keep credit_text and credit_url visible and clickable for Pexels media. Unsplash is outside the active allowlist.

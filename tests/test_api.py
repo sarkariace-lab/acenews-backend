@@ -30,3 +30,9 @@ def test_report(monkeypatch):
         r = c.post("/v1/report", json=dict(article_id="valid", reason="copyright"))
         assert r.status_code == (201 if i < 5 else 429)
     assert db.collection.return_value.document.return_value.create.call_count == 5
+
+
+def test_publisher_block_also_hides_story_sections():
+    key = S.keys("https://example.org/x", "The Hindu")[1]
+    assert S.blocked({key}, "https://example.org/y", "The Hindu Science")
+    assert not S.blocked({key}, "https://example.org/z", "Independent")

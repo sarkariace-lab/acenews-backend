@@ -78,13 +78,21 @@ def pages(col, size=100):
         q = col.order_by("__name__").start_after(batch[-1]).limit(size)
 
 
+def source_group(source):
+    name = " ".join(source.casefold().split())
+    for group in ("the hindu", "indian express", "sciencedaily", "google news"):
+        if name == group or name.startswith(group + " "):
+            return group.replace("sciencedaily", "science daily")
+    return name
+
+
 def keys(url, source):
     return (
         "url-"
         + M.digest(
             canonical(url).split("?")[0].rstrip("/").replace("http://", "https://", 1)
         ),
-        "source-" + M.digest(source.strip().casefold()),
+        "source-" + M.digest(source_group(source)),
     )
 
 

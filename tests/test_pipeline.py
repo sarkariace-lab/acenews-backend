@@ -33,8 +33,17 @@ def synthetic():
             quick_revision=[],
         ),
     ]
-    gen.translate.side_effect = lambda en: {
-        k: ("जून में 82 विद्यार्थी सफल हुए।" if v else v) for k, v in en.items()
+    gen.translate.side_effect = lambda en, **kw: {
+        k: (
+            (
+                "जून में 82 विद्यार्थी सफल हुए"
+                if k == "title"
+                else "कोस्टल कॉलेज की जून की परीक्षाओं में 82 विद्यार्थी सफल हुए।"
+            )
+            if v
+            else v
+        )
+        for k, v in en.items()
     }
     a, p = process(
         ROW, RAW, gen, resolve=lambda a: M.legacy(M.generated("general", "one"))
@@ -75,3 +84,36 @@ def test_queue_and_selection(monkeypatch):
     pub.commit_selected(db, [row])
     assert save.called and "_private" not in save.call_args.args[2]
     assert not run.process(ROW)["_quality_pass"]
+
+
+def test_semantic_review_checks_back_translation():
+    from unittest.mock import Mock
+    import pytest
+
+    a, _ = synthetic()
+    gen = edu.Generator(Mock())
+    en = a["localizations"]["en"]
+    hi = a["localizations"]["hi"]
+    gen.ask = Mock(
+        side_effect=[
+            hi,
+            {"valid": True, "back_translation": ["The training college on the coast"]},
+        ]
+    )
+    with pytest.raises(ValueError, match="back translation overlap"):
+        gen.translate(en, facts=F, check=E.Guard(ROW["title"], RAW).ok)
+
+
+def test_repeated_field_or_image_spoof_cannot_pass():
+    a, _ = synthetic()
+    report = publish_gate(
+        dict(
+            a,
+            background=a["brief"],
+            _guard=E.Guard(ROW["title"], RAW),
+            _facts=F,
+            image_url="https://publisher.example/x",
+        )
+    )
+    assert not report["passed"]
+    assert {"image", "distinct_sections"} <= set(report["reasons"])

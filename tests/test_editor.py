@@ -41,3 +41,7 @@ def test_filler():
 def test_score():
     assert score("College pass rate rises after budget")[0] < 40
     assert score("Supreme Court reviews the Constitution")[0] >= 70
+
+
+def test_local_arrests_are_not_hero_material():
+    assert score("Seven arrested in a local dispute near a bank")[0] < C.EXAM

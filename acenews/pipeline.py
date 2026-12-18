@@ -66,6 +66,29 @@ def sections(d, f, relevant):
     return out
 
 
+def distinct(a):
+    seen = [a.get("brief") or ""]
+    if len(a.get("key_facts", [])) > 3 or len(a.get("quick_revision", [])) > 3:
+        return False
+    for k in (*edu.SECTION_KEYS, "key_takeaway"):
+        for value in E.strings(a.get(k)):
+            if not value:
+                continue
+            if E.repeats(value, seen):
+                return False
+            seen.append(value)
+    return True
+
+
+def valid_quiz(a):
+    try:
+        return bool(
+            a.get("has_quiz") and edu.validate_quiz(a["quiz"], edu.grounding(a))
+        )
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def publish_gate(article):
     a = article
     f = a.get("_facts", {})
@@ -108,6 +131,9 @@ def publish_gate(article):
         "clean": all(E.safe(s) for s in texts),
         "brief": E.brief_ok(a.get("brief")),
         "facts": E.facts_ok(f),
+        "distinct_sections": distinct(a),
+        "quiz": (a.get("quiz") is None and not a.get("has_quiz"))
+        or (relevant and valid_quiz(a)),
         "grounded": bool(
             f
             and all(
@@ -216,7 +242,12 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
             a["content"] = edu.compose_localized_content(a) or a["brief"]
             a["reading_time_minutes"] = max(1, (len(a["content"].split()) + 199) // 200)
             en = edu.english(a)
-            hi = gen.translate(en)
+            hi = gen.translate(
+                en,
+                facts=facts,
+                check=guard.ok,
+                story={"title": a["story_title"], "key_takeaway": a["key_takeaway"]},
+            )
             edu.validate_translation(en, hi)
             if not all(E.safe(s) and guard.ok(s) for s in E.strings(hi)):
                 raise ValueError("language")

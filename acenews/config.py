@@ -60,7 +60,7 @@ FILLER = patterns(
 LOW = patterns(
     "low_value",
     [
-        r"\b(?:pass(?:ed|ing)? (?:rate|percentage)|college results?|school results?|local (?:crime|event|fair)|theft|murder|robbery|gossip|bail plea|divorce case|birthday party)\b",
+        r"\b(?:pass(?:ed|ing)? (?:rate|percentage)|college results?|school results?|local (?:crime|event|fair)|theft|murder|robbery|arrests?|arrested|assault|burglary|road accident|kidnapping|rape|stabbed|gossip|bail plea|divorce case|birthday party)\b",
         r"(?:college|school|mbbs|students?).{0,140}\b(?:pass\w*|results?)\b",
         r"\b\d+ (?:of|out of) \d+.{0,35}passed",
     ],
@@ -164,3 +164,25 @@ ALIASES = {
     "state/regional": "regional",
     "world": "international",
 }
+
+SCIENCE_SOURCES = setting(
+    "science_sources",
+    {
+        "Wikipedia": "https://en.wikipedia.org",
+        "PIB": "https://pib.gov.in",
+        "The Hindu Science": "https://www.thehindu.com",
+        "Down To Earth": "https://www.downtoearth.org.in",
+        "NASA": "https://www.nasa.gov",
+        "ScienceDaily": "https://www.sciencedaily.com",
+        "Phys.org": "https://phys.org",
+        "The Hindu National": "https://www.thehindu.com",
+        "The Hindu Economy": "https://www.thehindu.com",
+        "The Hindu Environment": "https://www.thehindu.com",
+        "The Hindu History & Culture": "https://www.thehindu.com",
+        "Indian Express Explained": "https://indianexpress.com",
+        "Mongabay India": "https://india.mongabay.com",
+        "LiveMint Economy": "https://www.livemint.com",
+        "ScienceDaily Earth & Climate": "https://www.sciencedaily.com",
+        "ScienceDaily Space": "https://www.sciencedaily.com",
+    },
+)

@@ -13,6 +13,8 @@ def take(db, *, url=None, source=None, id=None, reason="requested", backup=None)
             or {}
         )
         if not row.get("link"):
+            row = db.collection("_article_sources").document(id).get().to_dict() or {}
+        if not row.get("link"):
             raise ValueError("unknown_article")
         url = row["link"]
     key = S.add_block(db, url, source, reason)
@@ -58,9 +60,23 @@ def take(db, *, url=None, source=None, id=None, reason="requested", backup=None)
                 ]
             )
             count += 1
-    for snap in S.pages(col, 250):
+    # Read a small index to catch equivalent URLs, then export only matched full documents.
+    candidates = col.select(["link", "source"])
+    for snap in S.pages(candidates, 500):
         row = snap.to_dict()
         if snap.id == id or not match(row.get("link"), row.get("source")):
+            continue
+        pending.append(snap.reference)
+    matches = pending
+    pending = []
+
+    def full_documents():
+        for start in range(0, len(matches), 100):
+            yield from db.get_all(matches[start : start + 100])
+
+    for snap in full_documents():
+        row = snap.to_dict() or {}
+        if not match(row.get("link"), row.get("source")):
             continue
         changes = {
             "is_active": False,

@@ -159,7 +159,7 @@ class Generator:
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise ValidationError('malformed_model_response') from e
 
-    def translate(self, en):
+    def translate(self, en, *, facts=None, check=None, story=None):
         # The publisher normally composes content from educational sections. Translate
         # those once, then reproduce the same body structure with Hindi headings.
         derived = en['content'].strip() == compose_localized_content(en).strip()
@@ -186,7 +186,22 @@ class Generator:
             hi.update(repaired)
         if derived: hi['content'] = compose_localized_content(hi, hindi=True)
         validate_translation(en, hi)
-        review = self.ask('Independently check this complete English/Hindi translation. Return valid=true ONLY if every field and list item preserves all facts, names, dates, qualifiers and meaning, without omissions or invented content, and Hindi is natural. Editorial headings should be translated. Otherwise false.', {'en': en, 'hi': hi}, obj({'valid': {'type': 'BOOLEAN'}}))
+        audit = {'en':en,'hi':hi}
+        fields = {'valid': {'type':'BOOLEAN'}}
+        instruction = ("Check translation fidelity across all fields including names, dates, qualifiers and numbers. "
+                       "Require natural Devanagari Hindi and accurate editorial headings.")
+        if facts is not None:
+            audit.update(facts=facts,story=story)
+            fields['back_translation']=arr(STR)
+            instruction += (" Return valid=true only if English and story claims follow strictly from the facts, "
+                            "headlines are complete, each optional section adds a distinct point beyond previous sections "
+                            "and the brief, with no generic advice or unsupported exam hook. Ignore repetition from composed "
+                            "content, alternate headlines and translation. Back-translate each nonempty Hindi field and list "
+                            "entry independently into an English phrase in back_translation.")
+        review = self.ask(instruction,audit,obj(fields))
+        if check is not None:
+            back=review.get('back_translation')
+            require(isinstance(back,list) and bool(back) and all(text(v) and check(v) for v in back), 'back translation overlap')
         require(review.get('valid') is True, 'translation semantic review failed')
         return hi
 
@@ -285,6 +300,8 @@ def publish(db, ref, article, generator):
     try:
         before = ref.get()
         old = before.to_dict() or {}
+        if article.get("is_active") or old.get("is_active") or old.get("status"):
+            raise ValueError("Legacy enrichment cannot alter published articles. Run backfill_compliance.py")
         previous_questions = list(ref.collection('mcqs').order_by('__name__').limit(100).stream())
         if len(previous_questions) >= 100:
             raise RuntimeError('Unexpectedly large MCQ collection; manual review required')

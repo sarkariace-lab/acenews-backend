@@ -26,7 +26,11 @@ def run(db, gen, limit=None, apply=False, after="", backup=None, resume=False):
         if snap.id <= after:
             continue
         old = snap.to_dict()
-        if not old.get("is_active") and old.get("status") != "published":
+        if (
+            not old.get("legacy_hold")
+            and not old.get("is_active")
+            and old.get("status") != "published"
+        ):
             continue
         if not gen.enabled:
             failures = ["model_not_configured"]
