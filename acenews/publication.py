@@ -194,7 +194,7 @@ class Run:
 
     def process(self, row):
         uid = row["id"]
-        if uid in self.seen or self.gen.remaining < 4:
+        if uid in self.seen or self.gen.remaining < 5:
             return {
                 "_quality_pass": False,
                 "_reject_reasons": ["already_seen_or_budget"],

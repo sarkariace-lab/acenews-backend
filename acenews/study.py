@@ -49,7 +49,9 @@ Background: 35-65 words on relevant history, institutions or context. Why_it_mat
 connecting the report to a practical consequence. Exam_relevance: 35-60 words teaching a specific testable
 concept and a plausible trap, not advice to memorise. Each section should answer a DIFFERENT question.
 Evidence: exactly 3 distinct concrete facts. Identify the study or institution and date where applicable.
-Cite each with a zero-based integer source from references. At least one must cite 0. Never generalise
+Cite each with a zero-based integer source from references. At least one must cite 0.
+Each extra document used anywhere in the article must be cited in one of the three evidence facts.
+If a relevant document adds a useful detail, cite it with its year. Avoid using historical figures as current data. Never generalise
 a subgroup to an entire country. Use additional research only if directly relevant and attribute it.
 Revision: exactly 3 varied, answerable questions with concise explanatory answers. Test recall,
 application and a misconception. Avoid duplicating sentences. Keep every numerical value as in the evidence.
@@ -171,6 +173,10 @@ def validate_saved(a):
         len(paragraphs(hi["content"])) == len(paragraphs(en["content"])),
         "paragraph_alignment",
     )
+    for original, translated in zip(
+        paragraphs(en["content"]), paragraphs(hi["content"]), strict=True
+    ):
+        edu.validate_pair(original, translated, "paragraph")
     refs = a["evidence_sources"]
     ids = a["fact_source_ids"]
     need(
@@ -241,7 +247,7 @@ def check_english(a, refs, guard):
         and all(type(i) is int and 0 <= i < len(refs) for i in indices),
         "references",
     )
-    joined = " ".join(x["date"] + " " + x["text"] for x in refs)
+    joined = " ".join(refs[i]["date"] + " " + refs[i]["text"] for i in set(indices))
     allnums = figures(joined)
     for k, v in [("story_title", a["story_title"]), *en.items()]:
         for text in E.strings(v):
@@ -510,7 +516,15 @@ def prepare(row, raw, gen, prior, resolve, research):
             hi = translate(gen, en)
             audit = gen.ask(
                 AUDITOR,
-                dict(references=refs, headline=row["title"], edition=edit, hindi=hi),
+                dict(
+                    references=[
+                        ref if i in a["fact_source_ids"] else None
+                        for i, ref in enumerate(refs)
+                    ],
+                    headline=row["title"],
+                    edition=edit,
+                    hindi=hi,
+                ),
                 AUDIT,
             )
             if not (

@@ -5483,7 +5483,7 @@ def main():
     # INITIALIZE FIREBASE
     # ========================================================
 
-    # Keep the existing selection queue and use Gemini for review and optional quizzes.
+    # Every accepted study edition includes a reviewed bilingual quiz.
     from acenews.publication import Run, commit_selected
     from acenews.storage import quota_read
     from acenews.acebrain import AceBrain

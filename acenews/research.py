@@ -31,12 +31,17 @@ def keywords(title, notes):
 
 
 def results(crawl, terms, science):
-    query = " ".join(terms[:4])
+    # Four required terms frequently select only much older documents.
+    # Rank a wider recent set locally, using the full list of keywords.
+    query = " ".join(terms[: 3 if science else 2])
+    today = date.today()
+    start = date(today.year - 4, 1, 1)
     if science:
         url = "https://api.crossref.org/works?" + urlencode(
             {
                 "query.bibliographic": query,
-                "rows": 5,
+                "rows": 15,
+                "filter": f"from-pub-date:{start},until-pub-date:{today},has-abstract:true",
                 "select": "DOI,title,abstract,published",
             }
         )
@@ -57,8 +62,10 @@ def results(crawl, terms, science):
             {
                 "format": "json",
                 "qterm": query,
-                "rows": 5,
-                "sort": "docdt",
+                "rows": 15,
+                "srt": "docdt",
+                "strdate": start.isoformat(),
+                "enddate": today.isoformat(),
                 "order": "desc",
             }
         )
@@ -93,7 +100,7 @@ class Research:
         key = (science, tuple(terms))
         if key in self.cache:
             return self.cache[key]
-        matches = []
+        matches = {}
         if S.blocked(
             self.blocks,
             "https://api.crossref.org" if science else "https://search.worldbank.org",
@@ -104,10 +111,14 @@ class Research:
             for publisher, url, name, abstract, published in results(
                 self.crawl, terms, science
             ):
-                if (
-                    not published[:4].isdigit()
-                    or int(published[:4]) > date.today().year
-                ):
+                try:
+                    stamp = date.fromisoformat(
+                        published if len(published) > 4 else published + "-01-01"
+                    )
+                except ValueError:
+                    continue
+                today = date.today()
+                if stamp > today or stamp.year < today.year - 4:
                     continue
                 if S.blocked(self.blocks, canonical(url), publisher):
                     continue
@@ -117,17 +128,30 @@ class Research:
                 overlap = set(terms) & set(E.norm(name + " " + passage).split())
                 if (
                     len(overlap) < 2
-                    or not (set(terms[:2]) & overlap)
+                    or not set(terms[:2]).issubset(overlap)
                     or len(passage.split()) < 35
                 ):
                     continue
                 if C.WALL.search(passage) or C.JUNK.search(name):
                     continue
-                matches.append(
-                    dict(label=publisher, url=url, date=published, text=passage[:1600])
-                )
-                if len(matches) >= 2:
-                    break
+                if len(re.findall("[A-Za-z]", passage)) < 0.5 * len(passage):
+                    continue
+                # Do not feed a partial sentence to the writer.
+                if len(passage) > 1600:
+                    end = max(
+                        passage.rfind(mark, 0, 1600) for mark in (". ", "? ", "! ")
+                    )
+                    passage = passage[: end + 1]
+                if len(passage.split()) < 35:
+                    continue
+                retained = set(terms) & set(E.norm(passage).split())
+                if len(retained) < 2 or not (retained & set(terms[:2])):
+                    continue
+                key_text = E.norm(passage[:300])
+                score = (len(retained), stamp)
+                match = dict(label=publisher, url=url, date=published, text=passage)
+                if key_text not in matches or score > matches[key_text][0]:
+                    matches[key_text] = (score, match)
         except (
             requests.RequestException,
             ValueError,
@@ -137,5 +161,11 @@ class Research:
             AttributeError,
         ):
             print("Context search unavailable. Only retrieved evidence may be used.")
-        self.cache[key] = matches
-        return matches
+        ranked = sorted(matches.values(), key=lambda item: item[0], reverse=True)
+        selected = {}
+        for _, item in ranked:
+            selected.setdefault(item["url"], item)
+            if len(selected) == 2:
+                break
+        self.cache[key] = list(selected.values())
+        return self.cache[key]

@@ -70,8 +70,12 @@ HI = dict(
 )
 
 
-def run(edit=None, hi=None, review=None, quiz=True):
-    g = A.AceBrain(None, infer=Mock(side_effect=[NOTES, DRAFT]), translator=Mock())
+def run(edit=None, hi=None, review=None, quiz=True, extra=()):
+    g = A.AceBrain(
+        None,
+        infer=Mock(side_effect=[NOTES, *([NOTES] * len(extra)), DRAFT]),
+        translator=Mock(),
+    )
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
     def ask(prompt, data, schema):
@@ -110,6 +114,7 @@ def run(edit=None, hi=None, review=None, quiz=True):
         {**ROW, "category": "Economy", "title": TITLE + " under budget scheme"},
         SOURCE,
         g,
+        research=Mock(lookup=Mock(return_value=extra)) if extra else None,
         resolve=lambda a: M.legacy(M.generated("general", "mock")),
     )
     return g, a, p
@@ -372,3 +377,47 @@ def test_current_affairs_classification_recognises_scientific_and_diplomatic_top
     )
     assert editor.score("A local crime near the telescope", "Science")[0] < 40
     assert publication.registry()["NASA"]["fetch_mode"] == "full_text"
+
+
+def test_only_used_research_is_visible_and_indices_are_remapped():
+    extra = [
+        dict(
+            label="World Bank",
+            url="https://documents.worldbank.org/curated/en/11",
+            date="2024",
+            text="A private unused abstract on 315 district laboratories.",
+        ),
+        dict(
+            label="World Bank",
+            url="https://documents.worldbank.org/curated/en/12",
+            date="2025",
+            text="Sampling at six public stations provided a baseline for the laboratory.",
+        ),
+    ]
+    edit = deepcopy(EDIT)
+    edit["evidence"][1]["source"] = 2
+    g, a, p = run(edit=edit, extra=extra)
+    assert a["status"] == "published", g.stats
+    assert [item["url"] for item in a["evidence_sources"]] == [
+        ROW["link"],
+        extra[1]["url"],
+    ]
+    assert a["fact_source_ids"] == [0, 1, 0]
+    assert g.ask.call_args.args[1]["references"][1] is None
+    assert len(p["research"]) == 2
+    assert all(r["text"] not in str(a) + str(p) for r in extra)
+    edit["background"] += " The project included 315 laboratories."
+    gen, held, _ = run(edit=edit, extra=extra)
+    assert held["status"] == "held" and gen.stats["unsupported_number"]
+
+
+def test_save_rejects_empty_revisions_even_with_old_passing_report(monkeypatch):
+    _, article, private = run()
+    article["localizations"]["hi"]["revision_points"] = []
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    db = Mock()
+    with pytest.raises(ValueError, match="missing_study_items"):
+        publication.commit_selected(
+            db, [dict(article, _private=private, _quality_pass=True)]
+        )
+    db.transaction.assert_not_called()

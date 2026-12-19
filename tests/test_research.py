@@ -1,9 +1,11 @@
+from datetime import date
 from unittest.mock import Mock
 import pytest
 import requests
 from acenews import research, storage
 
 URL = "https://documents.worldbank.org/curated/en/1234"
+YEAR = date.today().year - 1
 TITLE = "Yemen food prices"
 NOTES = ["Yemen food costs within households", "Yemen food prices affect families"]
 TEXT = "A survey of households in Yemen measured changes in food prices and income. The study also tracked which categories of purchases families were most likely to postpone when earnings fell short of the cost of basic needs."
@@ -22,7 +24,7 @@ def bank(client):
         url=URL,
         display_title="Cost of living",
         abstracts={"cdata!": "<p>" + TEXT + "</p>"},
-        docdt="2024-03-01T00:00:00Z",
+        docdt=f"{YEAR}-03-01T00:00:00Z",
     )
     client.crawl.get.return_value.json.return_value = {
         "documents": {
@@ -39,7 +41,7 @@ def bank(client):
 
 def test_relevant_context_is_cached_and_cited(client):
     bank(client)
-    expected = [dict(label="World Bank", url=URL, date="2024-03-01", text=TEXT)]
+    expected = [dict(label="World Bank", url=URL, date=f"{YEAR}-03-01", text=TEXT)]
     for _ in range(2):
         assert client.lookup(TITLE, NOTES, "economy") == expected
     client.crawl.get.assert_called_once()
@@ -63,7 +65,7 @@ def test_scientific_references_are_dated_dois(client):
         "DOI": "10.1234/abc",
         "title": ["Food prices"],
         "abstract": TEXT,
-        "published": {"date-parts": [[2020]]},
+        "published": {"date-parts": [[YEAR]]},
     }
     client.crawl.get.return_value.json.return_value = {
         "message": {"items": [dict(paper, DOI="https://fake.invalid"), paper]}
@@ -72,7 +74,26 @@ def test_scientific_references_are_dated_dois(client):
         dict(
             label="Research paper",
             url="https://doi.org/10.1234/abc",
-            date="2020",
+            date=str(YEAR),
             text=TEXT,
         )
     ]
+
+
+def test_stale_future_and_duplicate_documents_do_not_crowd_out_evidence(client):
+    bank(client)
+    docs = client.crawl.get.return_value.json.return_value["documents"]
+    doc = docs["z"]
+    docs.update(
+        stale=dict(
+            doc, docdt="2007-06-01", url=URL + "1", abstracts={"cdata!": "Old. " + TEXT}
+        ),
+        future=dict(
+            doc,
+            docdt="2099-01-01",
+            url=URL + "2",
+            abstracts={"cdata!": "Future. " + TEXT},
+        ),
+        duplicate=dict(doc, url=URL + "3"),
+    )
+    assert [item["url"] for item in client.lookup(TITLE, NOTES, "economy")] == [URL]
