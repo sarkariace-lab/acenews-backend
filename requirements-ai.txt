@@ -10,3 +10,4 @@ sentencepiece==0.2.0
 indictranstoolkit==1.1.1
 indic-nlp-library-itt==0.1.1
 numpy==1.26.4
+llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.19/llama_cpp_python-0.3.19-cp311-cp311-linux_x86_64.whl#sha256=bf993a7c49fa2c71d851aadc6ad7d26149109dbb87f4466326d8fa60c49148c7 ; sys_platform == "linux" and platform_machine == "x86_64"

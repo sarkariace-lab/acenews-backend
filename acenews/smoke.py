@@ -12,8 +12,11 @@ def main():
         "The pilot replaces monthly reporting. Officials plan a July review before expanding the service."
     )
     brain = AceBrain(None)
+    print("Starting offline fact extraction")
     facts = brain.extract(report, Guard("Village water tests change", report))
+    print("Verified notes", len(facts["what"]))
     draft = brain.draft(facts, 0)
+    print("Draft complete")
     text = "The RBI kept the repo rate at 6.5% in April."
     hi = brain.translator.translate(text)
     validate_pair(text, hi, "smoke")

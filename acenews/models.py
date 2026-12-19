@@ -2,6 +2,8 @@
 
 import hashlib
 import os
+import sys
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -33,21 +35,89 @@ def qwen_snapshot():
         return snapshot_download(**args, max_workers=2)
 
 
+GGUF = "Qwen/Qwen2.5-1.5B-Instruct-GGUF"
+GGUF_REV = "91cad51170dc346986eccefdc2dd33a9da36ead9"
+GGUF_NAME = "qwen2.5-1.5b-instruct-q8_0.gguf"
+USE_GGUF = sys.platform == "linux"
+
+
+def cpu_path():
+    from huggingface_hub import hf_hub_download
+
+    return hf_hub_download(
+        repo_id=GGUF, filename=GGUF_NAME, revision=GGUF_REV, token=False
+    )
+
+
 def prepare():
-    for directory, expected in (
+    writer_file = (
         (
-            qwen_snapshot(),
+            Path(cpu_path()),
+            "d7efb072e7724d25048a4fda0a3e10b04bdef5d06b1403a1c93bd9f1240a63c8",
+        )
+        if USE_GGUF
+        else (
+            Path(qwen_snapshot()) / "model.safetensors",
             "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee",
-        ),
+        )
+    )
+    for path, expected in (
+        writer_file,
         (
-            indic.model_snapshot(),
+            Path(indic.model_snapshot()) / "model.safetensors",
             "0039e4304e9889acc5c8350a193311d07aa5399b6d9fb0445e8fde19e3533bb5",
         ),
     ):
-        with (Path(directory) / "model.safetensors").open("rb") as f:
+        with path.open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                 raise RuntimeError("model integrity failure")
-        print("Verified model revision", Path(directory).name)
+        print("Verified model revision", path.parent.name)
+
+
+@lru_cache(maxsize=1)
+def cpu_writer():
+    from llama_cpp import Llama
+
+    threads = int(os.getenv("ACENEWS_CPU_THREADS", "2"))
+    return Llama(
+        model_path=cpu_path(),
+        n_ctx=3072,
+        n_threads=threads,
+        n_threads_batch=threads,
+        n_batch=384,
+        n_gpu_layers=0,
+        verbose=False,
+    )
+
+
+def cpu_generate(prompt, payload, max_tokens, notes):
+    from llama_cpp import LlamaGrammar
+
+    # Constrain only structure. Qwen supplies every word, including both headlines.
+    pattern = (
+        r"""root ::= "- " text "\n- " text "\n- " text ("\n- " text){0,5}"""
+        if notes
+        else r"""root ::= "Title: " text "\nCard: " text "\nSummary: " text "\nBody: " text ("\nFact: " text){0,2}"""
+    )
+    grammar = LlamaGrammar.from_string(
+        pattern + "\n" + r"""text ::= [^\r\n]+""", verbose=False
+    )
+    message = (
+        f"<|im_start|>system\n{prompt}<|im_end|>\n"
+        f"<|im_start|>user\n{payload}<|im_end|>\n<|im_start|>assistant\n"
+    )
+    result = cpu_writer()(
+        message,
+        max_tokens=max_tokens,
+        temperature=0,
+        repeat_penalty=1.05,
+        grammar=grammar,
+        stop=["<|im_end|>"],
+    )
+    choice = result["choices"][0]
+    if choice["finish_reason"] != "stop":
+        raise ValueError("incomplete_generation")
+    return choice["text"].strip()
 
 
 @lru_cache(maxsize=1)
@@ -58,36 +128,24 @@ def writer():
     torch.set_num_threads(int(os.getenv("ACENEWS_CPU_THREADS", "4")))
     path = qwen_snapshot()
     tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
-    # Quantize one block at a time to bound peak RSS on a hosted x64 CPU runner.
-    quantized = "fbgemm" in torch.backends.quantized.supported_engines
     model = AutoModelForCausalLM.from_pretrained(
         path,
-        torch_dtype=torch.bfloat16 if quantized else torch.float32,
+        torch_dtype=torch.float32,
         low_cpu_mem_usage=True,
         use_safetensors=True,
         local_files_only=True,
     ).eval()
-    if quantized:
-        for block in model.model.layers:
-            torch.ao.quantization.quantize_dynamic(
-                block.float(), {torch.nn.Linear}, dtype=torch.qint8, inplace=True
-            )
-        model.float()
-        torch.ao.quantization.quantize_dynamic(
-            model,
-            {"lm_head": torch.ao.quantization.default_dynamic_qconfig},
-            inplace=True,
-        )
     return tokenizer, model
 
 
 def generate(prompt, data, max_tokens):
-    import torch
-    import json
-
-    tokenizer, model = writer()
     # JSON quoting alone would not escape Qwen's special chat delimiters.
     payload = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
+    if USE_GGUF:
+        return cpu_generate(prompt, payload, max_tokens, isinstance(data, str))
+    import torch
+
+    tokenizer, model = writer()
     messages = [
         {"role": "system", "content": prompt},
         {"role": "user", "content": payload},
