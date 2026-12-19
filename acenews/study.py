@@ -220,6 +220,43 @@ def validate_saved(a):
     return True
 
 
+def validate_edition(rows):
+    """Check the entire nightly queue, including overflow, before the first write."""
+    for row in rows:
+        report = row.get("quality_report") or {}
+        checks = report.get("checks") or {}
+        need(
+            row.get("content_version") == VERSION
+            and row.get("explanation_mode") == "acebrain_study"
+            and row.get("_quality_pass") is True
+            and report.get("passed") is True
+            and all(
+                checks.get(key) is True
+                for key in (
+                    "overlap",
+                    "grounded",
+                    "language",
+                    "quiz",
+                    "study_depth",
+                    "citations",
+                )
+            ),
+            "unreviewed_edition",
+        )
+        validate_saved(row)
+
+
+def counts(row):
+    return (
+        f"{len(row['brief'].split())} brief words "
+        f"{len(row['content'].split())} body words "
+        f"{len(row['key_facts'])} facts "
+        f"{len(row['revision_points'])} revision cards "
+        f"{row['quiz_question_count']} MCQs "
+        f"{len(row['evidence_sources'])} sources"
+    )
+
+
 def figures(text):
     # Compare exact values, preserving units in the separate editorial review.
     return {n.replace(",", "") for n in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", text)}

@@ -6070,16 +6070,11 @@ def main():
     print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
     if not processed_articles:
         raise RuntimeError("Zero articles passed publication checks. See rejection counts.")
+    from acenews.study import counts, validate_edition, validate_saved
+    validate_edition(processed_articles)
     if os.getenv("ACENEWS_PUBLISH", "0") != "1":
-        from acenews.study import validate_saved
         for row in processed_articles:
-            validate_saved(row)
-            print(
-                "STUDY VERIFIED preview", len(row["brief"].split()), "brief words",
-                len(row["content"].split()), "body words", len(row["key_facts"]), "facts",
-                len(row["revision_points"]), "revision cards", row["quiz_question_count"], "MCQs",
-                len(row["evidence_sources"]), "sources"
-            )
+            print("STUDY VERIFIED preview", counts(row))
         print("DRY RUN: Firestore upload skipped.")
         return
 
@@ -6090,17 +6085,15 @@ def main():
 
     commit_selected(db, processed_articles)
     for row in processed_articles:
-        if not row.get("content_version","").startswith("acebrain"):
-            continue
         snap = quota_read(db.collection(FIRESTORE_COLLECTION).document(row["id"]).get)
         actual = snap.to_dict() or {}
         if any(actual.get(k) != row.get(k) for k in (
-            "content_version", "title", "brief", "content", "localizations", "is_active", "status"
+            "content_version", "title", "brief", "content", "localizations", "is_active",
+            "status", "fact_source_ids", "evidence_sources", "quiz"
         )):
             raise RuntimeError("Firestore read-back mismatch")
-        from acenews.study import validate_saved
         validate_saved(actual)
-        print("STUDY VERIFIED",len(actual["brief"].split()),"brief words",len(actual["content"].split()),"body words", len(actual["key_facts"]),"facts",len(actual["revision_points"]),"revision cards",actual["quiz_question_count"],"MCQs")
+        print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
 
     # ========================================================

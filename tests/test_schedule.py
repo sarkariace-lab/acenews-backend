@@ -1,7 +1,7 @@
 from unittest.mock import Mock
 import current_affairs as news
 from acenews import publication as pub
-from test_pipeline import synthetic
+from test_acebrain import run as reviewed_story
 
 
 def test_scheduled_end_to_end(monkeypatch):
@@ -26,13 +26,19 @@ def test_scheduled_end_to_end(monkeypatch):
     monkeypatch.setattr(pub.Crawler, "get", get)
 
     def generate(*a, **kw):
-        data, private = synthetic()
+        _, data, private = reviewed_story()
         return data, private
 
     monkeypatch.setattr(pub, "generate", generate)
-    save = Mock()
+    # Simulate read-back from the very same payload the schedule writes.
+    def persist(db, uid, data, private):
+        db.collection.return_value.document.return_value.get.return_value.to_dict.return_value = data
+
+    save = Mock(side_effect=persist)
     monkeypatch.setattr(pub.S, "save", save)
     news.main()
     save.assert_called_once()
     assert save.call_args.args[2]["quality_report"]["passed"]
     assert "source_title" not in save.call_args.args[2]
+    assert save.call_args.args[2]["content_version"] == "acebrain_study_v2"
+    assert save.call_args.args[2]["quiz_question_count"] == 5

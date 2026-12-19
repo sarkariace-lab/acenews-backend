@@ -421,3 +421,16 @@ def test_save_rejects_empty_revisions_even_with_old_passing_report(monkeypatch):
             db, [dict(article, _private=private, _quality_pass=True)]
         )
     db.transaction.assert_not_called()
+
+
+def test_daily_selection_cannot_mix_legacy_or_unreviewed_stories():
+    _, article, _ = run()
+    reviewed = dict(article, _quality_pass=True)
+    study.validate_edition([reviewed])
+    for bad in (
+        dict(reviewed, content_version="facts_v1"),
+        dict(reviewed, quality_report={"passed": True, "checks": {"overlap": False}}),
+        dict(reviewed, _quality_pass=False),
+    ):
+        with pytest.raises(ValueError, match="unreviewed_edition"):
+            study.validate_edition([reviewed, bad])
