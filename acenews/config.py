@@ -52,6 +52,8 @@ JUNK = patterns(
     "boilerplate",
     [
         r"\b(?:subscri\w+|log[ -]?in|sign[ -]?(?:in|up)|cookies?|newsletters?|upgrade|premium stories|captcha|pending|not connected|coming soon|publisher rights retained|original report|click here|read more)\b",
+        r"\b(?:follow us|join our|download (?:the|our) app|on (?:whatsapp|telegram)|share this (?:story|article)|sponsored (?:post|content)|also read|advertisement|stock picks?|stocks? to (?:buy|watch)|target price|investment advice)\b",
+        r"\b(?:investors?|readers?|traders?|you) (?:should|must|can consider|are advised to)\b|\b(?:buy|sell|hold) (?:these |the )?(?:shares|stocks)\b",
         r"https?://|www\.|<[^>]*>|सदस्यता|लॉग इन|जल्द आ रहा|लंबित",
     ],
 )

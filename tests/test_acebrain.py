@@ -159,3 +159,12 @@ def test_no_phantom_success_on_empty_feeds(monkeypatch):
     with pytest.raises(RuntimeError, match="Zero articles"):
         news.main()
     save.assert_not_called()
+
+
+def test_feed_promotions_and_stock_tips_are_excluded():
+    from acenews.fetch import clean
+    text = "Weekly sampling begins in April. Get the latest market news on Telegram. Follow us for more."
+    assert clean(text) == "Weekly sampling begins in April."
+    assert not editor.safe("Investors should consider two banks for potential gains.")
+    assert not editor.safe("Stocks to watch this week")
+    assert editor.safe("The central bank reported higher deposits from retail investors.")
