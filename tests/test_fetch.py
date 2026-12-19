@@ -28,3 +28,15 @@ def test_restricted():
             page_text(html)
     assert clean("Keep this. Upgrade and Unlock to subscribe.") == "Keep this."
     assert wait_seconds("33") == 33
+
+
+def test_explicit_story_body_prevents_sidebar_only_evidence():
+    html = """<article><p>Stale budget link</p><div class="articleBody">
+         A new survey began on Monday.<br>Sampling continues <b>weekly</b>.
+         <div class="disclaimer"><p>Promotional paragraph</p></div>
+         <span hidden>Hidden link</span></div><p>Last year in markets</p></article>"""
+    text = page_text(html)
+    assert "A new survey" in text and "weekly" in text
+    assert not any(s in text for s in ("Stale", "Promotional", "Hidden", "Last year"))
+    with pytest.raises(ValueError, match="restricted"):
+        page_text("<p>Subscribe to continue</p>" + html)

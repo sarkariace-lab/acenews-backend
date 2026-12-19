@@ -51,6 +51,15 @@ def page_text(html, headings=None):
     ):
         el.decompose()
     root = soup.find("article") or soup.find("main") or soup
+    # Some feeds use bare text and <br> for the story but <p> for promotions.
+    # Keep the access checks above on the entire page before scoping to the body.
+    body = root.select_one('[itemprop="articleBody"], .articleBody, .article-body')
+    if body is not None:
+        for extra in body.select("aside, .disclaimer, .disclaimerWrapper, .related, .advertisement, [hidden]"):
+            extra.decompose()
+        for br in body.find_all("br"):
+            br.replace_with("\n")
+        return body.get_text(" ", strip=False).strip()
     return "\n".join(p.get_text(" ", strip=True) for p in root.select("p"))
 
 

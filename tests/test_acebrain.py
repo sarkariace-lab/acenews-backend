@@ -168,3 +168,25 @@ def test_feed_promotions_and_stock_tips_are_excluded():
     assert not editor.safe("Investors should consider two banks for potential gains.")
     assert not editor.safe("Stocks to watch this week")
     assert editor.safe("The central bank reported higher deposits from retail investors.")
+
+
+def test_available_reviewer_is_reused_for_the_rest_of_the_run(monkeypatch):
+    import current_affairs as news
+    monkeypatch.setattr(news, "_last_reviewer", None)
+    monkeypatch.setattr(news, "GEMINI_CIRCUIT_STATE", {})
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["primary", "second", "third"])
+    assert news.get_enabled_gemini_models()[0] == "primary"
+    news.mark_gemini_success("third")
+    assert news.get_enabled_gemini_models() == ["third", "primary", "second"]
+
+
+def test_reader_ranking_preserves_candidates_and_prefers_high_relevance(monkeypatch):
+    import current_affairs as news
+    monkeypatch.setattr(news, "pre_reject_article", lambda a: (False, ""))
+    monkeypatch.setattr(news, "categorize_article", lambda *a: "Science")
+    monkeypatch.setattr(news, "exam_relevance_score", lambda *a: 60)
+    rows = [
+        {**ROW, "id": "later", "title": "New specimens found in museum collections"},
+        {**ROW, "id": "first", "title": "ISRO confirms a new lunar satellite mission"},
+    ]
+    assert [r["id"] for r in news.build_balanced_processing_queue(rows)] == ["first", "later"]

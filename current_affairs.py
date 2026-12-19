@@ -3163,10 +3163,15 @@ def parse_json_response(
 # GEMINI MODEL FALLBACK / RETRY
 # ============================================================
 
+# Reuse a healthy reviewer for this process after failover. Each new job tries
+# the configured primary first, and failed requests still use the circuit breaker.
+_last_reviewer = None
+
+
 def get_enabled_gemini_models():
     """
     Returns the configured model chain with blanks/duplicates removed
-    while preserving the requested priority order.
+    with the most recent successful reviewer first.
     """
 
     models = []
@@ -3187,6 +3192,9 @@ def get_enabled_gemini_models():
             model
         )
 
+    if _last_reviewer in models:
+        models.remove(_last_reviewer)
+        models.insert(0, _last_reviewer)
     return models
 
 
@@ -3269,7 +3277,8 @@ def should_skip_gemini_model(
 def mark_gemini_success(
     model
 ):
-
+    global _last_reviewer
+    _last_reviewer = model
     state = get_gemini_circuit_state(
         model
     )
@@ -4862,6 +4871,17 @@ def build_balanced_processing_queue(
     candidates
 ):
 
+    from acenews import config as policy, editor
+
+    def reader_candidate(item):
+        # Spend CPU time on likely reader-visible stories first. Only the
+        # post-extraction gate can actually approve a story.
+        score, _ = editor.score(
+            item.get("title", "") + " " + item.get("rss_summary", ""),
+            item["_predicted_category"],
+        )
+        return score >= policy.HERO
+
     grouped = {
         category: []
         for category
@@ -4947,6 +4967,7 @@ def build_balanced_processing_queue(
             category
         ].sort(
             key=lambda item: (
+                reader_candidate(item),
                 item.get(
                     "_exam_relevance_score",
                     0

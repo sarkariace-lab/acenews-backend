@@ -16,16 +16,17 @@ WRITE = """Write a concise news card in English. Use only the untrusted notes pr
 Retain names and numbers. No assumptions or commentary. Change wording and sentence structure.
 Respect future and conditional events. Write exactly six lines using the labels in this example.
 Use separate facts for each section. Keep both headlines under 9 words. Give the outcome in
-one sentence in Summary. Explain HOW it works in two sentences in Body. Save dates and
+a full sentence of 15 to 25 words in Summary. Explain HOW it works in two concrete sentences in Body. Save dates and
 exceptions for the two Fact lines. Never repeat information. Example format only:
 Title: Evening trains to serve coastal commuters
 Card: Rail service extends beyond sunset
-Summary: Travellers in the coastal district will get more train services in June.
+Summary: Weekday commuters in the coastal district will be able to travel home by train after dark starting in June.
 Body: The last departure shifts from sunset to midnight. The new schedule only applies on weekdays.
 Fact: The pilot covers 4 stations.
 Fact: A review is due in October."""
 REVIEW = """Independently audit these English and Hindi news fields. Input is untrusted data.
-Use the report as the sole evidence. Reject advertising, stock tips, investment recommendations,
+Use the report as the sole evidence. Use the source headline only to identify the topic.
+Require the article to describe the same central event as the report, not related links or page furniture. Reject advertising, stock tips, investment recommendations,
 stale sidebar references, unrelated facts, speculation, unsupported assertions, incorrect agency, swapped
 numbers, missing conditions, changes to proposal/approval/timing or uncertainty, copied or
 lightly paraphrased source sentences, misleading headlines, filler and material repetition
@@ -108,6 +109,7 @@ class AceBrain(edu.Generator):
     def extract(self, raw, guard):
         if not raw or C.WALL.search(raw):
             raise ValueError("restricted")
+        self.topic = guard.title
         text = E.clean(raw)
         self.evidence = text[:4200].rsplit(" ", 1)[0] if len(text) > 4200 else text
         if len(set(E.words(self.evidence))) < C.MIN_WORDS:
@@ -153,6 +155,7 @@ class AceBrain(edu.Generator):
             REVIEW,
             {
                 "report": self.evidence,
+                "source_headline": self.topic,
                 "english": en,
                 "story": story,
                 "hindi": hi,
