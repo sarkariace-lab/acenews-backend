@@ -5607,7 +5607,7 @@ def main():
                 f"[{index}/{len(processing_queue)}]"
             )
 
-            if generation.remaining < 5 or generation.expired():
+            if generation.remaining < 6 or generation.expired():
                 break
             processed = process_article(article, run)
 

@@ -1,0 +1,136 @@
+"""Source fidelity regressions. No network, model, publishing or personal data."""
+
+from copy import deepcopy
+
+import pytest
+import education as edu
+from acenews import precision as L, study, research
+from test_acebrain import run, EDIT, HI, PLAN, REF
+
+SOURCE = "RBI governor Asha Rao spoke in New Delhi on 17 October 2026. Grants totalled ₹1,23,450.00 crore, up 1.50%. The session began at 09:30 IST."
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "October 17, 2026",
+        "17 Oct 2026",
+        "2026",
+        "1.5%",
+        "1.50",
+        "1.50 percent",
+        "₹123450.00 crore",
+        "1,23,450.00",
+        "9:30 IST",
+        "09:31 IST",
+        "IMF",
+    ],
+)
+def test_reordered_dates_units_case_and_new_acronyms_are_not_equivalent(bad):
+    assert L.unsupported(bad, SOURCE)
+
+
+def test_exact_values_only_in_their_own_reference():
+    assert not L.unsupported("RBI reported a rise of 1.50% on 17 October 2026.", SOURCE)
+    assert L.values(SOURCE) == [
+        "17 October 2026",
+        "₹1,23,450.00 crore",
+        "1.50%",
+        "09:30 IST",
+    ]
+    assert L.unsupported("₹4 crore", "₹4 lakh")
+    assert L.unsupported("10-12%", "10% on Monday, 12% on Tuesday")
+    assert L.unsupported("1.2 million", "US$1.2 million")
+    assert L.changed_names("The governor was Asha Roy.", SOURCE) == ["Roy"]
+    assert L.changed_names("Asha rao spoke.", SOURCE, ["Asha Rao"]) == ["Asha Rao"]
+    plan = dict(
+        PLAN,
+        names=["Asha Rao", "New Delhi", "RBI"],
+        dates=["17 October 2026"],
+        numbers=["1.50%", "₹1,23,450.00 crore"],
+    )
+    refs = [{"text": SOURCE}, REF]
+    assert L.verify_plan(plan, refs) == plan
+    for changes in [
+        dict(names=["Asha Roy"]),
+        dict(dates=["17 Oct 2026"]),
+        dict(numbers=["1.5%"]),
+        dict(context_detail="2025"),
+        dict(context_source=True),
+        dict(context_detail="RBI"),
+    ]:
+        with pytest.raises(edu.ValidationError):
+            L.verify_plan(dict(plan, **changes), refs)
+
+
+def test_translation_cannot_drop_repeat_or_change_exact_literals():
+    en = "Asha Rao spoke on 17 October 2026 about a 1.50% rise."
+    hi = "Asha Rao ने 17 October 2026 को 1.50% बढ़ोतरी की जानकारी दी।"
+    L.parallel(en, hi, ["Asha Rao"])
+    for target in [
+        hi.replace("Asha Rao", "आशा राव"),
+        hi.replace("17 October", "October 17"),
+        hi.replace("1.50%", "1.5%"),
+        hi + " Asha Rao",
+    ]:
+        with pytest.raises(edu.ValidationError):
+            L.parallel(en, target, ["Asha Rao"])
+
+
+def test_real_failure_pattern_neither_month_nor_ministry_selects_the_source_or_category():
+    title = "France deploys police nationwide ahead of cost-of-living protests"
+    notes = [
+        "Ministry wants to avoid October 17 events",
+        "President discusses October 17 preparations",
+    ]
+    assert research.keywords(title, notes)[:2] == ["france", "police"]
+    assert study.reader_topic("schemes", "International") == "international"
+    assert study.reader_topic("awards", "Science") == "science"
+    assert study.reader_topic("economy", "International") == "economy"
+    assert study.reader_topic("schemes", "National") == "schemes"
+    g, held, _ = run(plan=dict(PLAN, context_source=-1))
+    assert held["status"] == "held" and not g.translator.translate.called
+    assert not g.stats["qwen_drafts"]
+
+
+def test_invalid_source_plan_is_retried_or_held_before_qwen_draft():
+    g, a, _ = run(plan=dict(PLAN, names=["Asha Rao"]))
+    assert (
+        a["status"] == "held"
+        and g.stats["source_plan_retry"] == 1
+        and not g.stats["qwen_drafts"]
+    )
+    assert not g.quiz.called
+
+
+def test_unconnected_secondary_fact_and_missing_date_are_repaired():
+    data = deepcopy(EDIT)
+    data["background"] = data["background"].replace("sampling", "fixed")
+    data["evidence"][0]["fact"] = "The laboratory accepted 79 readings in the district."
+    repaired = list(EDIT["paragraphs"])
+    repaired[0] += " The laboratory checked this batch in March."
+    # Keep the reference assignment fixed and force a repair of the body and context.
+    translated = dict(
+        HI,
+        content=HI["content"].replace(
+            "पहचान करती है।", "पहचान करती है। जाँच March में हुई।"
+        ),
+    )
+    translated["key_facts"] = [
+        HI["key_facts"][0].replace("March में ", ""),
+        *HI["key_facts"][1:],
+    ]
+    gen, article, _ = run(
+        edit=[data, dict(background=EDIT["background"], paragraphs=repaired)],
+        hi=translated,
+    )
+    assert gen.stats["unused_context"] and gen.stats["missing_literals"]
+    assert article["status"] == "published" and article["content"].count("March") == 1
+
+
+def test_hindi_retains_original_date_in_the_same_fact():
+    bad = deepcopy(HI)
+    bad["key_facts"][0] = bad["key_facts"][0].replace("March", "मार्च")
+    g, article, _ = run(hi=[bad, {"key_facts": HI["key_facts"]}])
+    assert g.stats["hindi_retry"] == 1 and article["status"] == "published"
+    assert "March" in g.ask.call_args_list[2].args[1]["protected"]

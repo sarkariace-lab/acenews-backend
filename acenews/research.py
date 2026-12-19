@@ -1,6 +1,7 @@
 """Public reference lookup. Search terms only, fixed endpoints, no model-supplied URLs."""
 
 from datetime import date
+from calendar import month_name, month_abbr, day_name, day_abbr
 import re
 from urllib.parse import urlencode, urlsplit
 import requests
@@ -11,6 +12,17 @@ from .fetch import Crawler, canonical, clean, page_text
 HOSTS = {"search.worldbank.org", "api.crossref.org"}
 STOP = set(
     "about after against amid before could during first from have into latest more news over says their these this through under which will with world year years what when where that report reports said also people only many been other should would most they them such including following".split()
+)
+
+
+# Dates often dominate the extracted notes. They cannot establish topic relevance.
+STOP.update(
+    s.casefold()
+    for group in (month_name, month_abbr, day_name, day_abbr)
+    for s in group
+)
+STOP.update(
+    "amid ahead yesterday today tomorrow last next before after during this morning evening weekend hours past time month months date reported says said added announced announces across nationwide deploys deployed latest seeks calls meeting ministers ministry new".split()
 )
 
 
@@ -202,7 +214,7 @@ class Research:
         if len(terms) < 2:
             return []
         science = topic in {"science", "environment", "sports", "defence"}
-        key = (science, tuple(terms))
+        key = (science, tuple(terms), E.norm(title))
         if key in self.cache:
             return self.cache[key]
         matches = {}
@@ -250,7 +262,12 @@ class Research:
                 if len(passage.split()) < 35:
                     continue
                 retained = set(terms) & set(E.norm(passage).split())
-                if len(retained) < 2 or not (retained & set(terms[:2])):
+                # Require a real subject match in the retained excerpt and the headline.
+                if (
+                    len(retained) < 2
+                    or not (retained & set(terms[:2]))
+                    or not (retained & set(E.norm(title).split()))
+                ):
                     continue
                 key_text = E.norm(passage[:300])
                 score = (len(retained), stamp)

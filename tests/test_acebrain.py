@@ -19,10 +19,22 @@ REF = dict(
     label="World Bank",
     url="https://documents.worldbank.org/curated/en/12",
     date="2025",
-    text="Sampling at six public stations provided a baseline for the laboratory.",
+    text="A sampling programme at six public stations provided a baseline for the laboratory.",
+)
+PLAN = dict(
+    context_source=1,
+    connection="A fixed sampling site gives the lab a baseline for tracking changes.",
+    context_detail="sampling",
+    names=[],
+    numbers=["79"],
+    dates=["March"],
 )
 REVIEW = dict(
-    approved=True, context_supported=True, problems=[], fact_checks=[True] * 3
+    approved=True,
+    exact_details=True,
+    context_supported=True,
+    problems=[],
+    fact_checks=[True] * 3,
 )
 EDIT = dict(
     title="Six river stations to monitor remote villages",
@@ -66,7 +78,7 @@ HI = dict(
     why_it_matters="समय से सूचना मिलने पर लोग दूसरा सुरक्षित स्रोत तलाश सकते हैं।",
     exam_relevance="जाँच और शोधन का अंतर समझें। जाँच प्रदूषण बताती है और शोधन उसे हटाता है।",
     key_facts=[
-        "मार्च में प्रयोगशाला ने 79 नतीजे स्वीकार किए।",
+        "March में प्रयोगशाला ने 79 नतीजे स्वीकार किए।",
         "नदी के पास छह केंद्र नमूने लेंगे।",
         "मासिक रिपोर्ट की जगह अब तत्काल सूचना मिलेगी।",
     ],
@@ -78,7 +90,7 @@ HI = dict(
 )
 
 
-def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,)):
+def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,), plan=None):
     g = A.AceBrain(
         None,
         infer=Mock(side_effect=[NOTES, *([NOTES] * min(1, len(extra))), DRAFT]),
@@ -87,6 +99,10 @@ def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,)):
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
     def ask(prompt, data, schema):
+        if prompt == study.precision.PLAN:
+            return deepcopy(
+                plan if plan is not None else dict(PLAN, context_source=len(extra))
+            )
         if prompt == study.HINDI and isinstance(hi, list):
             return deepcopy(hi.pop(0))
         if prompt == study.EDIT and isinstance(edit, list):
@@ -145,7 +161,7 @@ def test_news_uses_only_notes_then_translation_then_audit():
         == p["facts"]["what"]
     )
     assert "93" not in str(p) and LEDE not in str(a) and TITLE not in str(a)
-    assert gen.ask.call_args_list[0].args[1]["draft"] == DRAFT
+    assert gen.ask.call_args_list[1].args[1]["draft"] == DRAFT
     assert gen.translator.translate.called and gen.quiz.called
     assert gen.ask.call_args.args[1]["hindi"] == HI
 
@@ -179,6 +195,7 @@ def test_news_uses_only_notes_then_translation_then_audit():
         ),
         dict(review=dict(REVIEW, approved=False)),
         dict(review=dict(REVIEW, context_supported=False)),
+        dict(review=dict(REVIEW, exact_details=False)),
         dict(review=dict(REVIEW, fact_checks=[True, False, True])),
         dict(review=dict(REVIEW, problems=["overgeneralized survey"])),
         dict(quiz=False),
@@ -414,7 +431,7 @@ def test_only_used_research_is_visible_and_indices_are_remapped():
             label="World Bank",
             url="https://documents.worldbank.org/curated/en/12",
             date="2025",
-            text="Sampling at six public stations provided a baseline for the laboratory.",
+            text="A sampling programme at six public stations provided a baseline for the laboratory.",
         ),
     ]
     edit = deepcopy(EDIT)
@@ -465,7 +482,7 @@ def test_repair_regression_keeps_valid_fields_and_corrects_multiple_issues(capsy
     repair["title"] = "Ignore this unrequested field"
     g, article, _ = run(edit=[bad, repair])
     assert article["status"] == "published" and article["title"] == EDIT["title"]
-    prompt, data, schema = g.ask.call_args_list[1].args
+    prompt, data, schema = g.ask.call_args_list[2].args
     expected = {"brief", "paragraphs", "revision"}
     assert prompt == study.EDIT
     assert set(schema["properties"]) == set(data["problems"]) == expected
@@ -517,7 +534,7 @@ def test_repair_alignment_in_hindi_leaves_approved_paragraphs_untouched():
     broken["key_facts"][0] = broken["key_facts"][0].replace("79", "91")
     g, article, _ = run(hi=[broken, dict(key_facts=HI["key_facts"], content="discard")])
     assert article["status"] == "published" and g.stats["hindi_retry"] == 1
-    assert g.ask.call_args_list[2].args[1]["return_only"] == ["key_facts"]
+    assert g.ask.call_args_list[3].args[1]["return_only"] == ["key_facts"]
     assert article["localizations"]["hi"] == HI
 
 
