@@ -1,0 +1,127 @@
+"""Reader-facing study quality. Source material stays in memory."""
+
+import re
+from rapidfuzz.distance import Levenshtein
+from . import editor as E, config as C, precision as L
+
+PRIORITY = frozenset(
+    C.setting(
+        "priority_sources",
+        [
+            "The Hindu",
+            "Indian Express",
+            "Business Standard",
+            "Economic Times",
+            "NASA",
+            "Science Daily",
+            "BBC World",
+            "Al Jazeera",
+            "NDTV",
+            "Times of India",
+        ],
+    )
+)
+MIN_PRIMARY_WORDS = 120
+META = re.compile(
+    r"(?i)^(?:here (?:is|are)(?: the| your| an?)? )?(?:revised |updated |corrected )?(?:why it matters|what happened|background|exam (?:focus|relevance)|summary|brief|fact ?\d?|paragraph ?\d?|headline|title|answer|question)\s*[:：–-]\s*"
+)
+JUNK = re.compile(
+    r"(?i)\b(?:unknown|placeholder|TBD|lorem ipsum|not provided)\b|\*\*|#{2}|\[\[|\]\]|[\"“”‘]|(?<!\w)'|\.\.\.|…"
+)
+
+
+def clean_fields(obj):
+    if isinstance(obj, list):
+        return [clean_fields(v) for v in obj]
+    if isinstance(obj, dict):
+        return {k: clean_fields(v) for k, v in obj.items()}
+    if not isinstance(obj, str):
+        return obj
+    value = re.sub(r"^\s*(?:#{1,6}|[-•*])\s+", "", obj.strip())
+    value = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", value)
+    return META.sub("", value).strip()
+
+
+def offending(text):
+    for pattern in (C.WALL, C.JUNK, C.FILLER, JUNK):
+        match = pattern.search(text)
+        if match:
+            token = match.group()
+            return (
+                "[url or markup]"
+                if "<" in token or "http" in token
+                else " ".join(token.split())[:48]
+            )
+    return ""
+
+
+def can_use_primary(row, words):
+    return (
+        row.get("_full_report") is True
+        and row["source"] in PRIORITY
+        and words >= MIN_PRIMARY_WORDS
+    )
+
+
+def overlap(en, guard, locked):
+    """Score eight-word windows across the edition. Never dilute copied sentences."""
+    protected = set(locked) | set(L.values(guard.material))
+    forms = sorted((s for s in protected if s), key=len, reverse=True)
+    mask = (
+        re.compile(
+            r"(?<!\w)(?:" + "|".join(re.escape(s) for s in forms) + r")(?!\w)", re.I
+        )
+        if forms
+        else None
+    )
+
+    def tokens(text):
+        return E.norm(mask.sub(" ", text) if mask else text).split()
+
+    passages = [s for s in guard.material.splitlines() if s.strip()]
+    windows = {g for text in passages for g in E.runs(tokens(text), 8)}
+    sentences = [tuple(tokens(" ".join(s))) for s in guard.sentences]
+    total = 0
+    hits = {}
+    hard = {}
+    for key, value in en.items():
+        for text in E.strings(value):
+            grams = list(E.runs(tokens(text), 8))
+            total += len(grams)
+            count = sum(gram in windows for gram in grams)
+            if count:
+                hits[key] = hits.get(key, 0) + count
+            for sentence in E.sentences(text):
+                original = tuple(word.casefold() for word in sentence)
+                words = tuple(tokens(" ".join(sentence)))
+                if original in guard.sentences:
+                    hard[key] = "copied sentence"
+                    break
+                if len(words) >= 8 and any(
+                    abs(len(target) - len(words)) <= 2
+                    and Levenshtein.distance(target, words, score_cutoff=2) <= 2
+                    for target in sentences
+                    if len(target) >= 8
+                ):
+                    hard[key] = "near-verbatim sentence"
+                    break
+            norm = " " + E.norm(text) + " "
+            if any(
+                " " + quote + " " in norm and len(tokens(quote)) >= 5
+                for quote in guard.quotes
+            ):
+                hard[key] = "direct quotation"
+    ratio = sum(hits.values()) / max(1, total)
+    if ratio > C.OVERLAP:
+        for key in hits:
+            hard[key] = "excessive matching prose"
+    return hard, ratio
+
+
+def warnings(en, ratio):
+    notes = []
+    if not 40 <= len(en["brief"].split()) <= 50:
+        notes.append("brief_length")
+    if ratio:
+        notes.append("source_overlap")
+    return notes

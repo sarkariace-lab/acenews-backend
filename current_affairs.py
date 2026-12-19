@@ -5529,6 +5529,8 @@ def main():
     # REMOVE DUPLICATES
     # ========================================================
 
+    run.report.data["raw"]=len(all_articles)
+    run.report.data["budget_seconds"]=int(os.getenv("ACENEWS_RUN_SECONDS","8400"))
     all_articles = remove_duplicates(
         all_articles
     )
@@ -5595,42 +5597,17 @@ def main():
 
     source_counts = {}
 
-    for index, article in enumerate(
-        processing_queue,
-        start=1
-    ):
-
+    run.report.data.update(deduplicated=len(all_articles), candidates=len(candidates),queue=len(processing_queue))
+    for index, article in enumerate(run.eligible(processing_queue),start=1):
         try:
-
-            print()
-            print(
-                f"[{index}/{len(processing_queue)}]"
-            )
-
-            if generation.remaining < 6 or generation.expired():
+            print("WRITER QUEUE",index,"of at most",len(processing_queue))
+            if generation.expired() or generation.remaining < 6:
+                run.stop_reason="time_budget" if generation.expired() else "call_budget"
                 break
             processed = process_article(article, run)
-
-            if not processed.get(
-                "_quality_pass",
-                False
-            ):
-
-                print(
-                    "QUALITY REJECTED:",
-                    ", ".join(
-                        processed.get(
-                            "_reject_reasons",
-                            []
-                        )
-                    ),
-                    "|",
-                    processed.get(
-                        "title",
-                        ""
-                    )[:95]
-                )
-
+            if not processed.get("_quality_pass",False):
+                if "generation_unavailable" in processed.get("_reject_reasons",[]):
+                    run.report.record(article,"unavailable",["generation_unavailable"],**article["_metrics"])
                 continue
 
             if can_accept_primary(
@@ -5690,11 +5667,8 @@ def main():
                 break
 
         except Exception as error:
-
-            print(
-                "Article processing error:",
-                error
-            )
+            run.report.record(article,"internal_error",[type(error).__name__],**article["_metrics"])
+            print("Article processing error:",type(error).__name__)
 
     if len(
         processed_articles
@@ -6068,13 +6042,28 @@ def main():
 
 
     print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
+    reason = "article_limit" if len(processed_articles)>=MAX_ARTICLES else run.stop_reason
+    run.report.finish(len(processed_articles),generation,reason)
+    internal_errors=any(item["stage"]=="internal_error" for item in run.report.data["items"])
     if not processed_articles:
-        raise RuntimeError("Zero articles passed publication checks. See rejection counts.")
+        print("::warning::No articles published. See run report and private pending reviews.")
+        print("TOTAL ARTICLES SAVED 0")
+        if not RSS_SOURCES:
+            raise RuntimeError("Zero articles possible because no sources are configured")
+        if internal_errors:
+            raise RuntimeError("Internal publisher errors. See the rejection report.")
+        if run.report.data["counts"].get("unavailable") and not generation.expired() and not generation.stats["qwen_drafts"]:
+            raise RuntimeError("Generation service unavailable. See the rejection report.")
+        return
+    if internal_errors:
+        print("::warning::Some candidates encountered internal errors. See rejection report.")
     from acenews.study import counts, validate_edition, validate_saved
     validate_edition(processed_articles)
     if os.getenv("ACENEWS_PUBLISH", "0") != "1":
         for row in processed_articles:
             print("STUDY VERIFIED preview", counts(row))
+        run.report.data["outcome"]="preview_verified"
+        run.report.flush()
         print("DRY RUN: Firestore upload skipped.")
         return
 
@@ -6095,6 +6084,8 @@ def main():
         validate_saved(actual)
         print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
+    run.report.data["outcome"]="published_verified"
+    run.report.flush()
 
     # ========================================================
     # DISPLAY

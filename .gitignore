@@ -29,3 +29,7 @@ image-repair-*.json
 *.cursor
 .models/
 .venv-acebrain/
+
+# Private workflow diagnostics
+rejection-report.json
+rejection-report.tmp

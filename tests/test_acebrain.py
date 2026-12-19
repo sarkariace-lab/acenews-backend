@@ -90,18 +90,43 @@ HI = dict(
 )
 
 
-def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,), plan=None):
+def run(
+    edit=None,
+    hi=None,
+    review=None,
+    quiz=True,
+    extra=(REF,),
+    plan=None,
+    row=ROW,
+    source=SOURCE,
+    repaired_brief=None,
+):
     g = A.AceBrain(
         None,
-        infer=Mock(side_effect=[NOTES, *([NOTES] * min(1, len(extra))), DRAFT]),
+        infer=Mock(
+            side_effect=[
+                NOTES,
+                *([NOTES] * int(bool(extra) and (plan or PLAN)["context_source"] > 0)),
+                DRAFT,
+            ]
+        ),
         translator=Mock(),
     )
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
     def ask(prompt, data, schema):
-        if prompt.startswith(study.EDIT):
+        if prompt == study.BRIEF:
+            return {
+                "brief": repaired_brief
+                or (
+                    EDIT["brief"] if isinstance(edit, list) else (edit or EDIT)["brief"]
+                )
+            }
+        if prompt == study.SINGLE_AUDIT:
+            prompt = study.AUDITOR
+        if prompt.startswith((study.EDIT, study.SINGLE_EDIT)):
             prompt = study.EDIT
-        if prompt == study.precision.PLAN:
+        if prompt.startswith(study.precision.PLAN):
             goal = plan if plan is not None else dict(PLAN, context_source=len(extra))
             primary = {value: key for key, value in data["primary"].items()}
             selected = next(
@@ -142,7 +167,7 @@ def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,), plan=None):
             qs,
             ["laboratory", "council", "well", "monitoring", "warnings"],
             [
-                EDIT["brief"],
+                article["brief"],
                 EDIT["what_happened"],
                 EDIT["paragraphs"][0],
                 EDIT["exam_relevance"],
@@ -156,8 +181,8 @@ def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,), plan=None):
 
     g.quiz = Mock(side_effect=questions)
     a, p = P.process(
-        {**ROW, "category": "Economy", "title": TITLE + " under budget scheme"},
-        SOURCE,
+        {**row, "category": "Economy", "title": TITLE + " under budget scheme"},
+        source,
         g,
         research=Mock(for_story=Mock(return_value=extra)) if extra else None,
         resolve=lambda a: M.legacy(M.generated("general", "mock")),
@@ -499,8 +524,10 @@ def test_repair_regression_keeps_valid_fields_and_corrects_multiple_issues(capsy
     repair["title"] = "Ignore this unrequested field"
     g, article, _ = run(edit=[bad, repair])
     assert article["status"] == "published" and article["title"] == EDIT["title"]
-    prompt, data, schema = g.ask.call_args_list[2].args
-    expected = {"brief", "paragraphs", "revision"}
+    assert g.ask.call_args_list[2].args[0] == study.BRIEF
+    assert set(g.ask.call_args_list[2].args[2]["properties"]) == {"brief"}
+    prompt, data, schema = g.ask.call_args_list[3].args
+    expected = {"paragraphs", "revision"}
     assert prompt == study.EDIT
     assert set(schema["properties"]) == set(data["problems"]) == expected
     assert set(data["return_only"]) == expected
@@ -512,7 +539,7 @@ def test_repair_regression_keeps_valid_fields_and_corrects_multiple_issues(capsy
 def test_missing_second_source_stops_before_drafting():
     g, held, _ = run(extra=())
     assert held["quality_report"]["reasons"] == ["no_second_source"]
-    assert not g.ask.called and g.infer.call_count == 1 and not g.quiz.called
+    assert not g.ask.called and not g.infer.called and not g.quiz.called
 
 
 def test_context_must_be_used_and_independent():

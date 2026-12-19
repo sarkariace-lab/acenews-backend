@@ -172,6 +172,7 @@ jobs:
           PY
 
       - name: Run AceBrain publisher
+        id: publisher
         if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'preview'
         env:
           HF_HUB_OFFLINE: "1"
@@ -179,10 +180,13 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           set -o pipefail
-          python -u current_affairs.py 2>&1 | tee publisher.log
+          ACENEWS_REPORT=rejection-report.json python -u current_affairs.py 2>&1 | tee publisher.log
+          if grep -Eq '^TOTAL ARTICLES SAVED [1-9]' publisher.log; then
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Retry missing article images and report coverage
-        if: github.event_name == 'schedule' || (inputs.mode == 'publish' && inputs.article_limit == '50')
+        if: steps.publisher.outputs.published == 'true' && (github.event_name == 'schedule' || inputs.article_limit == '50')
         env:
           ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
         run: |
@@ -210,11 +214,20 @@ jobs:
             echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
             if test -f publisher.log; then
               echo '~~~'
-              grep -E '^(STUDY HINDI|STUDY CHECKED|STUDY EDIT|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
+              grep -E '^(RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
               grep '^QUALITY REJECTED:' publisher.log | cut -d'|' -f1 | sort | uniq -c || true
               echo '~~~'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload article rejection report
+        if: always() && steps.publisher.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acenews-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: rejection-report.json
+          retention-days: 7
+          if-no-files-found: warn
 
       - name: Delete Firebase credentials
         if: always()

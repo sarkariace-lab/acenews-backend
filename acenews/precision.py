@@ -2,6 +2,7 @@
 
 import re
 from decimal import Decimal
+from rapidfuzz.distance import Levenshtein
 from datetime import datetime
 from collections import Counter
 
@@ -116,11 +117,14 @@ def select_schema(event, context):
     )
 
 
-def resolve_ids(result, fields, event, context):
+def resolve_ids(result, fields, event, context, allow_single=False):
     key = result["context_id"]
-    edu.require(key != "NONE", "unrelated_context")
-    edu.require(key in context, "unknown_context_id")
-    index, detail = context[key]
+    if key == "NONE":
+        edu.require(allow_single, "unrelated_context")
+        index, detail = 0, ""
+    else:
+        edu.require(key in context, "unknown_context_id")
+        index, detail = context[key]
     ids = result["primary_ids"]
     edu.require(
         isinstance(ids, list) and ids and all(k in event for k in ids),
@@ -196,7 +200,9 @@ def identity(value):
         numeric.group(2),
     ):
         left, n, right = numeric.groups()
-        return ("number", left.strip(), Decimal(n.replace(",", "")), right.strip())
+        left = re.sub(r"^(?:Rs\.?|INR)$", "₹", left.strip())
+        right = {"per cent": "%", "percent": "%"}.get(right.strip(), right.strip())
+        return ("number", left, Decimal(n.replace(",", "")), right)
     return ("literal", value)
 
 
@@ -225,7 +231,8 @@ def restore(edit, plan, refs):
     other = refs[plan["context_source"]]["text"]
     variants = equivalents(values(primary) + values(other))
     labels = {f"[[D{i}]]": v for i, v in enumerate(anchors(plan))}
-    labels["[[CONTEXT]]"] = plan["context_detail"]
+    if plan["context_source"]:
+        labels["[[CONTEXT]]"] = plan["context_detail"]
 
     def restore_value(value):
         if isinstance(value, list):
@@ -283,12 +290,26 @@ def changed_names(text, source, locked=(), *, headline=False):
     errors = set()
     # Headlines use title case. Capitalization alone is not a named-entity detector.
     # Enforce protected spellings and acronyms there, and audit every title in context.
+    known = {w for name in locked for w in CAPITAL.findall(name)}
     for match in CAPITAL.finditer(text):
         word = match.group().removesuffix("’s").removesuffix("'s")
         before = text[: match.start()].rstrip()
-        if headline and not CALENDAR.fullmatch(word):
+        if present(word, source):
             continue
-        if before and before[-1] not in ".?!:→" and not present(word, source):
+        # Case by itself is insufficient. Look for a misspelled, partially matched
+        # multi-word name or an altered protected entity. The audit checks new claims.
+        adjacent = before.split()[-1] if before else ""
+        if CALENDAR.fullmatch(word) or (
+            adjacent
+            and adjacent not in NOT_NAME
+            and present(adjacent, source)
+            and any(m.group().startswith(adjacent + " ") for m in NAME.finditer(source))
+        ):
+            errors.add(word)
+        elif any(
+            len(q) >= 4 and Levenshtein.distance(q, word, score_cutoff=1) == 1
+            for q in known
+        ):
             errors.add(word)
     for name in locked:
         if re.search(
@@ -318,19 +339,22 @@ def verify_question(question, article):
         parallel(eng, translated, names)
 
 
-def verify_plan(plan, refs):
+def verify_plan(plan, refs, allow_single=False):
     index = plan["context_source"]
-    edu.require(type(index) is int and 0 < index < len(refs), "unrelated_context")
-    detail = plan["context_detail"]
-    edu.require(
-        edu.text(plan["connection"])
-        and edu.text(detail)
-        and len(detail.split()) <= 4
-        and not re.fullmatch(r"(?:19|20)\d{2}", detail)
-        and present(detail, refs[index]["text"])
-        and not unsupported(detail, refs[index]["text"]),
-        "context_detail",
-    )
+    if allow_single and type(index) is int and index == 0:
+        plan.update(connection="", context_detail="")
+    else:
+        edu.require(type(index) is int and 0 < index < len(refs), "unrelated_context")
+        detail = plan["context_detail"]
+        edu.require(
+            edu.text(plan["connection"])
+            and edu.text(detail)
+            and len(detail.split()) <= 4
+            and not re.fullmatch(r"(?:19|20)\d{2}", detail)
+            and present(detail, refs[index]["text"])
+            and not unsupported(detail, refs[index]["text"]),
+            "context_detail",
+        )
     primary = refs[0]["text"]
     for key in ("names", "dates", "numbers"):
         spans = plan[key]
@@ -351,9 +375,9 @@ def verify_plan(plan, refs):
     return plan
 
 
-def select(gen, refs):
+def select(gen, refs, allow_single=False):
     fields, event, context = menus(refs)
-    edu.require(event and context, "no_context_detail")
+    edu.require(event and (context or allow_single), "no_context_detail")
     issue = ""
     schema = select_schema(event, context)
     for attempt in range(2):
@@ -361,7 +385,12 @@ def select(gen, refs):
             raise edu.ValidationError("generation_budget")
         try:
             result = gen.ask(
-                PLAN,
+                (
+                    PLAN
+                    if not allow_single
+                    else PLAN
+                    + " If NONE, still select primary IDs for every material event detail. Only the report will be used."
+                ),
                 dict(
                     references=refs,
                     repair=issue,
@@ -373,8 +402,8 @@ def select(gen, refs):
                 ),
                 schema,
             )
-            plan = resolve_ids(result, fields, event, context)
-            return verify_plan(plan, refs)
+            plan = resolve_ids(result, fields, event, context, allow_single)
+            return verify_plan(plan, refs, allow_single)
         except (KeyError, TypeError, edu.ValidationError) as exc:
             if str(exc) == "unrelated_context":
                 raise
@@ -425,6 +454,8 @@ def plan_problems(en, ids, plan):
         yield "content", "missing_literals", f"Restore the main report's exact details where supported: {missing}. Preserve the relationships."
     source = plan["context_source"]
     detail = plan["context_detail"]
+    if not source:
+        return
     if not any(
         idx == source and present(detail, fact)
         for idx, fact in zip(ids, en["key_facts"])

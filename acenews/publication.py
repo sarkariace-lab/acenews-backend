@@ -6,9 +6,10 @@ from urllib.parse import urlsplit
 import feedparser
 from bs4 import BeautifulSoup
 from acenews import config as C, editor as E, storage as S, pipeline as P
-from acenews.fetch import Crawler, canonical, page_text
+from acenews.fetch import Crawler, Restricted, canonical, page_text
 from education import Unavailable
 from .research import Research
+from .reporting import Report
 from .acebrain import AceBrain
 
 from current_affairs import RSS_SOURCES
@@ -136,7 +137,13 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
         published_at=row.get("date"),
     )
     try:
-        raw = evidence(crawl, row, blocks)
+        raw = row.pop("_prepared_text", None)
+        if raw is None:
+            raw = evidence(crawl, row, blocks)
+        row["_full_report"] = (
+            registry().get(row["source"], {}).get("fetch_mode") == "full_text"
+        )
+        row.setdefault("_metrics", {})["words"] = len(E.clean(raw).split())
         opts = (
             {"resolve": lambda a: P.M.legacy(P.M.generated(a["topic"], a["id"]))}
             if preview
@@ -161,6 +168,7 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
             "robots_denied",
             "robots_unavailable",
             "invalid_facts",
+            "below_reader_threshold",
             "incomplete_generation",
             "thin_source",
             "source_unavailable",
@@ -184,6 +192,54 @@ class Run:
         self.prior = S.prior_articles(db)
         self.seen = set(self.prior)
         self.apply = os.getenv("ACENEWS_PUBLISH") == "1"
+        self.report = Report(self.apply)
+        self.stop_reason = "queue_complete"
+
+    def eligible(self, rows):
+        # Lazy preflight keeps inaccessible pages out of the expensive writer queue.
+        # Per-page restrictions must never blacklist an entire publisher.
+        from .study import reader_score
+
+        for row in rows:
+            if self.gen.expired() or self.gen.remaining < 6:
+                self.stop_reason = (
+                    "time_budget" if self.gen.expired() else "call_budget"
+                )
+                break
+            if row["id"] in self.seen:
+                self.report.record(row, "duplicate", ["already_seen"])
+                continue
+            metrics = {}
+            try:
+                text = evidence(self.crawl, row, self.blocks)
+                candidate = dict(
+                    row, category=row.get("_predicted_category", ""), _metrics=metrics
+                )
+                reader_score(candidate, text)
+            except (ValueError, requests.RequestException) as exc:
+                reason = (
+                    str(exc)
+                    if isinstance(exc, ValueError)
+                    and str(exc)
+                    in {
+                        "restricted",
+                        "robots_denied",
+                        "robots_unavailable",
+                        "blocked",
+                        "source_unavailable",
+                        "host_backoff",
+                        "oversize",
+                        "redirect_limit",
+                        "thin_source",
+                        "below_reader_threshold",
+                    }
+                    else "network"
+                )
+                if isinstance(exc, Restricted):
+                    metrics["access"] = exc.reason
+                self.report.record(row, "preflight", [reason], **metrics)
+                continue
+            yield dict(candidate, _prepared_text=text)
 
     def feeds(self, name):
         source = registry()[name]
@@ -205,6 +261,8 @@ class Run:
                 "_reject_reasons": ["already_seen_or_budget"],
             }
         self.seen.add(uid)
+        metrics = row.setdefault("_metrics", {})
+        before = dict(self.gen.stats) if isinstance(self.gen, AceBrain) else {}
         data, private = generate(
             self.crawl,
             {
@@ -217,13 +275,27 @@ class Run:
             self.blocks,
             preview=not self.apply,
         )
+        if isinstance(self.gen, AceBrain):
+            for key in ("qwen_calls", "model_calls", "qwen_drafts"):
+                metrics[key] = self.gen.stats[key] - before.get(key, 0)
         if data["status"] == "held":
-            # Never create a public-collection record for a failed candidate.
-            # This also lets the next scheduled run retry transient failures.
+            pending = private.get("pending")
+            issues = pending["issues"] if pending else data["quality_report"]["reasons"]
+            if pending and self.apply and S.save_pending(self.db, uid, row, pending):
+                self.report.data["pending_review"] += 1
+            self.report.record(
+                row, "pending_review" if pending else "held", issues, **metrics
+            )
             return {
                 "_quality_pass": False,
                 "_reject_reasons": data["quality_report"]["reasons"],
             }
+        self.report.record(
+            row,
+            "validated",
+            warnings=data["quality_report"].get("warnings", []),
+            **metrics
+        )
         self.prior[uid] = (data["title"], private["facts"])
         if data["category"] == "World":
             data["category"] = "International"

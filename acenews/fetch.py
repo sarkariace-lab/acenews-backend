@@ -32,6 +32,12 @@ def clean(text):
     ).strip()
 
 
+class Restricted(ValueError):
+    def __init__(self, reason):
+        super().__init__("restricted")
+        self.reason = reason
+
+
 def page_text(html, headings=None):
     soup = BeautifulSoup(html, "html.parser")
     if headings is not None:
@@ -40,12 +46,17 @@ def page_text(html, headings=None):
             if len(value.split()) >= 3:
                 headings.append(value)
     visible = soup.get_text(" ", strip=True)
-    if (
-        C.WALL.search(visible)
-        or C.WALL.search(html)
-        or soup.select_one("input[type=password],.g-recaptcha,#captcha")
+    wall = C.WALL.search(visible) or C.WALL.search(html)
+    if soup.select_one(".g-recaptcha,#captcha") or (
+        wall and re.search("captcha|human", wall.group(), re.I)
     ):
-        raise ValueError("restricted")
+        raise Restricted("challenge")
+    if soup.select_one("input[type=password]") or (
+        wall and re.search("sign in|log in", wall.group(), re.I)
+    ):
+        raise Restricted("login")
+    if wall:
+        raise Restricted("subscription")
     for el in soup.select(
         "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button"
     ):

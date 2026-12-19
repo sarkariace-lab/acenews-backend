@@ -78,6 +78,7 @@ def sentences(text):
 
 class Guard:
     def __init__(self, title, source, alternatives=()):
+        self.material = source
         self.title = norm(title)
         self.titles = {norm(t) for t in (title, *alternatives) if t}
         self.sentences = []

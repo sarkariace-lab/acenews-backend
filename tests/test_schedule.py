@@ -12,11 +12,19 @@ def test_scheduled_end_to_end(monkeypatch):
     monkeypatch.setattr(news.time, "sleep", lambda t: None)
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
-    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
-    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = (
+        []
+    )
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = (
+        []
+    )
     monkeypatch.setattr(news, "initialize_firebase", lambda: db)
 
     def get(self, url):
+        if url.endswith("/test-news"):
+            return Mock(
+                text="<article><p>The Supreme Court has taken up a constitutional question about how Parliament can change electoral rules during a winter session.</p></article>"
+            )
         if "feeder" not in url:
             return Mock(content=b"<rss><channel/></rss>")
         return Mock(
@@ -30,9 +38,12 @@ def test_scheduled_end_to_end(monkeypatch):
         return data, private
 
     monkeypatch.setattr(pub, "generate", generate)
+
     # Simulate read-back from the very same payload the schedule writes.
     def persist(db, uid, data, private):
-        db.collection.return_value.document.return_value.get.return_value.to_dict.return_value = data
+        db.collection.return_value.document.return_value.get.return_value.to_dict.return_value = (
+            data
+        )
 
     save = Mock(side_effect=persist)
     monkeypatch.setattr(pub.S, "save", save)

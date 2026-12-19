@@ -99,12 +99,13 @@ class AceBrain(edu.Generator):
         notes = list(facts["what"])
         if plan:
             notes.extend("Exact event detail: " + s for s in precision.anchors(plan))
-            notes.append(
-                "Context only: "
-                + plan["connection"]
-                + " Keep exactly: "
-                + plan["context_detail"]
-            )
+            if plan["context_source"]:
+                notes.append(
+                    "Context only: "
+                    + plan["connection"]
+                    + " Keep exactly: "
+                    + plan["context_detail"]
+                )
         for ref in context[:1]:
             try:
                 extra = self._infer(NOTES, ref["text"], 220)

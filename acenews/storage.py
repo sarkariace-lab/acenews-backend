@@ -32,9 +32,9 @@ def database():
 def encode(value):
     if isinstance(value, datetime):
         return {
-            "timestamp": value.rfc3339()
-            if hasattr(value, "rfc3339")
-            else value.isoformat()
+            "timestamp": (
+                value.rfc3339() if hasattr(value, "rfc3339") else value.isoformat()
+            )
         }
     raise TypeError("Unsupported export value")
 
@@ -149,6 +149,14 @@ def save(db, uid, data, private, version=None, questions=()):
 
         if data.get("content_version") != VERSION or not validate_saved(data):
             raise ValueError("incomplete_study_edition")
+        if data.get("source_mode") == "single_source":
+            from .quality import MIN_PRIMARY_WORDS
+
+            if (
+                private.get("full_report") is not True
+                or private.get("primary_words", 0) < MIN_PRIMARY_WORDS
+            ):
+                raise ValueError("single_source_requires_full_report")
         retrieved = {
             item["url"] for item in private.get("research", []) if item.get("sha256")
         }
@@ -195,6 +203,10 @@ def save(db, uid, data, private, version=None, questions=()):
                 tx.delete(old.reference)
         for qid, q in new.items():
             tx.set(ref.collection("mcqs").document(qid), q)
+        if item.get("status") == "published" and item.get(
+            "content_version", ""
+        ).startswith("acebrain"):
+            tx.delete(db.collection("_pending_review").document(uid))
         tx.set(src, private)
         tx.set(ref, item)
 
@@ -248,3 +260,38 @@ def add_block(db, url, source, reason):
     batch.set(db.collection("_takedowns").document(), {**data, "key": k})
     batch.commit()
     return k
+
+
+def save_pending(db, uid, row, pending):
+    """Keep near misses out of the public feed. A later successful write clears the draft."""
+    if os.getenv("ACENEWS_PUBLISH") != "1":
+        return False
+    target = db.collection("_pending_review").document(uid)
+    ref = db.collection("current_affairs").document(uid)
+
+    @firestore.transactional
+    def write(tx):
+        if ref.get(transaction=tx).exists:
+            return False
+        for key in sorted(
+            {key for s in pending["sources"] for key in keys(s["url"], s["label"])}
+        ):
+            if db.collection("_blocks").document(key).get(transaction=tx).exists:
+                return False
+        tx.set(
+            target,
+            dict(
+                article_id=uid,
+                status="pending_review",
+                is_active=False,
+                source=row["source"],
+                link=row["link"],
+                issues=pending["issues"],
+                draft=pending["draft"],
+                sources=pending["sources"],
+                updated_at=firestore.SERVER_TIMESTAMP,
+            ),
+        )
+        return True
+
+    return write(db.transaction())
