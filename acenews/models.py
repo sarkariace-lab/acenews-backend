@@ -91,7 +91,7 @@ def cpu_writer():
             "-ngl",
             "0",
             "-c",
-            "3072",
+            "4096",
             "-t",
             os.getenv("ACENEWS_CPU_THREADS", "2"),
             "-np",
@@ -129,16 +129,9 @@ def cpu_generate(prompt, payload, max_tokens, notes):
     pattern = (
         r"""root ::= "- " text "\n- " text "\n- " text ("\n- " text){0,5}"""
         if notes
-        else r"""root ::= "Title: " text "\nCard: " text "\nSummary: " sentence "\nBody: " sentence (" " sentence)? ("\nFact: " text){0,2}"""
+        else r"""root ::= "Title: " text "\nCard: " text "\nSummary: " text "\nBody: " text "\nMechanism: " text "\nImpact: " text "\nEvent: " text "\nBackground: " text "\nSignificance: " text "\nExam: " text ("\nFact: " text){3} ("\nRevise: " text){3}"""
     )
     grammar = pattern + "\n" + r"""text ::= [^\r\n]+"""
-    if not notes:
-        # Produce complete prose instead of fragments. The semantic, numerical
-        # and overlap checks still run on every field after decoding.
-        grammar += r"""
-sentence ::= word (" " word){7,32} "."
-word ::= [a-zA-Z0-9₹$%&'’(),:/+–-]+ ("." [a-zA-Z0-9]+)*
-"""
     message = (
         f"<|im_start|>system\n{prompt}<|im_end|>\n"
         f"<|im_start|>user\n{payload}<|im_end|>\n<|im_start|>assistant\n"

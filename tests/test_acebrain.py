@@ -5,77 +5,170 @@ import pytest
 from acenews import acebrain as A, pipeline as P, media as M, publication, editor
 from test_originality import ROW, SOURCE, TITLE, LEDE
 
+from acenews import study
+from copy import deepcopy
+from test_education import fixture
+
 NOTES = """- Six river sampling stations for villages
 - District laboratory tests 84 readings
 - Unsafe readings trigger warning without monthly reports
 - March review finds 79 usable readings
 - Invalid claim of 93 sites"""
-DRAFT = """Title: Six river stations to monitor remote villages
-Card: Village water checks get six stations
-Summary: Six stations will track river conditions for remote villages.
-Body: Unsafe readings now trigger an immediate warning instead of waiting for monthly reports.
-Fact: The March review accepted 79 readings."""
-HI = dict(
-    title="दूरदराज के गाँवों की नदियों पर छह निगरानी केंद्र",
-    brief="छह केंद्र दूरदराज के गाँवों की नदियों की निगरानी करेंगे।",
-    content="खतरनाक स्तर मिलते ही चेतावनी जारी होगी। अब मासिक रिपोर्ट का इंतजार नहीं करना पड़ेगा।",
-    key_facts=["मार्च में 79 माप स्वीकार किए गए।"],
+DRAFT = "Title: Village water checks\nSummary: Weekly sampling.\nBody: River monitoring.\nFact: March review.\nRevise: Which month?"
+REVIEW = dict(approved=True, problems=[], fact_checks=[True] * 3)
+EDIT = dict(
+    title="Six river stations to monitor remote villages",
+    story_title="Village water checks get six stations",
+    brief="Six stations will track river conditions for remote villages. The district laboratory will use weekly samples to check for contamination and let each council know when a supply becomes unsafe. The timing of the warning is crucial for people deciding whether to collect water.",
+    paragraphs=[
+        "A technician starts by checking the sample label against the location of the well. A result makes sense only if a council can tell which neighbourhood it covers. Sending the finding to the wrong place would give one village false confidence while another would receive a warning it did not need.",
+        "A weekly schedule helps the laboratory compare results from the same place over time. A rise in a reading can prompt a closer look at conditions around that well. It does not by itself establish that an illness in the village came from that water supply.",
+        "For a family collecting water on the day a test fails, the useful information is whether to use that source now. A report issued later may still help planners spot a pattern, but it arrives too late for a decision that needs to be made that morning. The public warning and the monthly review therefore serve different purposes.",
+    ],
+    what_happened="The laboratory changed the way it notifies the council, moving from periodic reports to a warning after an unsafe result.",
+    background="A sampling station is a fixed location used to collect water for analysis. Returning to that location helps distinguish a change over time from differences between wells.",
+    why_it_matters="A fast warning gives families time to look for another supply before filling their containers for the day.",
+    exam_relevance="Distinguish monitoring from treatment. Testing can detect a problem in the supply, whereas removing the contaminant requires a separate intervention at the source.",
+    evidence=[
+        dict(fact="The laboratory accepted 79 readings in March.", source=0),
+        dict(fact="The village sampling programme covers six stations.", source=0),
+        dict(
+            fact="Monthly reports give way to alerts after unsafe readings.", source=0
+        ),
+    ],
+    revision=[
+        dict(
+            question="Which authority receives warnings?",
+            answer="The local council does.",
+        ),
+        dict(question="What can sampling reveal?", answer="A change in water quality."),
+        dict(
+            question="Does testing remove pollutants?",
+            answer="Treatment is a separate step.",
+        ),
+    ],
 )
-EN = [s.split(": ", 1)[1] for s in DRAFT.splitlines() if not s.startswith("Card")]
-REVIEW = dict(valid=True, back_translation=EN)
+# Length and field-alignment fixture only. Real IndicTrans2 exercises run in model-check.
+HI = dict(
+    title="गाँवों में नदी की जाँच",
+    brief="दूरदराज के गाँवों को अब पानी की जाँच के लिए छह केंद्र मिलेंगे। नमूने की जाँच करके नतीजा आने पर प्रयोगशाला संबंधित गाँव को सूचना भेजेगी।",
+    content="गाँव के कुएँ पर काम करने वाली टीम जाँच से पहले नमूने की पहचान करती है। नतीजा उसी जगह के लोगों को भेजना ज़रूरी है जहाँ से पानी लिया गया था। नमूना गलत जगह से जोड़ने पर सूचना गलत परिवारों को पहुँच सकती है।\n\nसाप्ताहिक जाँच से अलग समय पर लिए गए नमूनों के नतीजों में फर्क समझ आता है। यह जानने के लिए कि कोई बीमार क्यों पड़ा दूसरी जानकारी भी चाहिए।\n\nसुबह पानी लाने जा रहे परिवार को उसी समय जोखिम की सूचना मिलने पर दूसरा कुआँ चुनने का मौका मिलता है। बाद में आने वाली रिपोर्ट योजना बनाने में काम आती है।",
+    what_happened="प्रयोगशाला अब खराब नतीजा आते ही गाँव की परिषद को चेतावनी भेजेगी।",
+    background="नदी से बार बार एक ही जगह से पानी लेने पर समय के साथ हुए बदलाव का पता चलता है।",
+    why_it_matters="समय से सूचना मिलने पर लोग दूसरा सुरक्षित स्रोत तलाश सकते हैं।",
+    exam_relevance="जाँच और शोधन का अंतर समझें। जाँच प्रदूषण बताती है और शोधन उसे हटाता है।",
+    key_facts=[
+        "मार्च में प्रयोगशाला ने 79 नतीजे स्वीकार किए।",
+        "नदी के पास छह केंद्र नमूने लेंगे।",
+        "मासिक रिपोर्ट की जगह अब तत्काल सूचना मिलेगी।",
+    ],
+    revision_points=[
+        "सूचना किसके पास जाएगी? → गाँव की परिषद को।",
+        "नमूने से क्या पता चलता है? → पानी की गुणवत्ता में बदलाव।",
+        "क्या जाँच से प्रदूषण हटता है? → उसके लिए शोधन चाहिए।",
+    ],
+)
 
 
-def run(draft=DRAFT, hi=HI, review=REVIEW):
-    gen = A.AceBrain(
-        None, infer=Mock(side_effect=[NOTES] + [draft] * 3), translator=Mock()
-    )
-    gen.translator.fields.side_effect = lambda en: {**en, **hi}
-    gen.ask = Mock(return_value=review)
-    gen.quiz = Mock(return_value=None)
+def run(edit=None, hi=None, review=None, quiz=True):
+    g = A.AceBrain(None, infer=Mock(side_effect=[NOTES, DRAFT]), translator=Mock())
+    g.translator.translate.side_effect = lambda s: "प्रारूप"
+
+    def ask(prompt, data, schema):
+        return deepcopy(
+            {
+                study.EDIT: EDIT if edit is None else edit,
+                study.HINDI: HI if hi is None else hi,
+                study.AUDITOR: REVIEW if review is None else review,
+            }[prompt]
+        )
+
+    g.ask = Mock(side_effect=ask)
+
+    def questions(article):
+        if not quiz:
+            return None
+        qs = fixture()[2]
+        for q, answer, evidence in zip(
+            qs,
+            ["laboratory", "council", "well", "monitoring", "warnings"],
+            [
+                EDIT["brief"],
+                EDIT["what_happened"],
+                EDIT["paragraphs"][0],
+                EDIT["exam_relevance"],
+                EDIT["revision"][0]["question"],
+            ],
+        ):
+            q["source_evidence"] = evidence
+            q["localizations"]["en"]["options"][0] = answer
+            q["localizations"]["hi"]["options"][0] = "उत्तर"
+        return qs
+
+    g.quiz = Mock(side_effect=questions)
     a, p = P.process(
         {**ROW, "category": "Economy", "title": TITLE + " under budget scheme"},
         SOURCE,
-        gen,
+        g,
         resolve=lambda a: M.legacy(M.generated("general", "mock")),
     )
-    return gen, a, p
+    return g, a, p
 
 
 def test_news_uses_only_notes_then_translation_then_audit():
     gen, a, p = run()
-    assert a["status"] == "published" and a["is_active"], a
+    assert a["status"] == "published" and a["is_active"], (a, gen.stats)
     assert (
-        a["content_version"] == "acebrain_news_v1"
-        and a["localizations"]["hi"]["title"] == HI["title"]
+        study.validate_saved(a) and a["localizations"]["hi"]["content"] == HI["content"]
     )
-    assert a["key_facts"] == [EN[-1]] and "93" not in str(p)
-    assert gen.infer.call_args_list[0].args[1] == SOURCE
-    assert gen.infer.call_args_list[1].args[1] == p["facts"]["what"]
-    assert LEDE not in str(p) and TITLE not in str(a) and LEDE not in str(a)
-    gen.translator.fields.assert_called_once_with(a["localizations"]["en"])
-    assert gen.ask.call_args.args[1]["report"] == SOURCE
-    assert gen.ask.call_args.args[1]["hindi"] == a["localizations"]["hi"]
+    assert (
+        gen.infer.call_args_list[0].args[1] == SOURCE
+        and gen.infer.call_args_list[1].args[1] == p["facts"]["what"]
+    )
+    assert "93" not in str(p) and LEDE not in str(a) and TITLE not in str(a)
+    assert gen.ask.call_args_list[0].args[1]["draft"] == DRAFT
+    assert gen.translator.translate.called and gen.quiz.called
+    assert gen.ask.call_args.args[1]["hindi"] == HI
 
 
 @pytest.mark.parametrize(
     "change",
     [
-        {"draft": DRAFT.replace(EN[1], LEDE)},
-        {"draft": DRAFT.replace(EN[0], TITLE + " under budget scheme")},
-        {"draft": DRAFT.replace("Six stations", "900 stations")},
-        {"draft": "Summary: truncated"},
-        {"hi": {**HI, "key_facts": ["मार्च में 72 माप स्वीकार किए गए।"]}},
-        {"review": {**REVIEW, "valid": False}},
-        {"review": dict(valid=True, back_translation=EN[:1])},
-        {"review": dict(valid=True, back_translation=[LEDE] + EN[1:])},
+        dict(edit=dict(EDIT, paragraphs=[LEDE])),
+        dict(edit=dict(EDIT, title=TITLE + " under budget scheme")),
+        dict(edit=dict(EDIT, brief="New figure 900. " + EDIT["brief"])),
+        dict(edit=dict(EDIT, brief="One very short sentence.")),
+        dict(edit=dict(EDIT, background="")),
+        dict(edit=dict(EDIT, why_it_matters="")),
+        dict(edit=dict(EDIT, exam_relevance="")),
+        dict(edit=dict(EDIT, revision=[])),
+        dict(edit=dict(EDIT, evidence=EDIT["evidence"][:2])),
+        dict(edit=dict(EDIT, paragraphs=[EDIT["paragraphs"][0]] * 3)),
+        dict(
+            edit=dict(
+                EDIT,
+                paragraphs=[
+                    LEDE + " " + EDIT["paragraphs"][0],
+                    *EDIT["paragraphs"][1:],
+                ],
+            )
+        ),
+        dict(
+            hi=dict(
+                HI, key_facts=["मार्च में 72 माप स्वीकार किए गए।", *HI["key_facts"][1:]]
+            )
+        ),
+        dict(review=dict(REVIEW, approved=False)),
+        dict(review=dict(REVIEW, fact_checks=[True, False, True])),
+        dict(review=dict(REVIEW, problems=["overgeneralized survey"])),
+        dict(quiz=False),
     ],
 )
 def test_fail_closed(change):
     gen, a, _ = run(**change)
     assert a["status"] == "held" and "title" not in a
-    assert not gen.quiz.called
-    if "draft" in change:
-        assert not gen.translator.fields.called
+    if "edit" in change:
+        assert not gen.translator.translate.called
 
 
 def test_thin_and_copied_notes_never_reach_writer():
@@ -114,8 +207,13 @@ def test_public_boundary_refuses_source_payload(monkeypatch):
         )
 
 
-def test_real_model_output_with_markdown_labels():
-    assert A.parse_draft(DRAFT.replace("Body: ", "**Body:**  \n"))["content"] == EN[2]
+def test_old_two_line_draft_cannot_pass():
+    g = A.AceBrain(
+        None,
+        infer=Mock(return_value="Title: News\nSummary: Short.\nBody: Only two lines."),
+    )
+    with pytest.raises(ValueError, match="incomplete_generation"):
+        g.draft({"what": ["field notes"]})
 
 
 def test_hindi_words_do_not_collapse_to_consonants():
@@ -251,18 +349,17 @@ def test_transient_quota_backoff_never_returns_partial_blocklist(monkeypatch):
     assert query.stream.call_count == 5
 
 
-def test_audit_retry_only_uses_approved_notes():
-    g, a, p = run(review=dict(valid=False, issue="claim", supported=[0, 1, 2]))
-    assert a["status"] == "held"
-    assert g.infer.call_args_list[2].args[1] == p["facts"]["what"][:3]
-    assert g.stats["review_claim"] == 3
-    assert not g.quiz.called
+def test_invalid_research_index_fails_before_translation():
+    facts = [dict(EDIT["evidence"][0], source=-1), *EDIT["evidence"][1:]]
+    g, a, _ = run(edit=dict(EDIT, evidence=facts))
+    assert a["status"] == "held" and not g.quiz.called
 
 
-def test_unknown_audit_indices_cannot_insert_new_content():
-    g, a, _ = run(review=dict(valid=False, issue="claim", supported=[0, 1, 2, 999]))
-    assert a["status"] == "held"
-    assert g.infer.call_count == 2
+def test_only_fetched_references_can_be_displayed():
+    _, a, _ = run()
+    a["fact_source_ids"] = [0, 0, 7]
+    with pytest.raises(ValueError, match="references"):
+        study.validate_saved(a)
 
 
 def test_current_affairs_classification_recognises_scientific_and_diplomatic_topics():

@@ -7,7 +7,9 @@ import feedparser
 from bs4 import BeautifulSoup
 from acenews import config as C, editor as E, storage as S, pipeline as P
 from acenews.fetch import Crawler, canonical, page_text
-from education import Generator, Unavailable
+from education import Unavailable
+from .research import Research
+from .acebrain import AceBrain
 
 from current_affairs import RSS_SOURCES
 
@@ -140,6 +142,10 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
             if preview
             else {}
         )
+        if isinstance(gen, AceBrain):
+            if getattr(gen, "research", None) is None:
+                gen.research = Research(blocks)
+            opts["research"] = gen.research
         data, private = P.process(row, raw, gen, prior, stored=stored, **opts)
         if data["status"] == "published":
             private["title"] = data["title"]
@@ -155,6 +161,7 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
             "robots_denied",
             "robots_unavailable",
             "invalid_facts",
+            "incomplete_generation",
             "thin_source",
             "source_unavailable",
             "host_backoff",

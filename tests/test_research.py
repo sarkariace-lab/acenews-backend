@@ -1,0 +1,78 @@
+from unittest.mock import Mock
+import pytest
+import requests
+from acenews import research, storage
+
+URL = "https://documents.worldbank.org/curated/en/1234"
+TITLE = "Yemen food prices"
+NOTES = ["Yemen food costs within households", "Yemen food prices affect families"]
+TEXT = "A survey of households in Yemen measured changes in food prices and income. The study also tracked which categories of purchases families were most likely to postpone when earnings fell short of the cost of basic needs."
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("CONTACT_EMAIL", "news@example.org")
+    c = research.Research(set())
+    c.crawl.get = Mock()
+    return c
+
+
+def bank(client):
+    row = dict(
+        url=URL,
+        display_title="Cost of living",
+        abstracts={"cdata!": "<p>" + TEXT + "</p>"},
+        docdt="2024-03-01T00:00:00Z",
+    )
+    client.crawl.get.return_value.json.return_value = {
+        "documents": {
+            "x": dict(
+                row, url="https://documents.worldbank.org.fake.invalid/curated/en/1234"
+            ),
+            "y": dict(
+                row, abstracts={"cdata!": "An unrelated study of traffic. " * 10}
+            ),
+            "z": row,
+        }
+    }
+
+
+def test_relevant_context_is_cached_and_cited(client):
+    bank(client)
+    expected = [dict(label="World Bank", url=URL, date="2024-03-01", text=TEXT)]
+    for _ in range(2):
+        assert client.lookup(TITLE, NOTES, "economy") == expected
+    client.crawl.get.assert_called_once()
+    assert "within+households" not in client.crawl.get.call_args.args[0]
+
+
+def test_blocked_reference(client):
+    bank(client)
+    client.blocks.add(storage.keys(URL, "World Bank")[0])
+    assert client.lookup(TITLE, NOTES, "economy") == []
+
+
+@pytest.mark.parametrize("error", [ValueError("robots_denied"), requests.Timeout()])
+def test_unavailable_context_never_becomes_a_citation(client, error):
+    client.crawl.get.side_effect = error
+    assert client.lookup(TITLE, NOTES, "economy") == []
+
+
+def test_scientific_references_are_dated_dois(client):
+    paper = {
+        "DOI": "10.1234/abc",
+        "title": ["Food prices"],
+        "abstract": TEXT,
+        "published": {"date-parts": [[2020]]},
+    }
+    client.crawl.get.return_value.json.return_value = {
+        "message": {"items": [dict(paper, DOI="https://fake.invalid"), paper]}
+    }
+    assert client.lookup(TITLE, NOTES, "science") == [
+        dict(
+            label="Research paper",
+            url="https://doi.org/10.1234/abc",
+            date="2020",
+            text=TEXT,
+        )
+    ]

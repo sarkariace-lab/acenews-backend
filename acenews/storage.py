@@ -141,6 +141,16 @@ def save(db, uid, data, private, version=None, questions=()):
     """Commit visibility, replacement questions, rejection and private facts together."""
     ref = db.collection("current_affairs").document(uid)
     src = db.collection("_article_sources").document(uid)
+    blocks = set(keys(private["link"], private["source"]))
+    if data.get("status") == "published" and data.get("content_version", "").startswith(
+        "acebrain"
+    ):
+        from .study import VERSION, validate_saved
+
+        if data.get("content_version") != VERSION or not validate_saved(data):
+            raise ValueError("incomplete_study_edition")
+        for source in data["evidence_sources"]:
+            blocks.update(keys(source["url"], source["label"]))
 
     @firestore.transactional
     def write(tx):
@@ -148,7 +158,7 @@ def save(db, uid, data, private, version=None, questions=()):
             raise RuntimeError("stale_write")
         if any(
             db.collection("_blocks").document(k).get(transaction=tx).exists
-            for k in keys(private["link"], private["source"])
+            for k in sorted(blocks)
         ):
             raise RuntimeError("blocked")
         item = dict(data, updated_at=firestore.SERVER_TIMESTAMP)

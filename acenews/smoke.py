@@ -15,7 +15,7 @@ def main():
     print("Starting offline fact extraction")
     facts = brain.extract(report, Guard("Village water tests change", report))
     print("Verified notes", len(facts["what"]))
-    draft = brain.draft(facts, 0)
+    draft = brain.draft(facts)
     print("Draft complete")
     text = "The RBI kept the repo rate at 6.5% in April."
     hi = brain.translator.translate(text)
@@ -23,7 +23,7 @@ def main():
     print(
         "AceBrain and IndicTrans2 inference OK",
         len(facts["what"]),
-        len(draft["content"]),
+        len(draft.split()),
         hi,
     )
 
