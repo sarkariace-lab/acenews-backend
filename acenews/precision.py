@@ -14,11 +14,42 @@ MONTH = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(
 DAY = r"\d{1,2}(?:st|nd|rd|th)?"
 DATE = rf"(?:{DAY}\s+{MONTH}\.?(?:,?\s+\d{{4}})?|{MONTH}\.?\s+(?:\d{{4}}|{DAY}(?:,?\s+\d{{4}})?)|\d{{1,4}}[-/]\d{{1,2}}[-/]\d{{1,4}})"
 NUMBER = r"\d+(?:,\d+)*(?:\.\d+)?"
-SCALE = r"(?:lakhs?|crores?|thousand|million|billion|trillion)"
+UNITS = r"(?:%|per cent|percent(?:age points)?|basis points|km|kg|MW|GW|USD|INR|rupees|dollars|years?|months?|weeks?|days?|hours?|minutes?|seconds?|degrees (?:Fahrenheit|Celsius))"
+SCALE = r"(?:lakhs?|crores?|cr|thousand|million|billion|trillion)"
+SHORT_SCALE = r"(?-i:[KkMBT])"
 CURRENCY = r"(?:US\$|₹|[$€£¥]|Rs\.?|INR|USD|GBP|EUR)"
-VALUE = rf"[+−-]?(?:{CURRENCY}\s*)?[+−-]?{NUMBER}(?:\s*{SCALE})?(?:\s*(?:%|per cent|percent(?:age points)?|basis points|km|kg|MW|GW|USD|INR|rupees|dollars))?"
+ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+CARDINAL = (
+    rf"(?:(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[1:10])}))?|{'|'.join(ONES)})"
+)
+DIGITS = rf"(?:{NUMBER}|{CARDINAL})"
+MAGNITUDE = rf"(?:(?:{SCALE})(?:\s+crores?)?|{SHORT_SCALE})"
+LARGE_CARDINAL = rf"(?:(?:{'|'.join(TENS)})(?:[ -](?:{'|'.join(ONES[1:10])}))?|{'|'.join(ONES[10:])})"
+# Standalone words like 'one' can be pronouns. Bind number words to a unit
+# or an actual figure in the source before treating them as protected values.
+VALUE = rf"(?:(?:minus\s+|plus\s+|[+−-])?(?:{CURRENCY}\s*)?[+−-]?{NUMBER}(?:\s*{MAGNITUDE})?(?:[ -]?{UNITS})?|{CARDINAL}[ -](?:{UNITS}|{SCALE})|{LARGE_CARDINAL})"
 TIME = r"\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:am|pm|IST|GMT|UTC))?"
-LITERAL = re.compile(rf"(?<!\w)(?:{DATE}|{TIME}|{VALUE}(?:[–-]{VALUE})?)(?!\w)", re.I)
+RANGE = r"(?:\s*[-–—]\s*|\s+to\s+)"
+LITERAL = re.compile(
+    rf"(?<!\w)(?:{DATE}|{TIME}|{VALUE}(?:{RANGE}{VALUE})?)(?!\w)", re.I
+)
+FORM = re.compile(
+    rf"(?<!\w)(?:{LITERAL.pattern}|{'|'.join(ONES[2:10])}|zero)(?!\w)", re.I
+)
+FACTORS = {
+    "k": 1000,
+    "thousand": 1000,
+    "lakh": 100000,
+    "cr": 10000000,
+    "crore": 10000000,
+    "million": 1000000,
+    "m": 1000000,
+    "billion": 10**9,
+    "b": 10**9,
+    "trillion": 10**12,
+    "t": 10**12,
+}
 ACRONYM = re.compile(r"\b(?:[A-Z]{2,}[A-Z0-9]*|[A-Z][a-z]+[A-Z]\w*)\b")
 CAPITAL = re.compile(r"(?<![\w-])[A-Z][^\W\d_]+(?:[-’'][^\W\d_]+)*")
 CALENDAR = re.compile(
@@ -72,7 +103,7 @@ def inventory(text):
             continue
         if re.search(r"\d", value) and not ACRONYM.fullmatch(value):
             continue
-        if len(value) <= 100:
+        if len(value) <= 100 and protected_name(value, text):
             items[value] = "names"
     return items
 
@@ -159,12 +190,24 @@ def present(literal, text):
     )
 
 
-def unsupported(text, source):
-    """Keep signs, group separators, units, full dates and acronyms as printed."""
-    return sorted(
-        (set(values(text)) - set(values(source)))
-        | {name for name in ACRONYM.findall(text) if not present(name, source)}
-    )
+def unsupported(text, source, *, headline=False):
+    """Call after source formatting is restored. Headline wording is editorial."""
+
+    # Case can change when a written count starts a sentence.
+    def spelling(token):
+        return token.casefold() if re.fullmatch(CARDINAL, token, re.I) else token
+
+    available = {spelling(m.group()) for m in FORM.finditer(clean(source))}
+    bad = {
+        m.group()
+        for m in FORM.finditer(clean(text))
+        if spelling(m.group()) not in available
+    }
+    if headline:
+        bad.update(set(CALENDAR.findall(text)) - set(CALENDAR.findall(source)))
+    else:
+        bad.update(name for name in ACRONYM.findall(text) if not present(name, source))
+    return sorted(bad)
 
 
 def identity(value):
@@ -194,15 +237,44 @@ def identity(value):
                     )
                 except ValueError:
                     pass
-    numeric = re.fullmatch(r"([^\d]*)(" + NUMBER + r")([^\d]*)", value)
-    if numeric and re.fullmatch(
-        r"(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?",
-        numeric.group(2),
-    ):
-        left, n, right = numeric.groups()
-        left = re.sub(r"^(?:Rs\.?|INR)$", "₹", left.strip())
-        right = {"per cent": "%", "percent": "%"}.get(right.strip(), right.strip())
-        return ("number", left, Decimal(n.replace(",", "")), right)
+    if re.fullmatch(DATE + "|" + TIME, value, re.I):
+        return ("literal", value)
+    pair = re.fullmatch(rf"({VALUE}){RANGE}({VALUE})", value, re.I)
+    if pair:
+        return ("range", identity(pair[1]), identity(pair[2]))
+    m = re.fullmatch(
+        rf"((?:minus\s+|plus\s+|[+−-])?)({CURRENCY})?\s*([+−-]?)({DIGITS})\s*({MAGNITUDE})?[ -]?({UNITS})?",
+        value,
+        re.I,
+    )
+    if m:
+        prefix, currency, sign, n, scale, unit = m.groups("")
+        prefix = {"minus": "-", "plus": "+", "−": "-"}.get(
+            prefix.lower().strip(), prefix
+        )
+        sign = sign.replace("−", "-")
+        currency = re.sub(r"^(?:Rs\.?|INR)$", "₹", currency, flags=re.I)
+        if n[0].isdigit():
+            if not re.fullmatch(
+                r"(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?", n
+            ):
+                return ("literal", value)
+            number = Decimal(n.replace(",", ""))
+        else:
+            number = Decimal(
+                sum(
+                    ONES.index(t) if t in ONES else 10 * (TENS.index(t) + 2)
+                    for t in re.split("[ -]", n.casefold())
+                )
+            )
+        for factor in scale.lower().split():
+            number *= FACTORS.get(factor.rstrip("s"), 1)
+        unit = {"per cent": "%", "percent": "%"}.get(unit.lower(), unit)
+        if re.fullmatch(
+            "years?|months?|weeks?|days?|hours?|minutes?|seconds?", unit, re.I
+        ):
+            unit = unit.lower().rstrip("s")
+        return ("number", prefix + currency + sign, number, unit)
     return ("literal", value)
 
 
@@ -220,16 +292,24 @@ def equivalents(allowed):
 def substitute(text, variants):
     def replace(match):
         original = match.group()
-        return variants.get(identity(original)) or original
+        replacement = variants.get(identity(original))
+        if (
+            replacement
+            and re.fullmatch(CARDINAL, original, re.I)
+            and original.casefold() == replacement.casefold()
+        ):
+            return original
+        return replacement or original
 
-    return LITERAL.sub(replace, text)
+    return FORM.sub(replace, text)
 
 
 def restore(edit, plan, refs):
     """Merge equivalent surface forms back to a unique source rendering before validation."""
     primary = refs[0]["text"]
     other = refs[plan["context_source"]]["text"]
-    variants = equivalents(values(primary) + values(other))
+    combined = primary + "\n" + other
+    variants = equivalents(m.group() for m in FORM.finditer(clean(combined)))
     labels = {f"[[D{i}]]": v for i, v in enumerate(anchors(plan))}
     if plan["context_source"]:
         labels["[[CONTEXT]]"] = plan["context_detail"]
@@ -285,11 +365,70 @@ def unprotect(value, markers):
     return re.sub(r"\[\[K\d+\]\]", lambda m: markers.get(m.group(), m.group()), value)
 
 
+def protected_name(name, source):
+    if ACRONYM.fullmatch(name):
+        return True
+    if (
+        not NAME.fullmatch(name)
+        or name in NOT_NAME
+        or CALENDAR.fullmatch(name)
+        or re.fullmatch(CARDINAL, name, re.I)
+    ):
+        return False
+    if present(name.lower(), source):
+        return False
+    # Generic capitalised words at the start of a sentence are not entities.
+    return " " in name or bool(
+        re.search(r"\w[,;]?\s+" + re.escape(name) + r"\b", source)
+    )
+
+
+def expected_values(found, source, locked=()):
+    """Return short comparison candidates only, never the source passage."""
+    token = identity(found)
+    candidates = list(dict.fromkeys(values(source)))
+    if token[0] == "number":
+        candidates = [
+            v
+            for v in candidates
+            if identity(v)[:2] == token[:2] and identity(v)[-1] == token[-1]
+        ]
+    elif token[0] in {"range", "date"}:
+        candidates = [v for v in candidates if identity(v)[0] == token[0]]
+    elif CALENDAR.fullmatch(found):
+        candidates = CALENDAR.findall(source)
+    else:
+        candidates = [
+            n
+            for n in locked
+            if present(n, source)
+            and any(
+                word[:1].casefold() == found[:1].casefold()
+                and Levenshtein.distance(
+                    word.casefold(), found.casefold(), score_cutoff=2
+                )
+                <= 2
+                for word in n.split()
+            )
+        ]
+        if not candidates:
+            candidates = [
+                word
+                for word in CAPITAL.findall(source)
+                if len(word) >= 4
+                and Levenshtein.distance(
+                    word.casefold(), found.casefold(), score_cutoff=1
+                )
+                <= 1
+            ]
+    return list(dict.fromkeys(candidates))[:4]
+
+
 def changed_names(text, source, locked=(), *, headline=False):
     """Check mid-sentence proper nouns and spelling variants of protected names."""
+    if headline:
+        return []
     errors = set()
-    # Headlines use title case. Capitalization alone is not a named-entity detector.
-    # Enforce protected spellings and acronyms there, and audit every title in context.
     known = {w for name in locked for w in CAPITAL.findall(name)}
     for match in CAPITAL.finditer(text):
         word = match.group().removesuffix("’s").removesuffix("'s")
@@ -312,6 +451,8 @@ def changed_names(text, source, locked=(), *, headline=False):
         ):
             errors.add(word)
     for name in locked:
+        if not protected_name(name, source):
+            continue
         if re.search(
             r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I
         ) and not present(name, text):
@@ -323,10 +464,31 @@ def verify_question(question, article):
     en, hi = (question["localizations"][lang] for lang in ("en", "hi"))
     correct = question["correct_option_index"]
     source = edu.grounding(article)
-    for eng, translated in [(en[k], hi[k]) for k in ("question", "explanation")] + [
-        (en["options"][correct], hi["options"][correct])
-    ]:
+    for field in ("question", "explanation", "answer"):
+        if field == "answer":
+            eng, translated = en["options"][correct], hi["options"][correct]
+        else:
+            eng, translated = en[field], hi[field]
         bad = unsupported(eng, source) + changed_names(eng, source)
+        if field == "answer" and re.fullmatch(NUMBER, eng):
+            # "How many months?" can take "11" when evidence gives "11 months".
+            # Never license a substring of 111, -11, 11.5, a range or an amount.
+            evidence = question["source_evidence"]
+            matches = values(evidence)
+            if eng not in matches:
+                unit = re.search(
+                    r"\bhow many (years?|months?|weeks?|days?|hours?|minutes?|seconds?)\b",
+                    en["question"],
+                    re.I,
+                )
+                edu.require(
+                    unit
+                    and any(
+                        v.casefold() == f"{eng} {unit[1]}".casefold() for v in matches
+                    ),
+                    "Use the complete quantity in the correct option or specify its unit in the question.",
+                )
+                bad = [v for v in bad if v != eng]
         edu.require(
             not bad,
             f"Use only the exact article names, quantities and dates. Recheck {bad[:5]}",
@@ -425,7 +587,18 @@ def anchors(plan):
 
 
 def omissions(plan, text):
-    return [item for item in anchors(plan) if not present(item, text)]
+    # A 3 inside a date, a range or a different unit cannot fill a missing value.
+    amounts = set(values(text))
+    counts = {v.casefold() for v in amounts}
+
+    def absent(item):
+        if re.fullmatch(CARDINAL, item, re.I) and LITERAL.fullmatch(item):
+            return item.casefold() not in counts
+        return (
+            item not in amounts if LITERAL.fullmatch(item) else not present(item, text)
+        )
+
+    return [item for item in anchors(plan) if absent(item)]
 
 
 def parallel(en, hi, locked):
@@ -451,6 +624,8 @@ def plan_problems(en, ids, plan):
     article = "\n".join(E.strings(en))
     missing = omissions(plan, article)
     if missing:
+        for token in missing:
+            print(f"LITERAL MISMATCH article expected={token!r} found=<missing>")
         yield "content", "missing_literals", f"Restore the main report's exact details where supported: {missing}. Preserve the relationships."
     source = plan["context_source"]
     detail = plan["context_detail"]

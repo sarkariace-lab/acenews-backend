@@ -21,13 +21,20 @@ PRIORITY = frozenset(
         ],
     )
 )
-MIN_PRIMARY_WORDS = 120
+MIN_PRIMARY_WORDS = 250
 META = re.compile(
     r"(?i)^(?:here (?:is|are)(?: the| your| an?)? )?(?:revised |updated |corrected )?(?:why it matters|what happened|background|exam (?:focus|relevance)|summary|brief|fact ?\d?|paragraph ?\d?|headline|title|answer|question)\s*[:：–-]\s*"
 )
 JUNK = re.compile(
     r"(?i)\b(?:unknown|placeholder|TBD|lorem ipsum|not provided)\b|\*\*|#{2}|\[\[|\]\]|[\"“”‘]|(?<!\w)'|\.\.\.|…"
 )
+
+
+BOILERPLATE = re.compile(
+    r"\b(?:(?:readers?|investors?|traders?) must|it highlights the|aspirants should remember)\b",
+    re.I,
+)
+BOUNDARY = re.compile(r"(?<!\b[A-Z]\.)(?<!\bRs\.)(?<!\bDr\.)(?<=[.!?।])\s+")
 
 
 def clean_fields(obj):
@@ -39,7 +46,13 @@ def clean_fields(obj):
         return obj
     value = re.sub(r"^\s*(?:#{1,6}|[-•*])\s+", "", obj.strip())
     value = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", value)
-    return META.sub("", value).strip()
+    value = META.sub("", value).strip()
+    if not BOILERPLATE.search(value):
+        return value
+    # Revalidate the remaining prose, including length and required details.
+    return " ".join(
+        s for s in BOUNDARY.split(value) if not BOILERPLATE.search(s)
+    ).strip()
 
 
 def offending(text):

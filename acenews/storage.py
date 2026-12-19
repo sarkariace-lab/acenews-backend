@@ -149,14 +149,15 @@ def save(db, uid, data, private, version=None, questions=()):
 
         if data.get("content_version") != VERSION or not validate_saved(data):
             raise ValueError("incomplete_study_edition")
-        if data.get("source_mode") == "single_source":
-            from .quality import MIN_PRIMARY_WORDS
+        from .quality import MIN_PRIMARY_WORDS
 
-            if (
-                private.get("full_report") is not True
-                or private.get("primary_words", 0) < MIN_PRIMARY_WORDS
-            ):
-                raise ValueError("single_source_requires_full_report")
+        if private.get("primary_words", 0) < MIN_PRIMARY_WORDS:
+            raise ValueError("thin_source")
+        if (
+            data.get("source_mode") == "single_source"
+            and private.get("full_report") is not True
+        ):
+            raise ValueError("single_source_requires_full_report")
         retrieved = {
             item["url"] for item in private.get("research", []) if item.get("sha256")
         }
@@ -286,9 +287,13 @@ def save_pending(db, uid, row, pending):
                 is_active=False,
                 source=row["source"],
                 link=row["link"],
+                source_title=row["title"],
                 issues=pending["issues"],
                 draft=pending["draft"],
                 sources=pending["sources"],
+                source_sha256=pending.get("source_sha256"),
+                source_plan=pending.get("source_plan"),
+                quiz_reason=pending.get("quiz_reason"),
                 updated_at=firestore.SERVER_TIMESTAMP,
             ),
         )

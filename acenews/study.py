@@ -87,6 +87,8 @@ mechanism, significance and limits. Write separate sections for what_happened (2
 background (35–60 words), why_it_matters (30–50 words) and exam_relevance (35–60 words).
 Explain a specific exam concept. Use exactly three evidence facts with source 0 for EACH.
 Write three distinct revision questions ending with ? and concise explanatory answers.
+Give each answer at least five words. Test a concept, an application and a misconception.
+Avoid repeating any evidence sentence, other answer or paragraph. Use fresh wording throughout.
 Return only return_only fields. Fix every reported problem. Never invent details to fill space."""
 BRIEF = """Write ONLY a 40–50 word English news brief for this study article, targeting 46 words.
 Use three short complete sentences. Cover what changed, who it affects and why. Plain English,
@@ -392,7 +394,9 @@ def english_problems(a, refs, guard, plan=None):
 
         return
     if plan:
-        yield from precision.plan_problems(en, indices, plan)
+        yield from precision.plan_problems(
+            dict(en, story_title=a["story_title"]), indices, plan
+        )
         if set(indices) != {0, plan["context_source"]}:
             yield "key_facts", "references", "Cite only the original and the chosen context_source."
     cited = [ref["label"] + "\n" + ref["date"] + "\n" + ref["text"] for ref in refs]
@@ -401,25 +405,45 @@ def english_problems(a, refs, guard, plan=None):
     for key, value in [("story_title", a["story_title"]), *en.items()]:
         chunks = paragraphs(value) if key == "content" else list(E.strings(value))
         for i, chunk in enumerate(chunks, 1):
-            unsupported = figures(chunk) - allnums
-            if unsupported:
-                yield (
-                    key,
-                    "unsupported_number",
-                    f"Item {i}: remove unsupported numbers {sorted(unsupported)}. Use only cited values and retain their units.",
-                )
             source = cited[indices[i - 1]] if key == "key_facts" else combined
-            changed = precision.unsupported(chunk, source)
+            headline = key in {"title", "story_title"}
+            names = plan["names"] if plan else ()
+            changed = precision.unsupported(chunk, source, headline=headline)
             changed.extend(
-                precision.changed_names(
-                    chunk,
-                    source,
-                    plan["names"] if plan else (),
-                    headline=key in {"title", "story_title"},
-                )
+                precision.changed_names(chunk, source, names, headline=headline)
             )
-            if changed and not unsupported:
-                yield key, "changed_literal", f"Item {i} changes the original forms {changed}. Use the exact original spelling, date, number, sign and unit or omit an unsupported claim."
+            # Also catch digits inside identifiers such as G20. Do not report both
+            # the unit-bearing value and its bare digits as separate mismatches.
+            unsupported = figures(chunk) - allnums
+            changed.extend(sorted(unsupported - figures(" ".join(changed))))
+            if changed:
+                comparisons = []
+                for token in dict.fromkeys(changed):
+                    expected = precision.expected_values(token, source, names)
+                    # changed_names returns the protected spelling for case mismatches.
+                    actual = token
+                    if token in names:
+                        match = re.search(
+                            r"(?<!\w)" + re.escape(token) + r"(?!\w)", chunk, re.I
+                        )
+                        if match:
+                            actual = match.group()
+                            expected = [token]
+                    choices = (
+                        " | ".join(expected)
+                        if expected
+                        else "<no matching source value>"
+                    )
+                    detail = f"expected={choices!r} found={actual!r}"
+                    comparisons.append(detail)
+                    print("LITERAL MISMATCH", key, i, detail)
+                reason = "unsupported_number" if unsupported else "changed_literal"
+                yield key, reason, (
+                    f"Item {i}: "
+                    + "; ".join(comparisons)
+                    + ". Verify the claim and role against the cited passage. These are comparison candidates, "
+                    "not replacements. Keep original spelling, date, sign and unit. Remove unsupported claims."
+                )
     hard, ratio = Q.overlap(en, guard, precision.anchors(plan) if plan else [])
     for field, reason in hard.items():
         yield field, "source_overlap", f"{reason}. Rebuild this section from individual facts, explaining the event in your own words."
@@ -460,6 +484,8 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
     issue = "invalid_generation"
     edit = previous
     faults = []
+    last_signature = None
+    brief_tried = False
     for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 5:
             break
@@ -498,10 +524,14 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
         article = build(row, edit, refs, score, topic)
         faults = list(english_problems(article, refs, guard, plan))
         if (
-            any(key == "brief" and code == "brief_length" for key, code, _ in faults)
+            not brief_tried
+            and any(
+                key == "brief" and code == "brief_length" for key, code, _ in faults
+            )
             and gen.remaining >= 5
             and not gen.expired()
         ):
+            brief_tried = True
             gen.stats["brief_repairs"] += 1
             response = gen.ask(
                 BRIEF,
@@ -540,6 +570,12 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
                 sorted({EDITABLE.get(k, k) + "=" + code for k, code, _ in faults})
             ),
         )
+        signature = frozenset((key, reason) for key, reason, _ in faults)
+        if signature == last_signature:
+            gen.stats["repeat_stop"] += 1
+            print("STUDY STOP repeated section issues")
+            break
+        last_signature = signature
         if attempt == C.ATTEMPTS:
             break
         gen.stats["section_repairs"] += 1
@@ -618,9 +654,18 @@ def build(row, edit, refs, score, topic):
     )
 
 
+def check_candidate(a, facts, prior):
+    need(not E.duplicate(a["title"], facts, prior), "unique")
+    need(
+        a["hero_eligible"] and a["exam_relevance_score"] >= C.HERO,
+        "below_reader_threshold",
+    )
+
+
 def finalize(a, refs, hi, quiz, guard, prior, facts, resolve, plan=None):
     en = edu.english(a)
     check_english(a, refs, guard, plan)
+    check_candidate(a, facts, prior)
     digest = edu.digest(a)
     used = sorted(set(a["fact_source_ids"]))
     a.update(
@@ -662,11 +707,6 @@ def finalize(a, refs, hi, quiz, guard, prior, facts, resolve, plan=None):
             precision.anchors(plan) if plan else [],
         )[0],
         "unsafe_localization_or_quiz",
-    )
-    need(not E.duplicate(a["title"], facts, prior), "unique")
-    need(
-        a["hero_eligible"] and a["exam_relevance_score"] >= C.HERO,
-        "below_reader_threshold",
     )
     a.update(resolve(a))
     need(
@@ -727,6 +767,7 @@ def translate(gen, en, locked=()):
     marked, markers = precision.protected_translation(en, locked)
     fields = edu.LOCALIZATION_SCHEMA["properties"]
     corrections = {}
+    last_errors = None
     for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 4:
             break
@@ -780,6 +821,10 @@ def translate(gen, en, locked=()):
             edu.validate_translation(en, draft)
             return draft
         print("STUDY HINDI", attempt + 1, "repair", ",".join(sorted(corrections)))
+        if corrections == last_errors:
+            gen.stats["repeat_stop"] += 1
+            break
+        last_errors = corrections
         if attempt < C.ATTEMPTS:
             gen.stats["hindi_retry"] += 1
             fields = {
@@ -806,7 +851,7 @@ def reader_score(row, raw):
     metrics["words"] = len(text.split())
     if not raw or C.WALL.search(raw):
         raise ValueError("restricted")
-    if len(set(E.words(text))) < C.MIN_WORDS:
+    if metrics["words"] < Q.MIN_PRIMARY_WORDS or len(set(E.words(text))) < C.MIN_WORDS:
         raise ValueError("thin_source")
     score, topic = E.score(row["title"] + " " + text[:2600], row.get("category", ""))
     metrics["score"] = score
@@ -815,7 +860,7 @@ def reader_score(row, raw):
     return score, reader_topic(topic, row.get("category"))
 
 
-def pending(draft, issues, refs, private):
+def pending(draft, issues, refs, private, plan):
     # Never enqueue incomplete source data or blocked pages. No raw excerpts or flags
     # from a model-controlled map are merged into any public document.
     if not draft or not draft.get("title") or not draft.get("paragraphs"):
@@ -824,6 +869,12 @@ def pending(draft, issues, refs, private):
         draft={k: draft[k] for k in SCHEMA["properties"]},
         sources=[{k: r[k] for k in ("label", "url", "date")} for r in refs],
         issues=issues,
+        source_sha256=private["sha256"],
+        source_plan={
+            k: plan[k]
+            for k in ("names", "numbers", "dates", "context_source", "context_detail")
+        },
+        quiz_reason=private.get("quiz_reason"),
     )
 
 
@@ -914,9 +965,15 @@ def prepare(row, raw, gen, prior, resolve, research):
                 gen, row, draft, refs, guard, score, topic, previous, feedback, plan
             )
             previous = edit
+            check_candidate(a, facts, prior)
             gen.stats["english_ready"] += 1
             en = edu.english(a)
             hi = translate(gen, en, locked)
+            need(
+                all(E.safe(v) and not Q.offending(v) for v in E.strings(hi))
+                and not Q.overlap({"localized": hi}, guard, locked)[0],
+                "language",
+            )
             gen.stats["hindi_ready"] += 1
             audit = gen.ask(
                 SINGLE_AUDIT if len(refs) == 1 else AUDITOR,
@@ -954,17 +1011,35 @@ def prepare(row, raw, gen, prior, resolve, research):
                     )
                 raise ValueError("editorial_review")
             gen.stats["reviewed"] += 1
+            calls_before_quiz = gen.stats["model_calls"]
             try:
+                if gen.expired() or gen.remaining < 2:
+                    raise edu.Unavailable("quiz_budget")
                 quiz = gen.quiz(a)
-            except edu.ValidationError:
-                gen.stats["quiz_retry"] += 1
-                if gen.remaining < 2 or gen.expired():
-                    raise ValueError("quiz")
-                try:
-                    quiz = gen.quiz(a)
-                except edu.ValidationError as exc:
-                    raise ValueError("quiz") from exc
-            need(quiz, "quiz")
+                edu.require(quiz, "insufficient_source")
+                edu.validate_quiz(quiz, edu.grounding(a))
+                edu.require(
+                    all(E.safe(s) and not Q.offending(s) for s in E.strings(quiz)),
+                    "unsafe_quiz_text",
+                )
+                edu.require(
+                    not Q.overlap(
+                        {
+                            "localized": hi,
+                            "questions": [q["localizations"] for q in quiz],
+                        },
+                        guard,
+                        locked,
+                    )[0],
+                    "quiz_source_overlap",
+                )
+            except (edu.ValidationError, edu.Unavailable) as exc:
+                reason = " ".join(str(exc).split())[:180]
+                print("QUIZ REJECTED", "reason", reason)
+                metrics["quiz_reason"] = private["quiz_reason"] = reason
+                raise ValueError("quiz") from exc
+            finally:
+                metrics["quiz_calls"] = gen.stats["model_calls"] - calls_before_quiz
             article = finalize(a, refs, hi, quiz, guard, prior, facts, resolve, plan)
             article["quality_report"]["checks"]["exact_details"] = True
             article["quality_report"]["checks"]["context_supported"] = True
@@ -988,7 +1063,7 @@ def prepare(row, raw, gen, prior, resolve, research):
             gen.stats["details_verified"] += 1
             return article, private
         except DraftRejected as exc:
-            pending(exc.edit, exc.issues or [str(exc)], refs, private)
+            pending(exc.edit, exc.issues or [str(exc)], refs, private, plan)
             return held(str(exc)), private
         except (ValueError, AttributeError, IndexError, KeyError, TypeError) as exc:
             issue = (
@@ -998,12 +1073,12 @@ def prepare(row, raw, gen, prior, resolve, research):
             )
             gen.stats[issue] += 1
             if issue in {"language", "quiz"}:
-                pending(previous, [issue], refs, private)
+                pending(previous, [issue], refs, private, plan)
                 return held(issue), private
             if issue != "editorial_review":
                 feedback = [issue]
             if issue == "unique":
                 break
     if issue != "unique":
-        pending(previous, [issue], refs, private)
+        pending(previous, [issue], refs, private, plan)
     return held(issue), private

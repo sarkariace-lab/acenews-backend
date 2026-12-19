@@ -3,12 +3,18 @@
 from unittest.mock import Mock
 import pytest
 from acenews import acebrain as A, pipeline as P, media as M, publication, editor
-from test_originality import ROW, SOURCE, TITLE, LEDE
+from test_originality import ROW, SOURCE as EXCERPT, TITLE, LEDE
 
 from acenews import study
 from copy import deepcopy
 from test_education import fixture
 
+# Use full-length synthetic reporting for the study path. The short excerpt
+# still exercises older low-level originality checks independently.
+SOURCE = EXCERPT + "".join(
+    f" The project log for the {area} district includes field observations about local access, water quality and the seasonal use of pumps."
+    for area in "north south east west central upper lower coastal highland valley lakeside".split()
+)
 NOTES = """- Six river sampling stations for villages
 - District laboratory tests 84 readings
 - Unsafe readings trigger warning without monthly reports
@@ -202,7 +208,7 @@ def test_news_uses_only_notes_then_translation_then_audit():
         and gen.infer.call_args_list[-1].args[1][: len(p["facts"]["what"])]
         == p["facts"]["what"]
     )
-    assert "93" not in str(p) and LEDE not in str(a) and TITLE not in str(a)
+    assert "93" not in str(p["facts"]) and LEDE not in str(a) and TITLE not in str(a)
     assert gen.ask.call_args_list[1].args[1]["draft"] == DRAFT
     assert gen.translator.translate.called and gen.quiz.called
     assert gen.ask.call_args.args[1]["hindi"] == HI

@@ -158,7 +158,7 @@ def test_preflight_holds_restricted_and_irrelevant_before_inference(
         Mock(
             side_effect=[
                 ValueError("restricted"),
-                "The choir performs a collection of local melodies for residents in an open theatre next to the city library.",
+                "The choir performs a collection of local melodies for residents in an open theatre next to the city library. " * 15,
             ]
         ),
     )

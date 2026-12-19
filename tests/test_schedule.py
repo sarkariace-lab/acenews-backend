@@ -23,7 +23,12 @@ def test_scheduled_end_to_end(monkeypatch):
     def get(self, url):
         if url.endswith("/test-news"):
             return Mock(
-                text="<article><p>The Supreme Court has taken up a constitutional question about how Parliament can change electoral rules during a winter session.</p></article>"
+                text="<article>"
+                + "".join(
+                    f"<p>The Supreme Court has taken up a constitutional question about how Parliament can change electoral rules during a winter session in district {i}.</p>"
+                    for i in range(14)
+                )
+                + "</article>"
             )
         if "feeder" not in url:
             return Mock(content=b"<rss><channel/></rss>")

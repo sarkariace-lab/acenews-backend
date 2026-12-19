@@ -24,7 +24,22 @@ def canonical(url):
     return urlunsplit((p.scheme, p.netloc.lower(), p.path or "/", p.query, ""))
 
 
+# Restrict metadata removal to isolated navigation, reading time and byline lines.
+READ_HEADER = re.compile(
+    r"^\s*\d+\s+min(?:ute)?s?\s+read[ \t]*\r?\n"
+    r"(?:[A-Z][\w.'’-]+(?: [A-Z][\w.'’-]+){1,3}[ \t]*\r?\n)?"
+    r"(?:(?:Communications Specialist|Public Affairs Officer)[ \t]*\r?\n)?"
+)
+
+
 def clean(text):
+    text = re.sub(r"(?im)^(?:save|share)[ \t]*\r?$", "", text)
+    text = READ_HEADER.sub("", text)
+    text = re.split(
+        r"(?im)^To learn more about NASA[^\n]*visit:\s*\nhttps?://www\.nasa\.gov/",
+        text,
+        maxsplit=1,
+    )[0]
     return " ".join(
         s.strip()
         for s in re.split(r"(?<=[.!?।])\s+|\n+", text)
