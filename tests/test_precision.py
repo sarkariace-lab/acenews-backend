@@ -181,3 +181,96 @@ def test_auto_editor_receives_every_omission_and_keeps_exact_forms():
     assert all(
         "79" in a["localizations"][lang]["key_facts"][0] for lang in ("en", "hi")
     )
+
+
+def test_previous_rejections_recovered_together_without_retyping_any_figures():
+    data = deepcopy(EDIT)
+    data.update(
+        title="New Village Water Checks Cover Six Stations",
+        brief="Too short.",
+        paragraphs=["Not enough."],
+        revision=[],
+    )
+    data["evidence"][1]["fact"] = "The village project now covers six stations."
+    replacement = dict(
+        brief=EDIT["brief"],
+        paragraphs=EDIT["paragraphs"],
+        revision=EDIT["revision"],
+        evidence=deepcopy(EDIT["evidence"]),
+    )
+    replacement["evidence"][1]["fact"] = replacement["evidence"][1]["fact"].replace(
+        "sampling", "[[CONTEXT]]"
+    )
+    broken = deepcopy(HI)
+    broken["key_facts"][0] = "गलत अनुवाद 78।"
+    gen, a, _ = run(
+        edit=[data, replacement], hi=[broken, {"key_facts": HI["key_facts"]}]
+    )
+    assert a["status"] == "published" and a["title"] == data["title"]
+    assert gen.stats["hindi_retry"] == 1 and gen.stats["section_repairs"] == 1
+    assert gen.stats["short_body"] and gen.stats["missing_context_fact"]
+    assert not gen.stats["changed_literal"]
+    assert a["localizations"]["hi"] == HI
+
+
+def test_format_repair_never_changes_a_number_or_converts_units():
+    options = L.equivalents(["17 October 2026", "1.50%", "₹1,25,000", "12 km", "-4%"])
+    assert (
+        L.substitute("October 17, 2026 and ₹125000 or 1.5%", options)
+        == "17 October 2026 and ₹1,25,000 or 1.50%"
+    )
+    for text in (
+        "18 October 2026",
+        "1.51%",
+        "125000",
+        "₹125001",
+        "12 kg",
+        "+4%",
+        "4%",
+        "17/10/26",
+    ):
+        assert L.substitute(text, options) == text
+    assert L.substitute("1.50%", L.equivalents(["1.5%", "1.500%"])) == "1.50%"
+
+
+def test_hindi_marker_round_trip_preserves_names_and_dates_in_every_item():
+    en = {
+        "title": "Asha Rao in New Delhi",
+        "key_facts": [SOURCE, "Asha Rao met RBI officials."],
+    }
+    protected, keys = L.protected_translation(en, ["Asha Rao", "New Delhi", "RBI"])
+    for k, v in protected.items():
+        assert L.unprotect(v, keys) == en[k]
+    assert "1.50%" not in str(protected)
+    assert "Asha Rao" not in str(protected)
+    assert L.unprotect("[[K404]]", keys) == "[[K404]]"
+
+
+def test_quiz_repairs_a_single_rejected_question_and_audits_all_five_again():
+    from test_education import fixture
+    from unittest.mock import Mock
+
+    article, _, questions = fixture()
+    article["explanation_mode"] = "acebrain_study"
+    for q in questions:
+        hi = q["localizations"]["hi"]
+        hi["explanation"] = "लेख में " + hi["options"][0] + " का उल्लेख है।"
+    updated = deepcopy(questions[1])
+    updated["localizations"]["en"]["question"] = "Who was in charge of the mission?"
+    g = edu.Generator(None)
+    g.ask = Mock(
+        side_effect=[
+            {"status": "ready", "questions": deepcopy(questions)},
+            {"valid": [True, False, True, True, True]},
+            updated,
+            {"valid": [True] * 5},
+        ]
+    )
+    result = g.quiz(article)
+    assert (
+        len(result) == 5
+        and result[1] == updated
+        and result[0] == questions[0]
+        and result[2:] == questions[2:]
+    )
+    assert g.ask.call_count == 4 and g.stats["validation_retries"] == 1

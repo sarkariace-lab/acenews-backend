@@ -1,6 +1,8 @@
 """Literal checks over source excerpts, never over a generated draft or an uncited page."""
 
 import re
+from decimal import Decimal
+from datetime import datetime
 from collections import Counter
 
 import education as edu
@@ -161,12 +163,131 @@ def unsupported(text, source):
     )
 
 
-def changed_names(text, source, locked=()):
+def identity(value):
+    """Only equivalent formats may be restored. Never infer an ambiguous date or unit."""
+    if re.fullmatch(DATE, value, re.I) and any(c.isalpha() for c in value):
+        plain = re.sub(
+            r"(?<=\d)(?:st|nd|rd|th)\b",
+            "",
+            value.replace(",", "").replace(".", ""),
+            flags=re.I,
+        )
+        for month in ("%B", "%b"):
+            for fmt in (
+                f"%d {month}",
+                f"{month} %d",
+                f"{month} %Y",
+                f"%d {month} %Y",
+                f"{month} %d %Y",
+            ):
+                try:
+                    dt = datetime.strptime(plain, fmt)
+                    return (
+                        "date",
+                        dt.year if "%Y" in fmt else None,
+                        dt.month,
+                        dt.day if "%d" in fmt else None,
+                    )
+                except ValueError:
+                    pass
+    numeric = re.fullmatch(r"([^\d]*)(" + NUMBER + r")([^\d]*)", value)
+    if numeric and re.fullmatch(
+        r"(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?",
+        numeric.group(2),
+    ):
+        left, n, right = numeric.groups()
+        return ("number", left.strip(), Decimal(n.replace(",", "")), right.strip())
+    return ("literal", value)
+
+
+def equivalents(allowed):
+    variants = {}
+    for token in allowed:
+        k = identity(token)
+        if k in variants and variants[k] != token:
+            variants[k] = None
+        else:
+            variants[k] = token
+    return variants
+
+
+def substitute(text, variants):
+    def replace(match):
+        original = match.group()
+        return variants.get(identity(original)) or original
+
+    return LITERAL.sub(replace, text)
+
+
+def restore(edit, plan, refs):
+    """Merge equivalent surface forms back to a unique source rendering before validation."""
+    primary = refs[0]["text"]
+    other = refs[plan["context_source"]]["text"]
+    variants = equivalents(values(primary) + values(other))
+    labels = {f"[[D{i}]]": v for i, v in enumerate(anchors(plan))}
+    labels["[[CONTEXT]]"] = plan["context_detail"]
+
+    def restore_value(value):
+        if isinstance(value, list):
+            return [restore_value(x) for x in value]
+        if isinstance(value, dict):
+            return {k: restore_value(v) for k, v in value.items()}
+        if not isinstance(value, str):
+            return value
+        value = re.sub(
+            r"\[\[(?:D\d+|CONTEXT)\]\]",
+            lambda m: labels.get(m.group(), m.group()),
+            value,
+        )
+        return substitute(value, variants)
+
+    return restore_value(edit)
+
+
+def protected_translation(en, locked):
+    """Prefer an immutable marker over having a translator guess how to spell a name."""
+    full = "\n".join(E.strings(en))
+    terms = sorted(
+        set(locked)
+        | set(values(full))
+        | set(ACRONYM.findall(full))
+        | set(CALENDAR.findall(full)),
+        key=lambda t: (-len(t), t),
+    )
+    keys = {value: f"[[K{i}]]" for i, value in enumerate(terms)}
+    if not keys:
+        return en, {}
+    regex = re.compile(
+        r"(?<!\w)(?:" + "|".join(re.escape(s) for s in keys) + r")(?!\w)"
+    )
+
+    def lock(s):
+        return regex.sub(lambda m: keys[m.group()], s)
+
+    return {
+        key: [lock(s) for s in val] if isinstance(val, list) else lock(val)
+        for key, val in en.items()
+    }, {k: v for v, k in keys.items()}
+
+
+def unprotect(value, markers):
+    if isinstance(value, list):
+        return [unprotect(s, markers) for s in value]
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"\[\[K\d+\]\]", lambda m: markers.get(m.group(), m.group()), value)
+
+
+def changed_names(text, source, locked=(), *, headline=False):
     """Check mid-sentence proper nouns and spelling variants of protected names."""
     errors = set()
+    # Headlines use title case. Capitalization alone is not a named-entity detector.
+    # Enforce protected spellings and acronyms there, and audit every title in context.
     for match in CAPITAL.finditer(text):
-        word = match.group()
+        word = match.group().removesuffix("’s").removesuffix("'s")
         before = text[: match.start()].rstrip()
+        if headline and not CALENDAR.fullmatch(word):
+            continue
         if before and before[-1] not in ".?!:→" and not present(word, source):
             errors.add(word)
     for name in locked:

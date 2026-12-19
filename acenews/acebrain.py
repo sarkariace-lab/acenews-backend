@@ -18,7 +18,7 @@ fact notes into an original exam explainer. Do not repeat their phrasing. Use pl
 Keep all names, numbers and dates EXACTLY as given, including spelling, punctuation, signs and units.
 Preserve the scope, source, time, certainty and subjects of every claim. Use short, ordinary words.
 Do not invent dates or claims. Explain the mechanism with concrete examples from the notes.
-This is a draft for expansion. Limit each field to 35 words. Start each field on a new line, in order.
+This is a draft for expansion. Limit each field to 18 words. Start each field on a new line, in order.
 Title: a news headline in sentence case
 Card: a shorter alternative headline
 Summary: two sentences on the event and why it matters
@@ -117,7 +117,7 @@ class AceBrain(edu.Generator):
                 continue
         for instruction in (
             WRITE,
-            WRITE + "\nUse a single short sentence per field. Limit each to 16 words.",
+            WRITE + "\nUse one short phrase per field. Limit each to 10 words.",
         ):
             try:
                 draft = self._infer(instruction, notes, 1050)

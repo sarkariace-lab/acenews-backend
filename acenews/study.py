@@ -47,13 +47,16 @@ Use common verbs and short sentences. Never replace ordinary words with formal s
 Rewrite the explanation from a new angle. Never invent police actions, statutes, exam frequency, motives
 or effects. Keep source_plan.context_detail exact in a cited fact AND in the body or background. Explain its
 connection in plain language. Only source_plan.context_source may supplement reference 0.
+Insert [[CONTEXT]] exactly in background and in a fact from that reference. The system will expand it.
+You may use any of the provided literal markers such as [[D0]] to place exact details in prose.
+Use each necessary detail at least once, retain roles. Write only the requested fields.
 Return ONLY the fields listed in return_only. On a repair, consult previous for context and fix EVERY
 problem in the requested fields together. Changes to other fields will be discarded. For numbered items
 use one-based positions within the affected field. Give the entire corrected array when a list changes.
 Preserve dates, sample sizes, scope, attribution, uncertainty, and all units. No invented context, quotes,
 financial advice, stock tips, publisher prose, unsupported predictions or boilerplate. Do not imitate the source's
 sequence or use five successive source words. Use natural complete sentences, no markdown or quotation marks.
-Title up to 85 characters and a different short story_title up to 65. Emphasize the finding, not the source headline.
+Use sentence case for both headlines. Title up to 85 characters and a different short story_title up to 65. Emphasize the finding, not the source headline.
 Brief: a standalone 50-65 word summary in 2-4 sentences. This is not the body.
 Paragraphs: FOUR distinct paragraphs of 55-70 words EACH. Target 240 words total for this array alone. Give each paragraph 3–4 complete sentences. Open with a concrete example, explain
 the mechanism step by step, then the consequences and a limitation. Explain unfamiliar terms. No padding.
@@ -72,6 +75,9 @@ Revision: exactly 3 varied, answerable questions with concise explanatory answer
 application and a misconception. Each question must have 5–16 words and end with ?. Each answer needs 10–24 words explaining why. Avoid duplicating sentences. Keep every numerical value as in the evidence.
 If the evidence cannot support a useful edition, return empty fields instead of guessing."""
 HINDI = """Copy-edit these IndicTrans2 translations into fluent, everyday Devanagari Hindi.
+Use marked_english as the translation master. Copy each [[K...]] marker unchanged into its Hindi
+field in place of the name, date or amount it represents. Never include a second copy of its value.
+The server will restore every marker before checking the text. Do not merge or split paragraphs.
 Repair any missing translation from the English. Do not add claims or change their scope.
 Keep every protected name, number including its units, date and acronym EXACTLY as in English in
 the SAME field, sentence or list entry, with matching occurrence counts. Preserve Latin spelling for names,
@@ -179,7 +185,7 @@ def section_problems(en, hi=False):
         chunks = parts if field == "content" else list(E.strings(value))
         for i, chunk in enumerate(chunks, 1):
             if not E.safe(chunk) or re.search(
-                r"(?i)\b(?:unknown|placeholder|TBD|lorem ipsum|not provided)\b|\*\*|#{2}",
+                r"(?i)\b(?:unknown|placeholder|TBD|lorem ipsum|not provided)\b|\*\*|#{2}|\[\[|\]\]",
                 chunk,
             ):
                 yield (
@@ -322,7 +328,7 @@ def english_problems(a, refs, guard, plan=None):
     en = edu.english(a)
     yield from section_problems(en)
     for key, limit in (("title", C.TITLE), ("story_title", C.CARD)):
-        if not E.headline(a[key], guard, limit):
+        if not E.headline(a[key], guard, limit) or "[[" in a[key] or "]]" in a[key]:
             yield (
                 key,
                 "headline",
@@ -368,7 +374,12 @@ def english_problems(a, refs, guard, plan=None):
             source = cited[indices[i - 1]] if key == "key_facts" else combined
             changed = precision.unsupported(chunk, source)
             changed.extend(
-                precision.changed_names(chunk, source, plan["names"] if plan else ())
+                precision.changed_names(
+                    chunk,
+                    source,
+                    plan["names"] if plan else (),
+                    headline=key in {"title", "story_title"},
+                )
             )
             if changed and not unsupported:
                 yield key, "changed_literal", f"Item {i} changes the original forms {changed}. Use the exact original spelling, date, number, sign and unit or omit an unsupported claim."
@@ -416,8 +427,15 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
     for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 5:
             break
+        instructions = EDIT
+        if attempt >= 2:
+            instructions += (
+                "\nThe prior repair did not resolve the listed problems. Replace the affected "
+                "sentences completely. Use plain sentence case. Put exact details in the right "
+                "places with the provided markers and avoid boilerplate and direct quotations."
+            )
         output = gen.ask(
-            EDIT,
+            instructions,
             dict(
                 draft=draft,
                 references=[
@@ -426,6 +444,9 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
                 ],
                 source_plan=plan,
                 omitted_by_draft=precision.omissions(plan, draft),
+                literal_markers={
+                    f"[[D{i}]]": v for i, v in enumerate(precision.anchors(plan))
+                },
                 topic=row["title"],
                 previous=previous,
                 problems=problems,
@@ -437,6 +458,7 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
             **(previous or {}),
             **{key: output[key] for key in schema["properties"]},
         }
+        edit = precision.restore(edit, plan, refs)
         article = build(row, edit, refs, score, topic)
         faults = list(english_problems(article, refs, guard, plan))
         if not faults:
@@ -632,9 +654,10 @@ def translate(gen, en, locked=()):
             draft[key] = [part(s) for s in value]
         else:
             draft[key] = "\n\n".join(part(s) for s in paragraphs(value))
+    marked, markers = precision.protected_translation(en, locked)
     fields = edu.LOCALIZATION_SCHEMA["properties"]
     corrections = {}
-    for attempt in range(3):
+    for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 4:
             break
         output = gen.ask(
@@ -644,11 +667,13 @@ def translate(gen, en, locked=()):
                 translation=draft,
                 repair=corrections,
                 protected=list(locked),
+                marked_english=marked,
+                markers=markers,
                 return_only=list(fields),
             ),
             edu.obj(fields),
         )
-        draft.update({key: output[key] for key in fields})
+        draft.update({key: precision.unprotect(output[key], markers) for key in fields})
         corrections = {}
         for key, value in en.items():
             try:
@@ -684,7 +709,8 @@ def translate(gen, en, locked=()):
         if not corrections:
             edu.validate_translation(en, draft)
             return draft
-        if attempt < 2:
+        print("STUDY HINDI", attempt + 1, "repair", ",".join(sorted(corrections)))
+        if attempt < C.ATTEMPTS:
             gen.stats["hindi_retry"] += 1
             fields = {
                 key: edu.LOCALIZATION_SCHEMA["properties"][key] for key in corrections
@@ -818,7 +844,10 @@ def prepare(row, raw, gen, prior, resolve, research):
                 gen.stats["quiz_retry"] += 1
                 if gen.remaining < 2 or gen.expired():
                     raise ValueError("quiz")
-                quiz = gen.quiz(a)
+                try:
+                    quiz = gen.quiz(a)
+                except edu.ValidationError as exc:
+                    raise ValueError("quiz") from exc
             need(quiz, "quiz")
             article = finalize(a, refs, hi, quiz, guard, prior, facts, resolve)
             article["quality_report"]["checks"]["exact_details"] = True
@@ -847,6 +876,8 @@ def prepare(row, raw, gen, prior, resolve, research):
                 else "invalid_generation"
             )
             gen.stats[issue] += 1
+            if issue in {"language", "quiz"}:
+                return held(issue), private
             if issue != "editorial_review":
                 feedback = [issue]
             if issue == "unique":

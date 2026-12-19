@@ -99,6 +99,8 @@ def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,), plan=None):
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
     def ask(prompt, data, schema):
+        if prompt.startswith(study.EDIT):
+            prompt = study.EDIT
         if prompt == study.precision.PLAN:
             goal = plan if plan is not None else dict(PLAN, context_source=len(extra))
             primary = {value: key for key, value in data["primary"].items()}
