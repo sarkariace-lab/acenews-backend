@@ -16,13 +16,13 @@ WRITE = """You are the English education writer at AceNews. Turn the supplied un
 fact notes into an original exam explainer. Do not repeat their phrasing. Use plain English.
 Preserve the scope, source, time, certainty, units and subjects of every claim.
 Do not invent dates or claims. Explain the mechanism with concrete examples from the notes.
-Start each field on a new line using the following labels, in order.
+This is a draft for expansion. Limit each field to 35 words. Start each field on a new line, in order.
 Title: a news headline in sentence case
 Card: a shorter alternative headline
-Summary: a self-contained 55 word summary explaining the event, location and significance
-Body: a 60 word paragraph about the people or institutions affected
-Mechanism: a 60 word paragraph explaining how and why this happens
-Impact: a 60 word paragraph about the implications and limits of the evidence
+Summary: two sentences on the event and why it matters
+Body: two sentences about the people or institutions affected
+Mechanism: two sentences explaining how and why this happens
+Impact: two sentences on consequences and limits
 Event: the specific decision, change or reported finding
 Background: the context the reader needs
 Significance: why this matters
@@ -94,7 +94,7 @@ class AceBrain(edu.Generator):
 
     def draft(self, facts, context=()):
         notes = list(facts["what"])
-        for ref in context:
+        for ref in context[:1]:
             try:
                 extra = self._infer(NOTES, ref["text"], 220)
                 checked = parse_notes(extra, ref["text"], E.Guard("", ref["text"]))
@@ -104,9 +104,20 @@ class AceBrain(edu.Generator):
                 )
             except ValueError:
                 continue
-        draft = self._infer(WRITE, notes, 1050)
-        if not all(
-            k in draft for k in ("Title:", "Summary:", "Body:", "Fact:", "Revise:")
+        for instruction in (
+            WRITE,
+            WRITE + "\nUse a single short sentence per field. Limit each to 16 words.",
         ):
-            raise ValueError("incomplete_generation")
-        return draft
+            try:
+                draft = self._infer(instruction, notes, 1050)
+            except ValueError as exc:
+                if str(exc) != "incomplete_generation":
+                    raise
+            else:
+                if all(
+                    k in draft
+                    for k in ("Title:", "Summary:", "Body:", "Fact:", "Revise:")
+                ):
+                    return draft
+            self.stats["incomplete_draft"] += 1
+        raise ValueError("incomplete_generation")

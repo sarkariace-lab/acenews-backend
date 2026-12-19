@@ -15,7 +15,15 @@ NOTES = """- Six river sampling stations for villages
 - March review finds 79 usable readings
 - Invalid claim of 93 sites"""
 DRAFT = "Title: Village water checks\nSummary: Weekly sampling.\nBody: River monitoring.\nFact: March review.\nRevise: Which month?"
-REVIEW = dict(approved=True, problems=[], fact_checks=[True] * 3)
+REF = dict(
+    label="World Bank",
+    url="https://documents.worldbank.org/curated/en/12",
+    date="2025",
+    text="Sampling at six public stations provided a baseline for the laboratory.",
+)
+REVIEW = dict(
+    approved=True, context_supported=True, problems=[], fact_checks=[True] * 3
+)
 EDIT = dict(
     title="Six river stations to monitor remote villages",
     story_title="Village water checks get six stations",
@@ -31,7 +39,7 @@ EDIT = dict(
     exam_relevance="Distinguish monitoring from treatment. Testing can detect a problem in the supply, whereas removing the contaminant requires a separate intervention at the source.",
     evidence=[
         dict(fact="The laboratory accepted 79 readings in March.", source=0),
-        dict(fact="The village sampling programme covers six stations.", source=0),
+        dict(fact="The village sampling programme covers six stations.", source=1),
         dict(
             fact="Monthly reports give way to alerts after unsafe readings.", source=0
         ),
@@ -70,15 +78,19 @@ HI = dict(
 )
 
 
-def run(edit=None, hi=None, review=None, quiz=True, extra=()):
+def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,)):
     g = A.AceBrain(
         None,
-        infer=Mock(side_effect=[NOTES, *([NOTES] * len(extra)), DRAFT]),
+        infer=Mock(side_effect=[NOTES, *([NOTES] * min(1, len(extra))), DRAFT]),
         translator=Mock(),
     )
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
     def ask(prompt, data, schema):
+        if prompt == study.HINDI and isinstance(hi, list):
+            return deepcopy(hi.pop(0))
+        if prompt == study.EDIT and isinstance(edit, list):
+            return deepcopy(edit.pop(0))
         return deepcopy(
             {
                 study.EDIT: EDIT if edit is None else edit,
@@ -114,7 +126,7 @@ def run(edit=None, hi=None, review=None, quiz=True, extra=()):
         {**ROW, "category": "Economy", "title": TITLE + " under budget scheme"},
         SOURCE,
         g,
-        research=Mock(lookup=Mock(return_value=extra)) if extra else None,
+        research=Mock(for_story=Mock(return_value=extra)) if extra else None,
         resolve=lambda a: M.legacy(M.generated("general", "mock")),
     )
     return g, a, p
@@ -128,7 +140,9 @@ def test_news_uses_only_notes_then_translation_then_audit():
     )
     assert (
         gen.infer.call_args_list[0].args[1] == SOURCE
-        and gen.infer.call_args_list[1].args[1] == p["facts"]["what"]
+        and gen.infer.call_args_list[1].args[1] == REF["text"]
+        and gen.infer.call_args_list[-1].args[1][: len(p["facts"]["what"])]
+        == p["facts"]["what"]
     )
     assert "93" not in str(p) and LEDE not in str(a) and TITLE not in str(a)
     assert gen.ask.call_args_list[0].args[1]["draft"] == DRAFT
@@ -164,6 +178,7 @@ def test_news_uses_only_notes_then_translation_then_audit():
             )
         ),
         dict(review=dict(REVIEW, approved=False)),
+        dict(review=dict(REVIEW, context_supported=False)),
         dict(review=dict(REVIEW, fact_checks=[True, False, True])),
         dict(review=dict(REVIEW, problems=["overgeneralized survey"])),
         dict(quiz=False),
@@ -191,8 +206,12 @@ def test_rejected_story_does_not_consume_document_id(monkeypatch):
     monkeypatch.setenv("ACENEWS_PUBLISH", "1")
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
-    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
-    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = (
+        []
+    )
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = (
+        []
+    )
     job = publication.Run(db, Mock(remaining=10))
     monkeypatch.setattr(
         publication, "generate", lambda *a, **kw: (P.held("network"), {})
@@ -257,8 +276,12 @@ def test_no_phantom_success_on_empty_feeds(monkeypatch):
     monkeypatch.setattr(news, "GEMINI_API_KEY", "fixture")
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
-    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
-    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = (
+        []
+    )
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = (
+        []
+    )
     monkeypatch.setattr(news, "initialize_firebase", lambda: db)
     monkeypatch.setattr(news, "RSS_SOURCES", [])
     save = Mock()
@@ -434,3 +457,75 @@ def test_daily_selection_cannot_mix_legacy_or_unreviewed_stories():
     ):
         with pytest.raises(ValueError, match="unreviewed_edition"):
             study.validate_edition([reviewed, bad])
+
+
+def test_repair_regression_keeps_valid_fields_and_corrects_multiple_issues(capsys):
+    bad = dict(EDIT, brief="Too short.", paragraphs=[LEDE], revision=[])
+    repair = {k: EDIT[k] for k in ["brief", "paragraphs", "revision"]}
+    repair["title"] = "Ignore this unrequested field"
+    g, article, _ = run(edit=[bad, repair])
+    assert article["status"] == "published" and article["title"] == EDIT["title"]
+    prompt, data, schema = g.ask.call_args_list[1].args
+    expected = {"brief", "paragraphs", "revision"}
+    assert prompt == study.EDIT
+    assert set(schema["properties"]) == set(data["problems"]) == expected
+    assert set(data["return_only"]) == expected
+    assert g.stats["source_overlap"] == g.stats["short_body"] == 1
+    assert g.stats["section_repairs"] == g.stats["english_ready"] == 1
+    assert LEDE not in capsys.readouterr().out
+
+
+def test_missing_second_source_stops_before_drafting():
+    g, held, _ = run(extra=())
+    assert held["quality_report"]["reasons"] == ["no_second_source"]
+    assert not g.ask.called and g.infer.call_count == 1 and not g.quiz.called
+
+
+def test_context_must_be_used_and_independent():
+    edit = dict(EDIT, evidence=[dict(item, source=0) for item in EDIT["evidence"]])
+    g, held, _ = run(edit=edit)
+    assert held["status"] == "held" and not g.translator.translate.called
+    for ref in (
+        dict(REF, label=ROW["source"]),
+        dict(REF, url="https://other.example.org/news"),
+    ):
+        _, held, _ = run(extra=[ref])
+        assert held["status"] == "held"
+    _, article, _ = run()
+    article["fact_source_ids"] = [0, 0, 0]
+    with pytest.raises(ValueError, match="references"):
+        study.validate_saved(article)
+    article["evidence_sources"].pop()
+    with pytest.raises(ValueError, match="references"):
+        study.validate_saved(article)
+
+
+def test_save_verifies_second_source_provenance(monkeypatch):
+    _, article, private = run()
+    article["evidence_sources"][1]["url"] = "https://unretrieved.example.com/item"
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    db = Mock()
+    with pytest.raises(ValueError, match="unretrieved_source"):
+        publication.commit_selected(
+            db, [dict(article, _private=private, _quality_pass=True)]
+        )
+    db.transaction.assert_not_called()
+
+
+def test_repair_alignment_in_hindi_leaves_approved_paragraphs_untouched():
+    broken = deepcopy(HI)
+    broken["key_facts"][0] = broken["key_facts"][0].replace("79", "91")
+    g, article, _ = run(hi=[broken, dict(key_facts=HI["key_facts"], content="discard")])
+    assert article["status"] == "published" and g.stats["hindi_retry"] == 1
+    assert g.ask.call_args_list[2].args[1]["return_only"] == ["key_facts"]
+    assert article["localizations"]["hi"] == HI
+
+
+def test_truncated_planning_draft_is_retried_once():
+    g = A.AceBrain(
+        None,
+        infer=Mock(side_effect=[ValueError("incomplete_generation"), DRAFT]),
+        translator=Mock(),
+    )
+    assert g.draft({"what": ["field notes"]}) == DRAFT
+    assert g.infer.call_count == 2 and g.stats["incomplete_draft"] == 1

@@ -149,6 +149,17 @@ def save(db, uid, data, private, version=None, questions=()):
 
         if data.get("content_version") != VERSION or not validate_saved(data):
             raise ValueError("incomplete_study_edition")
+        retrieved = {
+            item["url"] for item in private.get("research", []) if item.get("sha256")
+        }
+        if (
+            data["link"] != private["link"]
+            or data["source"] != private["source"]
+            or any(
+                item["url"] not in retrieved for item in data["evidence_sources"][1:]
+            )
+        ):
+            raise ValueError("unretrieved_source")
         for source in data["evidence_sources"]:
             blocks.update(keys(source["url"], source["label"]))
 

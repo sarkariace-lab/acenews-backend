@@ -144,7 +144,7 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
         )
         if isinstance(gen, AceBrain):
             if getattr(gen, "research", None) is None:
-                gen.research = Research(blocks)
+                gen.research = Research(blocks, crawl)
             opts["research"] = gen.research
         data, private = P.process(row, raw, gen, prior, stored=stored, **opts)
         if data["status"] == "published":
@@ -179,12 +179,17 @@ class Run:
         self.gen = gen
         self.blocks = S.blocklist(db)
         self.crawl = crawler(self.blocks)
+        if isinstance(gen, AceBrain):
+            gen.research = Research(self.blocks, self.crawl)
         self.prior = S.prior_articles(db)
         self.seen = set(self.prior)
         self.apply = os.getenv("ACENEWS_PUBLISH") == "1"
 
     def feeds(self, name):
-        rows = list(entries(self.crawl, registry()[name], self.blocks))
+        source = registry()[name]
+        rows = list(entries(self.crawl, source, self.blocks))
+        if isinstance(self.gen, AceBrain) and source["fetch_mode"] == "full_text":
+            self.gen.research.index(rows)
         self.seen.update(
             S.existing_articles(
                 self.db, (row["id"] for row in rows if row["id"] not in self.seen)

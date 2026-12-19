@@ -6,11 +6,11 @@ from urllib.parse import urlencode, urlsplit
 import requests
 from bs4 import BeautifulSoup
 from . import config as C, editor as E, storage as S
-from .fetch import Crawler, canonical, clean
+from .fetch import Crawler, canonical, clean, page_text
 
 HOSTS = {"search.worldbank.org", "api.crossref.org"}
 STOP = set(
-    "about after against amid before could during first from have into latest more news over says their these this through under which will with world year years what when where that".split()
+    "about after against amid before could during first from have into latest more news over says their these this through under which will with world year years what when where that report reports said also people only many been other should would most they them such including following".split()
 )
 
 
@@ -84,13 +84,118 @@ def results(crawl, terms, science):
             )
 
 
+def site(url):
+    """Group subdomains and known publisher aliases in our source registry."""
+    host = urlsplit(canonical(url)).hostname.rstrip(".")
+    labels = host.split(".")
+    suffix = ".".join(labels[-2:])
+    domain = (
+        ".".join(labels[-3:])
+        if suffix in {"co.in", "org.in", "gov.in", "co.uk"}
+        else suffix
+    )
+    return {"bbc.co.uk": "bbc.com"}.get(domain, domain)
+
+
+def independent(left, right):
+    return S.source_group(left["label"]) != S.source_group(right["label"]) and site(
+        left["url"]
+    ) != site(right["url"])
+
+
+def reprint(first, second):
+    """Overlapping five-word sequences catch reposts even when a story is abridged."""
+
+    def sequences(text):
+        tokens = E.norm(text).split()
+        return {tuple(tokens[i : i + 5]) for i in range(len(tokens) - 4)}
+
+    a, b = sequences(first), sequences(second)
+    return bool(a and b and len(a & b) >= 0.45 * min(len(a), len(b)))
+
+
 class Research:
-    def __init__(self, blocks):
+    def __init__(self, blocks, news_crawl=None):
+        self.news_crawl = news_crawl
+        self.news = []
         self.blocks = blocks
         self.crawl = Crawler(
             HOSTS, lambda u: S.blocked(blocks, u, urlsplit(u).hostname)
         )
         self.cache = {}
+
+    def index(self, rows):
+        # Index every permitted full-text feed before deduplication and selection.
+        for row in rows:
+            headline = set(keywords(row["title"], []))
+            summary = set(E.norm(row.get("rss_summary", "")).split())
+            self.news.append((row, headline, summary))
+
+    def related(self, primary, terms, raw):
+        if not self.news_crawl or len(terms) < 2:
+            return
+        ranked = []
+        anchors = set(terms[:2])
+        for row, title, summary in self.news:
+            ref = dict(label=row["source"], url=row["link"], date=row["date"])
+            matched = set(terms) & (title | summary)
+            when = row.get("datetime")
+            if (
+                not ref["date"]
+                or not when
+                or not 0 <= (date.today() - when.date()).days <= 3
+                or not independent(primary, ref)
+                or S.blocked(self.blocks, ref["url"], ref["label"])
+                or not title & set(terms)
+                or len(matched) < 2
+                or not anchors & matched
+                or (len(matched) == 2 and not anchors <= matched)
+            ):
+                continue
+            ref["date"] = when.date().isoformat()
+            ranked.append((len(matched) + len(title & set(terms)), ref))
+        for _, ref in sorted(ranked, key=lambda pair: -pair[0])[:3]:
+            try:
+                resp = self.news_crawl.get(ref["url"])
+                # Avoid mistaking cross-site redirects for independent reporting.
+                if site(resp.url) != site(ref["url"]):
+                    continue
+                text = page_text(resp.text)
+            except (ValueError, requests.RequestException):
+                continue
+            if len(text) > 3600:
+                end = max(text.rfind(mark, 0, 3600) for mark in (". ", "? ", "! "))
+                text = text[: end + 1]
+            matches = set(terms) & set(E.norm(text).split())
+            if (
+                len(text.split()) < 35
+                or len(matches) < 2
+                or not matches & anchors
+                or reprint(raw, text)
+            ):
+                continue
+            yield dict(ref, text=text)
+            return
+
+    def for_story(self, row, raw, notes, topic):
+        """Retrieve on-topic leads. Only the subsequent citation audit can accept them."""
+        primary = dict(label=row["source"], url=row["link"])
+        title = row["title"]
+        chosen = list(self.related(primary, keywords(title, notes), raw))
+        science = topic in {"science", "environment", "sports", "defence"}
+        for kind in (topic, "economy" if science else "science"):
+            for ref in self.lookup(title, notes, kind):
+                if (
+                    independent(primary, ref)
+                    and not reprint(raw, ref["text"])
+                    and all(not reprint(old["text"], ref["text"]) for old in chosen)
+                ):
+                    chosen.append(ref)
+                    if len(chosen) == 2:
+                        return chosen
+            if chosen:
+                break
+        return chosen
 
     def lookup(self, title, notes, topic):
         terms = keywords(title, notes)

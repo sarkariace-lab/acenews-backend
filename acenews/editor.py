@@ -108,22 +108,30 @@ class Guard:
         for q in self.quotes:
             self.quoted_triples.update(runs(q.split(), 3))
 
-    def ok(self, s):
+    def conflict(self, s):
+        """Return a short span of the candidate to revise. Never log this text."""
         txt = " " + norm(s) + " "
-        if any(" " + q + " " in txt for q in [*self.titles, *self.quotes] if q):
-            return False
+        for phrase in [*self.titles, *self.quotes]:
+            if phrase and " " + phrase + " " in txt:
+                return phrase[:85]
         for tokens in sentences(s):
-            target=tuple(w.casefold() for w in tokens)
+            target = tuple(w.casefold() for w in tokens)
             for original in self.sentences:
-                limit=max(C.SENTENCE_EDITS,int((1-C.SENTENCE_SIMILARITY)*max(len(original),len(target))))
-                if abs(len(original)-len(target))<=limit and Levenshtein.distance(original,target,score_cutoff=limit)<=limit:
-                    return False
+                limit = max(C.SENTENCE_EDITS, int((1-C.SENTENCE_SIMILARITY)*max(len(original),len(target))))
+                if abs(len(original)-len(target)) <= limit and Levenshtein.distance(original,target,score_cutoff=limit) <= limit:
+                    return " ".join(target[:8])
         seq = txt.split()
-        if any(g in self.quoted_triples for g in runs(seq, 3)):
-            return False
-        return not any(g in self.bad for g in runs(seq, 5)) and sum(
-            g in self.four for g in runs(seq, 4)
-        ) <= C.OVERLAP * max(0, len(seq) - 3)
+        for size, index in ((3,self.quoted_triples),(5,self.bad)):
+            for group in runs(seq,size):
+                if group in index:
+                    return " ".join(group)
+        matches = [g for g in runs(seq,4) if g in self.four]
+        if len(matches) > C.OVERLAP * max(0,len(seq)-3):
+            return " ".join(matches[0])
+        return None
+
+    def ok(self, s):
+        return self.conflict(s) is None
 
 
 def headline(s, guard, limit):
