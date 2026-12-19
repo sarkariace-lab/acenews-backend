@@ -123,7 +123,7 @@ def evidence(crawl, row, blocks):
             if "<p" in row["source_text"]
             else row["source_text"]
         )
-    return page_text(crawl.get(row["link"]).text)
+    return page_text(crawl.get(row["link"]).text, row.setdefault("_headings", []))
 
 
 def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):

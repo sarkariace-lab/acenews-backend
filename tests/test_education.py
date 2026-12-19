@@ -186,9 +186,9 @@ class EducationTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):publish(db,ref,self.a,g)
         self.assertEqual(db.data[ref.path]['title'],'Concurrent edit');self.assertNotIn('quiz_status',db.data[ref.path])
     def test_same_pipeline_entrypoint(self):
-        from pathlib import Path
-        source=Path('current_affairs.py').read_text()
-        self.assertIn('status = publish(db, document_ref, firestore_data, generator)',source)
-        self.assertIn('request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY)',source)
+        from current_affairs import save_articles_to_firestore
+        with patch.dict("os.environ", {"ACENEWS_PUBLISH":"1"}):
+            with self.assertRaisesRegex(ValueError, "missing_quality_report"):
+                save_articles_to_firestore(DB(), [{"title": "raw feed row"}])
 
 if __name__=='__main__':unittest.main()

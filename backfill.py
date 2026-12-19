@@ -1,13 +1,13 @@
 """Compatibility wrapper for the old education-repair CLI."""
 
 from backfill_compliance import run as reprocess
-from education import Generator
+from acenews.acebrain import AceBrain
 
 
 def run(db, request, enabled, limit=5, after="", apply=False):
     return reprocess(
         db,
-        Generator(request, enabled),
+        AceBrain(request, enabled),
         limit,
         apply,
         after,

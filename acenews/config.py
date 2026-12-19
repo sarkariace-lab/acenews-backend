@@ -19,6 +19,9 @@ def patterns(key, items):
 
 
 SIMILARITY = setting("headline_similarity", 70)
+SENTENCE_SIMILARITY = setting("sentence_similarity",0.72)
+SENTENCE_EDITS = setting("sentence_edits",3)
+SENTENCE_WORDS = setting("sentence_words",7)
 OVERLAP = setting("fourgram_fraction", 0.15)
 REPEAT = setting("section_overlap", 0.60)
 DUPLICATE = setting("duplicate_similarity", 84)

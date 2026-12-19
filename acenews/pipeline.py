@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from . import config as C, editor as E, media as M
 import education as edu
+from .acebrain import AceBrain
 from image_client import resolve_article_image
 
 BODY = edu.obj(
@@ -139,7 +140,14 @@ def publish_gate(article):
         "overlap": bool(guard and all(guard.ok(s) for s in texts)),
         "clean": all(E.safe(s) for s in texts),
         "brief": E.brief_ok(a.get("brief")),
-        "facts": E.facts_ok(f),
+        "facts": E.facts_ok(f)
+        and (score < C.HERO or len({E.norm(x) for x in f["what"]}) >= C.MIN_FACTS),
+        "added_value": score < C.HERO
+        or bool(
+            a.get("content")
+            and E.grounded(a["content"], f)
+            and len(E.words(a["content"])) >= C.MIN_BRIEF
+        ),
         "distinct_sections": distinct(a),
         "quiz": (a.get("quiz") is None and not a.get("has_quiz"))
         or (relevant and valid_quiz(a)),
@@ -178,8 +186,12 @@ def held(reason):
 
 def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None):
     title = row["title"]
-    guard = E.Guard(title, raw)
-    facts = stored if stored and E.facts_ok(stored) else E.extract(gen, raw, title)
+    guard = E.Guard(title, raw + "\n" + (row.get("rss_summary") or ""), row.get("_headings", ()))
+    brain = isinstance(gen, AceBrain)
+    if brain:
+        facts = gen.extract(raw, guard)
+    else:
+        facts = stored if stored and E.facts_ok(stored) else E.extract(gen, raw, title)
     private = dict(
         source=row["source"],
         link=row["link"],
@@ -216,10 +228,13 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
         content_version="facts_v1",
         language="en",
     )
+    if brain:
+        base.update(content_version="acebrain_news_v1", explanation_mode="acebrain",
+                    writer_model="Qwen2.5-1.5B-Instruct", translation_model="IndicTrans2-en-hi-200M")
     last = held("writing")
     for i in range(C.ATTEMPTS):
         try:
-            d = gen.ask(
+            d = gen.draft(facts, i) if brain else gen.ask(
                 E.WRITE
                 + " Provide content as a standalone explanatory paragraph using additional facts and connections beyond the brief. Never concatenate study sections. Do not repeat its details in any section. If there is insufficient material, use an empty string."
                 + f" Headline <= {C.TITLE} characters. Story title <= {C.CARD} characters."
@@ -229,10 +244,12 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
             )
             for k, limit in (("title", C.TITLE), ("story_title", C.CARD)):
                 if not E.headline(d.get(k), guard, limit):
-                    if i == C.ATTEMPTS - 1:
+                    if not brain and i == C.ATTEMPTS - 1:
                         d[k] = E.template(facts, guard, limit)
                     if not E.headline(d.get(k), guard, limit):
                         raise ValueError("headline")
+            if brain:
+                d["key_facts"] = [v for v in d["key_facts"] if guard.ok(v)]
             a = {
                 **base,
                 **{k: d[k] for k in ("title", "brief", "story_title")},
@@ -249,6 +266,9 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
                 E.grounded(a[k], facts) for k in ("title", "story_title", "brief")
             ):
                 raise ValueError("grounded")
+            if brain and (not a["content"] or len(E.words(a["content"])) < C.MIN_BRIEF
+                          or not a["content"].endswith((".", "!", "?"))):
+                raise ValueError("insufficient_body")
             if not a["content"] and a["hero_eligible"]:
                 raise ValueError("insufficient_body")
             a["reading_time_minutes"] = max(1, (len(a["content"].split()) + 199) // 200)
@@ -308,6 +328,9 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
             if "unique" in report["reasons"]:
                 break
         except (KeyError, ValueError, TypeError, AttributeError, IndexError) as e:
+            if brain:
+                gen.stats[str(e) if str(e) in {"insufficient_body", "editorial_review", "back_translation",
+                          "language", "headline", "brief", "overlap", "grounded"} else "invalid_draft"] += 1
             last = held(
                 str(e)
                 if str(e)
@@ -318,6 +341,9 @@ def process(row, raw, gen, prior=(), resolve=resolve_article_image, stored=None)
                     "language",
                     "grounded",
                     "insufficient_body",
+                    "editorial_review",
+                    "back_translation",
+                    "incomplete_generation",
                 }
                 else "invalid_generation"
             )

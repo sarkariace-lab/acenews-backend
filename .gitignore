@@ -27,3 +27,4 @@ image-repair-*.json
 .ruff_cache/
 *.jsonl
 *.cursor
+.models/

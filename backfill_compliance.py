@@ -4,7 +4,8 @@ import argparse, json, os
 from collections import Counter
 from pathlib import Path
 from acenews import publication as P, storage as S, media as M, editor as E
-from education import Generator, Unavailable
+from education import Unavailable
+from acenews.acebrain import AceBrain
 from current_affairs import request_gemini_with_fallback, GEMINI_API_KEY
 
 
@@ -129,7 +130,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     run(
         S.database(),
-        Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY)),
+        AceBrain(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY)),
         a.limit,
         a.apply,
         a.after,

@@ -45,3 +45,21 @@ def test_score():
 
 def test_local_arrests_are_not_hero_material():
     assert score("Seven arrested in a local dispute near a bank")[0] < C.EXAM
+
+
+def test_actual_page_headline_and_trimmed_quotes():
+    guard = Guard(
+        "Short feed descriptor",
+        "A participant said “the whole valley will remain dry until May”.",
+        ["Water shortage affects entire valley"],
+    )
+    assert not headline("Entire valley affected by water shortage", guard, 90)
+    assert not guard.ok("The reservoirs will remain dry this month.")
+
+
+def test_standalone_missing_model_is_held(monkeypatch):
+    import current_affairs
+
+    monkeypatch.setattr(current_affairs, "GEMINI_API_KEY", "")
+    held = current_affairs.process_article({"title": TITLE, "rss_summary": RAW})
+    assert held["status"] == "held" and "title" not in held and RAW not in str(held)

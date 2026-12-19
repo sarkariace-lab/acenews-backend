@@ -39,7 +39,7 @@ def test_fallback_and_bad_quiz():
         title=row["title"],
         story_title=row["title"],
         brief="Ocean Institute recorded 82 passes in its June examinations.",
-        content="Research focused on restoring reef habitats.",
+        content="Research focused on restoring damaged reef habitats along the coast.",
     )
     gen.ask.side_effect = [f, d.copy(), d.copy(), d.copy()]
     gen.translate.return_value = dict(

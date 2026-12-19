@@ -4441,218 +4441,26 @@ def get_reading_time_minutes(
 # PROCESS ARTICLE
 # ============================================================
 
-def process_article(
-    article
-):
-
-    title = article[
-        "title"
-    ]
-
-    link = article[
-        "link"
-    ]
-
-    source = article[
-        "source"
-    ]
-
-    rss_summary = article.get(
-        "rss_summary",
-        ""
-    )
-
-    print(
-        "Deep-processing:",
-        title[:120]
-    )
-
-    preliminary_category = categorize_article(
-        title,
-        rss_summary,
-        source
-    )
-
-    relevance_score = exam_relevance_score(
-        title,
-        rss_summary,
-        source,
-        preliminary_category
-    )
-
-    brief = get_article_brief(
-        link,
-        title,
-        rss_summary,
-        source
-    )
-
-    category = categorize_article(
-        title,
-        brief,
-        source
-    )
-
-    relevance_score = max(
-        relevance_score,
-        exam_relevance_score(
-            title,
-            brief,
-            source,
-            category
-        )
-    )
-
-    source_material = get_magazine_content(
-        link,
-        brief
-    )
-
-    deep = generate_deep_explanation(
-        title,
-        source,
-        category,
-        brief,
-        source_material
-    )
-
-    deep = normalize_deep_payload(
-        deep,
-        brief
-    )
-
-    if not deep:
-
-        deep = {
-            "source_sufficient": False,
-            "brief": brief,
-            "what_happened": "",
-            "background": "",
-            "key_facts": [],
-            "why_it_matters": "",
-            "exam_relevance": "",
-            "revision_points": [],
-            "explanation_mode": "failed",
-        }
-
-    final_brief = clean_text(
-        deep.get(
-            "brief",
-            ""
-        )
-        or brief
-    )
-
-    content = compose_deep_content(
-        deep
-    )
-
-    processed = {
-
-        "title": title,
-
-        "source": source,
-
-        "date": article[
-            "date"
-        ],
-
-        "datetime": parse_date(
-            article[
-                "date"
-            ]
-        ),
-
-        "category": category,
-
-        "brief": final_brief,
-
-        "content": content,
-
-        "link": link,
-
-        "what_happened": deep.get(
-            "what_happened",
-            ""
-        ),
-
-        "background": deep.get(
-            "background",
-            ""
-        ),
-
-        "key_facts": deep.get(
-            "key_facts",
-            []
-        ),
-
-        "why_it_matters": deep.get(
-            "why_it_matters",
-            ""
-        ),
-
-        "exam_relevance": deep.get(
-            "exam_relevance",
-            ""
-        ),
-
-        "revision_points": deep.get(
-            "revision_points",
-            []
-        ),
-
-        "source_sufficient": bool(
-            deep.get(
-                "source_sufficient",
-                False
-            )
-        ),
-
-        "explanation_mode": deep.get(
-            "explanation_mode",
-            "unknown"
-        ),
-
-        "exam_relevance_score":
-            relevance_score,
-
-        "image_url": "",
-
-        "image_credit": "",
-
-        "image_source_url": "",
-
-        "reading_time_minutes":
-            get_reading_time_minutes(
-                content
-            ),
-    }
-
-    passed, quality_score, reasons = (
-        quality_gate(
-            processed
-        )
-    )
-
-    processed[
-        "quality_score"
-    ] = quality_score
-
-    processed[
-        "_quality_pass"
-    ] = passed
-
-    processed[
-        "_reject_reasons"
-    ] = reasons
-
-    if passed:
-
-        image_data = get_magazine_image(processed)
-
-        processed.update(image_data)
-
-    return processed
+def process_article(article, run=None):
+    """Compatibility entry point for processing NEW articles without copying source prose."""
+    from acenews.publication import Run
+    from acenews.pipeline import held
+    from education import Unavailable
+    from acenews.acebrain import AceBrain
+    if run is None:
+        if not GEMINI_API_KEY or not DEEP_AI_ENABLED:
+            return {**held("generation_unavailable"), "_quality_pass":False,
+                    "_reject_reasons":["generation_unavailable"]}
+        run = Run(initialize_firebase(),AceBrain(request_gemini_with_fallback))
+    candidate = dict(article)
+    candidate.setdefault("id", create_document_id(candidate))
+    candidate.setdefault("datetime", parse_date(candidate.get("date")))
+    try:
+        return run.process(candidate)
+    except Unavailable:
+        # A provider outage is not a reason to publish an extract or overwrite a record.
+        return {**held("generation_unavailable"), "_quality_pass":False,
+                "_reject_reasons":["generation_unavailable"]}
 
 
 # ============================================================
@@ -5548,231 +5356,11 @@ def create_document_id(
 # FIRESTORE STORAGE
 # ============================================================
 
-def save_articles_to_firestore(
-    db,
-    articles
-):
+def save_articles_to_firestore(db, articles):
+    """Compatibility entry point. Never upload unreviewed source rows."""
+    from acenews.publication import commit_selected
+    commit_selected(db, articles)
 
-    print()
-    print("=" * 80)
-    print("SAVING ARTICLES TO FIRESTORE")
-    print("=" * 80)
-
-    if not articles:
-
-        print(
-            "No articles to save."
-        )
-
-        return
-
-    collection_ref = db.collection(
-        FIRESTORE_COLLECTION
-    )
-
-    from education import Generator, publish
-    import logging
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    generator = Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
-    total_saved = 0
-    ready_count = 0
-
-    for article in articles:
-
-        document_id = create_document_id(
-            article
-        )
-
-        document_ref = collection_ref.document(
-            document_id
-        )
-
-        # ----------------------------------------------------
-        # Firestore data
-        # ----------------------------------------------------
-
-        firestore_data = {
-
-            "title": article.get(
-                "title",
-                ""
-            ),
-
-            "source": article.get(
-                "source",
-                ""
-            ),
-
-            "date": article.get(
-                "date",
-                ""
-            ),
-
-            "category": article.get(
-                "category",
-                "National"
-            ),
-
-            "brief": article.get(
-                "brief",
-                ""
-            ),
-
-            "content": article.get(
-                "content",
-                article.get(
-                    "brief",
-                    ""
-                )
-            ),
-
-            "image_url": article.get(
-                "image_url",
-                ""
-            ),
-
-            "image_credit": article.get(
-                "image_credit",
-                ""
-            ),
-
-            "image_source_url": article.get(
-                "image_source_url",
-                ""
-            ),
-
-            "image_type": article.get(
-                "image_type", ""
-            ),
-
-            "image_label": article.get(
-                "image_label", ""
-            ),
-
-            "image_provider": article.get(
-                "image_provider", ""
-            ),
-
-            "image_license": article.get(
-                "image_license", ""
-            ),
-
-            "image_license_url": article.get(
-                "image_license_url", ""
-            ),
-
-            "reading_time_minutes": article.get(
-                "reading_time_minutes",
-                1
-            ),
-
-            "what_happened": article.get(
-                "what_happened",
-                ""
-            ),
-
-            "background": article.get(
-                "background",
-                ""
-            ),
-
-            "key_facts": article.get(
-                "key_facts",
-                []
-            ),
-
-            "why_it_matters": article.get(
-                "why_it_matters",
-                ""
-            ),
-
-            "exam_relevance": article.get(
-                "exam_relevance",
-                ""
-            ),
-
-            "revision_points": article.get(
-                "revision_points",
-                []
-            ),
-
-            "quality_score": article.get(
-                "quality_score",
-                0
-            ),
-
-            "exam_relevance_score": article.get(
-                "exam_relevance_score",
-                0
-            ),
-
-            "explanation_mode": article.get(
-                "explanation_mode",
-                ""
-            ),
-
-            "source_sufficient": article.get(
-                "source_sufficient",
-                False
-            ),
-
-            "content_version": "deep_current_affairs_v2",
-
-            "link": article.get(
-                "link",
-                ""
-            ),
-
-            "source_type": source_type(
-                article.get(
-                    "source",
-                    ""
-                )
-            ),
-
-            "updated_at": firestore.SERVER_TIMESTAMP,
-
-            "is_active": True,
-        }
-        # Persist the complete provenance and policy version. A definitive
-        # no_match removes legacy stock; a provider outage preserves old data.
-        from image_client import IMAGE_FIELDS
-        for key in (*IMAGE_FIELDS, "image_status", "image_reason"):
-            if key in article:
-                firestore_data[key] = article[key]
-        if not firestore_data.get("image_url") and article.get("image_status") != "no_match":
-            for key in list(firestore_data):
-                if key.startswith("image_") or key == "photo_id":
-                    firestore_data.pop(key, None)
-
-        status = publish(db, document_ref, firestore_data, generator)
-        if status != "concurrent_skipped":
-            total_saved += 1
-        if status == "ready":
-            ready_count += 1
-        print("Publication progress:", total_saved, "/", len(articles), "quiz:", status)
-
-    print("EDUCATION SUMMARY:", json.dumps(dict(generator.stats), sort_keys=True))
-
-    print()
-    print(
-        "TOTAL ARTICLES SAVED:",
-        total_saved
-    )
-
-    print(
-        "FIRESTORE COLLECTION:",
-        FIRESTORE_COLLECTION
-    )
-
-    print(
-        "Firestore upload completed successfully."
-    )
-
-
-# ============================================================
-# MAIN
-# ============================================================
 
 def main():
 
@@ -5791,7 +5379,7 @@ def main():
     print(
         "DEEP EXPLANATION:",
         (
-            "Gemini grounded"
+            "AceBrain Qwen -> IndicTrans2 -> Gemini review"
             if (
                 DEEP_AI_ENABLED
                 and GEMINI_API_KEY
@@ -5868,13 +5456,13 @@ def main():
     # INITIALIZE FIREBASE
     # ========================================================
 
-    # Keep the existing selection queue and the same Gemini transport.
+    # Keep the existing selection queue and use Gemini for review and optional quizzes.
     from acenews.publication import Run, commit_selected
-    from education import Generator
+    from acenews.acebrain import AceBrain
     db = initialize_firebase()
-    generation = Generator(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
+    generation = AceBrain(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
     if not GEMINI_API_KEY or not DEEP_AI_ENABLED:
-        return
+        raise RuntimeError("AceBrain editorial review not configured")
     run = Run(db, generation)
 
     all_articles = []
@@ -5991,9 +5579,9 @@ def main():
                 f"[{index}/{len(processing_queue)}]"
             )
 
-            if generation.remaining < 4:
+            if generation.remaining < 4 or generation.expired():
                 break
-            processed = run.process(article)
+            processed = process_article(article, run)
 
             if not processed.get(
                 "_quality_pass",
@@ -6451,6 +6039,9 @@ def main():
 
 
 
+    print("ACEBRAIN SUMMARY", dict(generation.stats))
+    if not processed_articles:
+        raise RuntimeError("Zero articles passed publication checks. See rejection counts.")
     if os.getenv("ACENEWS_PUBLISH", "0") != "1":
         print("DRY RUN: Firestore upload skipped.")
         return
@@ -6461,6 +6052,16 @@ def main():
     # ========================================================
 
     commit_selected(db, processed_articles)
+    for row in processed_articles:
+        if row.get("content_version") != "acebrain_news_v1":
+            continue
+        snap = db.collection(FIRESTORE_COLLECTION).document(row["id"]).get()
+        actual = snap.to_dict() or {}
+        if any(actual.get(k) != row.get(k) for k in (
+            "content_version", "title", "brief", "content", "localizations", "is_active", "status"
+        )):
+            raise RuntimeError("Firestore read-back mismatch")
+        print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
 
     # ========================================================
     # DISPLAY
@@ -6594,8 +6195,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.backfill:
         from backfill_compliance import run
-        from education import Generator
-        run(initialize_firebase(), Generator(request_gemini_with_fallback, bool(GEMINI_API_KEY)),
+        from acenews.acebrain import AceBrain
+        run(initialize_firebase(), AceBrain(request_gemini_with_fallback, bool(GEMINI_API_KEY)),
             args.limit, args.apply, args.after, "backfill-export.jsonl" if args.apply else None)
     else:
         main()

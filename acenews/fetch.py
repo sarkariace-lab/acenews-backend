@@ -32,8 +32,13 @@ def clean(text):
     ).strip()
 
 
-def page_text(html):
+def page_text(html, headings=None):
     soup = BeautifulSoup(html, "html.parser")
+    if headings is not None:
+        for h1 in soup.select("article h1, main h1, h1")[:3]:
+            value = h1.get_text(" ", strip=True)
+            if len(value.split()) >= 3:
+                headings.append(value)
     visible = soup.get_text(" ", strip=True)
     if (
         C.WALL.search(visible)
