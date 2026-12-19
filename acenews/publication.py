@@ -195,15 +195,15 @@ class Run:
         self.seen.add(uid)
         data, private = generate(
             self.crawl,
-            {**row, "category": row.get("_predicted_category", "")},
+            {**row, "category": row.get("_predicted_category", ""), "_active_required": True},
             self.gen,
             self.prior.values(),
             self.blocks,
             preview=not self.apply,
         )
         if data["status"] == "held":
-            if self.apply:
-                S.save(self.db, uid, data, private)
+            # Never create a public-collection record for a failed candidate.
+            # This also lets the next scheduled run retry transient failures.
             return {
                 "_quality_pass": False,
                 "_reject_reasons": data["quality_report"]["reasons"],
@@ -231,6 +231,9 @@ def commit_selected(db, articles):
         data = {
             k: v for k, v in row.items() if not k.startswith("_") and k != "datetime"
         }
+        if set(data) & {"rss_summary", "source_title", "source_text", "raw_text", "facts",
+                        "source_material", "publisher_image", "og_image", "thumbnail"}:
+            raise ValueError("public_source_material")
         S.save(db, row["id"], data, row["_private"])
         saved += 1
     print("TOTAL ARTICLES SAVED", saved)

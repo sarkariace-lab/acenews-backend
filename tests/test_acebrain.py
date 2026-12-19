@@ -1,0 +1,122 @@
+"""Run the real news path with isolated model boundaries and no account credentials."""
+
+from unittest.mock import Mock
+import pytest
+from acenews import acebrain as A, pipeline as P, media as M, publication, editor
+from test_originality import ROW, SOURCE, TITLE, LEDE
+
+NOTES = """- Six river sampling stations for villages
+- District laboratory tests 84 readings
+- Unsafe readings trigger warning without monthly reports
+- March review finds 79 usable readings
+- Invalid claim of 93 sites"""
+DRAFT = """Title: Six river stations to monitor remote villages
+Card: Village water checks get six stations
+Summary: Six stations will track river conditions for remote villages.
+Body: Unsafe readings now trigger an immediate warning instead of waiting for monthly reports.
+Fact: The March review accepted 79 readings."""
+HI = dict(
+    title="दूरदराज के गाँवों की नदियों पर छह निगरानी केंद्र",
+    brief="छह केंद्र दूरदराज के गाँवों की नदियों की निगरानी करेंगे।",
+    content="खतरनाक स्तर मिलते ही चेतावनी जारी होगी। अब मासिक रिपोर्ट का इंतजार नहीं करना पड़ेगा।",
+    key_facts=["मार्च में 79 माप स्वीकार किए गए।"],
+)
+EN = [s.split(": ", 1)[1] for s in DRAFT.splitlines() if not s.startswith("Card")]
+REVIEW = dict(valid=True, back_translation=EN)
+
+
+def run(draft=DRAFT, hi=HI, review=REVIEW):
+    gen = A.AceBrain(
+        None, infer=Mock(side_effect=[NOTES] + [draft] * 3), translator=Mock()
+    )
+    gen.translator.fields.side_effect = lambda en: {**en, **hi}
+    gen.ask = Mock(return_value=review)
+    gen.quiz = Mock(return_value=None)
+    a, p = P.process(
+        {**ROW, "category": "Economy", "title": TITLE + " under budget scheme"},
+        SOURCE,
+        gen,
+        resolve=lambda a: M.legacy(M.generated("general", "mock")),
+    )
+    return gen, a, p
+
+
+def test_news_uses_only_notes_then_translation_then_audit():
+    gen, a, p = run()
+    assert a["status"] == "published" and a["is_active"], a
+    assert (
+        a["content_version"] == "acebrain_news_v1"
+        and a["localizations"]["hi"]["title"] == HI["title"]
+    )
+    assert a["key_facts"] == [EN[-1]] and "93" not in str(p)
+    assert gen.infer.call_args_list[0].args[1] == SOURCE
+    assert gen.infer.call_args_list[1].args[1] == p["facts"]["what"]
+    assert LEDE not in str(p) and TITLE not in str(a) and LEDE not in str(a)
+    gen.translator.fields.assert_called_once_with(a["localizations"]["en"])
+    assert gen.ask.call_args.args[1]["report"] == SOURCE
+    assert gen.ask.call_args.args[1]["hindi"] == a["localizations"]["hi"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"draft": DRAFT.replace(EN[1], LEDE)},
+        {"draft": DRAFT.replace(EN[0], TITLE + " under budget scheme")},
+        {"draft": DRAFT.replace("Six stations", "900 stations")},
+        {"draft": "Summary: truncated"},
+        {"hi": {**HI, "key_facts": ["मार्च में 72 माप स्वीकार किए गए।"]}},
+        {"review": {**REVIEW, "valid": False}},
+        {"review": dict(valid=True, back_translation=EN[:1])},
+        {"review": dict(valid=True, back_translation=[LEDE] + EN[1:])},
+    ],
+)
+def test_fail_closed(change):
+    gen, a, _ = run(**change)
+    assert a["status"] == "held" and "title" not in a
+    assert not gen.quiz.called
+    if "draft" in change:
+        assert not gen.translator.fields.called
+
+
+def test_thin_and_copied_notes_never_reach_writer():
+    g = A.AceBrain(None, infer=Mock(return_value=LEDE), translator=Mock())
+    with pytest.raises(ValueError, match="thin_source"):
+        g.extract("Just a headline", editor.Guard(TITLE, SOURCE))
+    assert not g.infer.called
+    with pytest.raises(ValueError, match="invalid_facts"):
+        g.extract(SOURCE, editor.Guard(TITLE, SOURCE))
+    assert g.infer.call_count == 2
+
+
+def test_rejected_story_does_not_consume_document_id(monkeypatch):
+    monkeypatch.setenv("CONTACT_EMAIL", "news@example.org")
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    db = Mock()
+    db.collection.return_value.select.return_value.stream.return_value = []
+    job = publication.Run(db, Mock(remaining=10))
+    monkeypatch.setattr(
+        publication, "generate", lambda *a, **kw: (P.held("network"), {})
+    )
+    save = Mock()
+    monkeypatch.setattr(publication.S, "save", save)
+    assert not job.process(ROW)["_quality_pass"]
+    save.assert_not_called()
+
+
+def test_public_boundary_refuses_source_payload(monkeypatch):
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    _, a, p = run()
+    with pytest.raises(ValueError, match="public_source_material"):
+        publication.commit_selected(
+            Mock(), [dict(a, _private=p, _quality_pass=True, rss_summary=SOURCE)]
+        )
+
+
+def test_real_model_output_with_markdown_labels():
+    assert A.parse_draft(DRAFT.replace("Body: ", "**Body:**  \n"))["content"] == EN[2]
+
+
+def test_hindi_words_do_not_collapse_to_consonants():
+    assert editor.words("पानी की गुणवत्ता।") == ["पानी", "की", "गुणवत्ता"]
+    assert not editor.repeats("नदी की सफाई जारी है।", ["मौसम विभाग ने बारिश की चेतावनी दी है।"])
+    assert editor.repeats("नदी की सफाई जारी है।", ["नदी की सफाई जारी है।"])

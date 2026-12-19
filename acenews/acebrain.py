@@ -1,4 +1,5 @@
 """AceBrain's news task. The MCQ LoRA is deliberately not applied to news."""
+
 import re
 import time
 import os
@@ -31,15 +32,22 @@ between summary, body and facts. Allow the two headlines to summarize. Check tha
 faithfully translates the corresponding English, including names and dates. Do not correct
 or write any article content. Return valid=true only if all checks pass. Return a literal
 English back_translation for each Hindi string in the supplied ordered list, one per item."""
-REVIEW_SCHEMA = edu.obj({"valid": {"type":"BOOLEAN"}, "back_translation": edu.arr(edu.STR)})
+REVIEW_SCHEMA = edu.obj(
+    {"valid": {"type": "BOOLEAN"}, "back_translation": edu.arr(edu.STR)}
+)
 
 
 def parse_notes(output, evidence, guard):
     facts = {k: [] for k in E.FIELDS}
     for line in output.splitlines():
         note = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().rstrip(".")
-        if (1 < len(E.words(note)) <= 12 and E.safe(note) and guard.ok(note)
-                and E.grounded(note, [evidence]) and note not in facts["what"]):
+        if (
+            1 < len(E.words(note)) <= 12
+            and E.safe(note)
+            and guard.ok(note)
+            and E.grounded(note, [evidence])
+            and note not in facts["what"]
+        ):
             facts["what"].append(note)
     facts["what"] = facts["what"][:10]
     if not E.facts_ok(facts) or len({E.norm(n) for n in facts["what"]}) < 3:
@@ -48,11 +56,19 @@ def parse_notes(output, evidence, guard):
 
 
 def parse_draft(output):
-    fields = {"title":"title", "card":"story_title", "summary":"brief", "body":"content",
-              "background":"background", "why it matters":"why_it_matters",
-              "exam relevance":"exam_relevance", "what happened":"what_happened"}
+    fields = {
+        "title": "title",
+        "card": "story_title",
+        "summary": "brief",
+        "body": "content",
+        "background": "background",
+        "why it matters": "why_it_matters",
+        "exam relevance": "exam_relevance",
+        "what happened": "what_happened",
+    }
     draft = {"key_facts": [], "quick_revision": []}
-    for line in output.replace("**", "").splitlines():
+    lines = re.sub(r":[ \t]*\n\s*", ": ", output.replace("**", ""))
+    for line in lines.splitlines():
         label, sep, value = line.partition(":")
         label = label.strip(" -*").lower()
         if not sep or not value.strip():
@@ -61,7 +77,7 @@ def parse_draft(output):
             draft["key_facts"].append(value.strip())
         elif label in fields:
             draft[fields[label]] = value.strip()
-    if not all(draft.get(k) for k in ("title","story_title","brief","content")):
+    if not all(draft.get(k) for k in ("title", "story_title", "brief", "content")):
         raise ValueError("incomplete_generation")
     if E.norm(draft["title"]) == E.norm(draft["story_title"]):
         raise ValueError("headline")
@@ -70,7 +86,10 @@ def parse_draft(output):
 
 class AceBrain(edu.Generator):
     """The existing remote reviewer cannot supply article or translation text."""
-    def __init__(self, request, enabled=True, *, infer=models.generate, translator=None):
+
+    def __init__(
+        self, request, enabled=True, *, infer=models.generate, translator=None
+    ):
         super().__init__(request, enabled)
         self.infer = infer
         self.translator = translator or indic.TranslationService()
@@ -89,20 +108,35 @@ class AceBrain(edu.Generator):
         if not raw or C.WALL.search(raw):
             raise ValueError("restricted")
         text = E.clean(raw)
-        self.evidence = text[:4200].rsplit(" ",1)[0] if len(text)>4200 else text
+        self.evidence = text[:4200].rsplit(" ", 1)[0] if len(text) > 4200 else text
         if len(set(E.words(self.evidence))) < C.MIN_WORDS:
             raise ValueError("thin_source")
         for retry in ("", " Give shorter notes, paraphrase the events."):
             try:
-                return parse_notes(self._infer(NOTES+retry, self.evidence, 220), self.evidence, guard)
+                return parse_notes(
+                    self._infer(NOTES + retry, self.evidence, 220), self.evidence, guard
+                )
             except ValueError:
                 continue
         raise ValueError("invalid_facts")
 
-    def draft(self, facts, attempt):
-        prompt = WRITE + ("\n" + E.RETRY if attempt else "")
+    def draft(self, facts, attempt, reason=""):
+        prompt = WRITE
+        if attempt:
+            hint = {
+                "headline": "Start with the outcome, use two different short headlines of 5 words each.",
+                "brief": "Write 15 words in the summary. Name the subject and the outcome.",
+                "insufficient_body": "Reserve figures for Body. Use the summary only for the main event.",
+                "editorial_review": "Preserve exactly who acted and whether they plan to act or have acted.",
+                "overlap": "Use different verbs, subjects and syntax. Replace every long phrase with a shorter explanation.",
+                "language": "Use short sentences and simple English. Write headlines in sentence case.",
+            }.get(
+                reason,
+                "Write short sentences. Use exact names and numbers from the notes.",
+            )
+            prompt += "\n" + E.RETRY + " " + hint
         if attempt == 2:
-            prompt += " Lead with the institution. Keep the mechanism separate from the summary."
+            prompt += " Focus on what changes in practice. Do not speculate."
         return parse_draft(self._infer(prompt, facts["what"], 280))
 
     def translate(self, en, *, facts, check, story):
@@ -114,13 +148,25 @@ class AceBrain(edu.Generator):
         if not all(E.safe(s) and check(s) for s in E.strings(hi)):
             raise ValueError("language")
         ordered = [s for s in E.strings(hi) if s]
-        review = self.ask(REVIEW, {"report": self.evidence, "english": en, "story": story,
-                                   "hindi": hi, "ordered": ordered}, REVIEW_SCHEMA)
+        review = self.ask(
+            REVIEW,
+            {
+                "report": self.evidence,
+                "english": en,
+                "story": story,
+                "hindi": hi,
+                "ordered": ordered,
+            },
+            REVIEW_SCHEMA,
+        )
         if not isinstance(review, dict) or review.get("valid") is not True:
             raise ValueError("editorial_review")
         back = review.get("back_translation")
-        if not (isinstance(back, list) and len(back) == len(ordered)
-                and all(edu.text(t) and check(t) for t in back)):
+        if not (
+            isinstance(back, list)
+            and len(back) == len(ordered)
+            and all(edu.text(t) and check(t) for t in back)
+        ):
             raise ValueError("back_translation")
         self.stats["reviewed"] += 1
         return hi

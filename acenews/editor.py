@@ -37,7 +37,9 @@ RETRY = " Rephrase completely. Use a shorter complete headline with a different 
 
 
 def words(s):
-    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", s), re.UNICODE)
+    # Keep Devanagari vowel signs and conjuncts attached to their words.
+    # Plain Python \w splits these into single consonants, causing false duplicates.
+    return re.findall(r"(?:[^\W_]|[\u0900-\u0903\u093a-\u094f\u0951-\u0957\u0962-\u0963])+", unicodedata.normalize("NFKC", s), re.UNICODE)
 
 
 def norm(s):

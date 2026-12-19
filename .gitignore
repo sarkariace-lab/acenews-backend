@@ -28,3 +28,4 @@ image-repair-*.json
 *.jsonl
 *.cursor
 .models/
+.venv-acebrain/
