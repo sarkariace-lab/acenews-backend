@@ -165,11 +165,39 @@ def save(db, uid, data, private, version=None, questions=()):
     write(db.transaction())
 
 
+def existing_articles(db, ids):
+    """Check exact IDs in this feed, including older or held records."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    col = db.collection("current_affairs")
+    refs = [col.document(uid) for uid in dict.fromkeys(ids)]
+    found = set()
+    for i in range(0, len(refs), 30):
+        group = FieldFilter("__name__", "in", refs[i : i + 30])
+        found.update(doc.id for doc in col.where(filter=group).select([]).stream())
+    return found
+
+
 def prior_articles(db):
+    """Bound fuzzy matching to recent publications. Exact IDs are checked separately."""
+    latest = (
+        db.collection("current_affairs")
+        .order_by("updated_at", direction=firestore.Query.DESCENDING)
+        .limit(200)
+        .select(["status"])
+    )
+    sources = db.collection("_article_sources")
+    refs = [
+        sources.document(doc.id)
+        for doc in latest.stream()
+        if doc.to_dict().get("status") == "published"
+    ]
+    if not refs:
+        return {}
     return {
         doc.id: (d["title"], d["facts"])
-        for doc in db.collection("_article_sources").select(["title", "facts"]).stream()
-        if (d := doc.to_dict()).get("title") and d.get("facts")
+        for doc in db.get_all(refs, field_paths=["title", "facts"])
+        if (d := doc.to_dict() or {}).get("title") and d.get("facts")
     }
 
 

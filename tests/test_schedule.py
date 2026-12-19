@@ -12,6 +12,8 @@ def test_scheduled_end_to_end(monkeypatch):
     monkeypatch.setattr(news.time, "sleep", lambda t: None)
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
     monkeypatch.setattr(news, "initialize_firebase", lambda: db)
 
     def get(self, url):

@@ -4,7 +4,7 @@ The scheduled and manual runs share `current_affairs.py`. The requested start ti
 
 ## From report to reader
 
-1. Fetch permitted pages and RSS summaries, respect the source policy, robots rules and takedowns, then remove previously seen links.
+1. Fetch permitted pages and RSS summaries, respect the source policy, robots rules and takedowns, then remove previously seen links. Exact duplicate checks query only the IDs in each feed. Approximate title and fact matching uses the last 200 updated records plus accepted stories from this run. The source blocklist remains mandatory.
 2. AceBrain uses Qwen2.5-1.5B-Instruct to extract short notes from at most 4,200 cleaned characters. A separate generation receives only surviving notes. It writes a headline, a shorter card title, a summary, an explanatory body and optional facts. The MCQ-specific LoRA is separate. This news path does not train on scraped articles.
 3. Compare the draft with the feed title, page headlines, RSS text, quotes and original sentences. Reject source overlap, unsupported figures, repetition and insufficient detail. Optional sections remain empty if no independent detail survives.
 4. Run the local IndicTrans2 English-to-Hindi model with the exam glossary. Check field alignment, Devanagari, numbers, acronyms and units. The existing Gemini service receives the cleaned evidence excerpt and bilingual draft for a factual and translation audit. Its back-translation is checked for overlap. Only Qwen and IndicTrans2 supply the news text. Gemini can also generate a separate optional quiz from the approved English article.

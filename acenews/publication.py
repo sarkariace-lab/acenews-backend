@@ -173,17 +173,17 @@ class Run:
         self.blocks = S.blocklist(db)
         self.crawl = crawler(self.blocks)
         self.prior = S.prior_articles(db)
-        self.seen = {
-            snap.id for snap in db.collection(FIRESTORE_COLLECTION).select([]).stream()
-        }
+        self.seen = set(self.prior)
         self.apply = os.getenv("ACENEWS_PUBLISH") == "1"
 
     def feeds(self, name):
-        return [
-            row
-            for row in entries(self.crawl, registry()[name], self.blocks)
-            if row["id"] not in self.seen
-        ]
+        rows = list(entries(self.crawl, registry()[name], self.blocks))
+        self.seen.update(
+            S.existing_articles(
+                self.db, (row["id"] for row in rows if row["id"] not in self.seen)
+            )
+        )
+        return [row for row in rows if row["id"] not in self.seen]
 
     def process(self, row):
         uid = row["id"]
@@ -195,7 +195,11 @@ class Run:
         self.seen.add(uid)
         data, private = generate(
             self.crawl,
-            {**row, "category": row.get("_predicted_category", ""), "_active_required": True},
+            {
+                **row,
+                "category": row.get("_predicted_category", ""),
+                "_active_required": True,
+            },
             self.gen,
             self.prior.values(),
             self.blocks,
@@ -231,8 +235,17 @@ def commit_selected(db, articles):
         data = {
             k: v for k, v in row.items() if not k.startswith("_") and k != "datetime"
         }
-        if set(data) & {"rss_summary", "source_title", "source_text", "raw_text", "facts",
-                        "source_material", "publisher_image", "og_image", "thumbnail"}:
+        if set(data) & {
+            "rss_summary",
+            "source_title",
+            "source_text",
+            "raw_text",
+            "facts",
+            "source_material",
+            "publisher_image",
+            "og_image",
+            "thumbnail",
+        }:
             raise ValueError("public_source_material")
         S.save(db, row["id"], data, row["_private"])
         saved += 1

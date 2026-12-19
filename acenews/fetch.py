@@ -55,7 +55,9 @@ def page_text(html, headings=None):
     # Keep the access checks above on the entire page before scoping to the body.
     body = root.select_one('[itemprop="articleBody"], .articleBody, .article-body')
     if body is not None:
-        for extra in body.select("aside, .disclaimer, .disclaimerWrapper, .related, .advertisement, [hidden]"):
+        for extra in body.select(
+            "aside, .disclaimer, .disclaimerWrapper, .related, .advertisement, [hidden]"
+        ):
             extra.decompose()
         for br in body.find_all("br"):
             br.replace_with("\n")

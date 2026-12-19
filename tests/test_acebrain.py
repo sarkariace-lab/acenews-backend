@@ -93,6 +93,8 @@ def test_rejected_story_does_not_consume_document_id(monkeypatch):
     monkeypatch.setenv("ACENEWS_PUBLISH", "1")
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
     job = publication.Run(db, Mock(remaining=10))
     monkeypatch.setattr(
         publication, "generate", lambda *a, **kw: (P.held("network"), {})
@@ -152,6 +154,8 @@ def test_no_phantom_success_on_empty_feeds(monkeypatch):
     monkeypatch.setattr(news, "GEMINI_API_KEY", "fixture")
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
     monkeypatch.setattr(news, "initialize_firebase", lambda: db)
     monkeypatch.setattr(news, "RSS_SOURCES", [])
     save = Mock()
@@ -163,15 +167,19 @@ def test_no_phantom_success_on_empty_feeds(monkeypatch):
 
 def test_feed_promotions_and_stock_tips_are_excluded():
     from acenews.fetch import clean
+
     text = "Weekly sampling begins in April. Get the latest market news on Telegram. Follow us for more."
     assert clean(text) == "Weekly sampling begins in April."
     assert not editor.safe("Investors should consider two banks for potential gains.")
     assert not editor.safe("Stocks to watch this week")
-    assert editor.safe("The central bank reported higher deposits from retail investors.")
+    assert editor.safe(
+        "The central bank reported higher deposits from retail investors."
+    )
 
 
 def test_available_reviewer_is_reused_for_the_rest_of_the_run(monkeypatch):
     import current_affairs as news
+
     monkeypatch.setattr(news, "_last_reviewer", None)
     monkeypatch.setattr(news, "GEMINI_CIRCUIT_STATE", {})
     monkeypatch.setattr(news, "GEMINI_MODELS", ["primary", "second", "third"])
@@ -182,6 +190,7 @@ def test_available_reviewer_is_reused_for_the_rest_of_the_run(monkeypatch):
 
 def test_reader_ranking_preserves_candidates_and_prefers_high_relevance(monkeypatch):
     import current_affairs as news
+
     monkeypatch.setattr(news, "pre_reject_article", lambda a: (False, ""))
     monkeypatch.setattr(news, "categorize_article", lambda *a: "Science")
     monkeypatch.setattr(news, "exam_relevance_score", lambda *a: 60)
@@ -189,4 +198,37 @@ def test_reader_ranking_preserves_candidates_and_prefers_high_relevance(monkeypa
         {**ROW, "id": "later", "title": "New specimens found in museum collections"},
         {**ROW, "id": "first", "title": "ISRO confirms a new lunar satellite mission"},
     ]
-    assert [r["id"] for r in news.build_balanced_processing_queue(rows)] == ["first", "later"]
+    assert [r["id"] for r in news.build_balanced_processing_queue(rows)] == [
+        "first",
+        "later",
+    ]
+
+
+def test_duplicate_reads_are_bounded_to_feed_and_recent_stories():
+    from acenews import storage
+
+    db = Mock()
+    col = db.collection.return_value
+    col.where.return_value.select.return_value.stream.return_value = [Mock(id="a")]
+    ids = [str(i) for i in range(63)] * 2
+    assert storage.existing_articles(db, ids) == {"a"}
+    assert [len(c.kwargs["filter"].value) for c in col.where.call_args_list] == [
+        30,
+        30,
+        3,
+    ]
+    recent = col.order_by.return_value.limit.return_value
+    recent.select.return_value.stream.return_value = [
+        Mock(id="a", to_dict=lambda: {"status": "published"}),
+        Mock(id="b", to_dict=lambda: {"status": "held"}),
+    ]
+    db.get_all.return_value = [
+        Mock(
+            id="a",
+            to_dict=lambda: {"title": "Verified", "facts": {"what": ["new event"]}},
+        )
+    ]
+    assert set(storage.prior_articles(db)) == {"a"}
+    col.order_by.return_value.limit.assert_called_once_with(200)
+    assert len(db.get_all.call_args.args[0]) == 1
+    col.select.assert_not_called()

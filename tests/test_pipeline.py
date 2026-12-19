@@ -75,6 +75,8 @@ def test_queue_and_selection(monkeypatch):
     monkeypatch.setenv("CONTACT_EMAIL", "test@example.org")
     db = Mock()
     db.collection.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.order_by.return_value.limit.return_value.select.return_value.stream.return_value = []
+    db.collection.return_value.where.return_value.select.return_value.stream.return_value = []
     gen = Mock(remaining=10)
     run = pub.Run(db, gen)
     monkeypatch.setattr(pub, "generate", lambda *a, **kw: synthetic())
