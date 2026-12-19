@@ -354,6 +354,7 @@ SOURCE_PRIORITY = {
     "Indian Express": 95,
 
     "Science Daily": 90,
+    "NASA": 96,
 
     "Google News - India": 80,
 
@@ -422,6 +423,10 @@ RSS_SOURCES = [
     # HIGH PRIORITY
     # --------------------------------------------------------
 
+    (
+        "NASA",
+        "https://www.nasa.gov/news-release/feed/"
+    ),
     (
         "Science Daily",
         "https://www.sciencedaily.com/rss/top/science.xml"
@@ -1566,7 +1571,7 @@ def source_type(
     if source == "Indian Express":
         return "national_primary"
 
-    if "science daily" in source_lower:
+    if source_lower in {"science daily", "nasa"}:
         return "science_primary"
 
     if "espn" in source_lower:
@@ -1816,7 +1821,7 @@ def categorize_article(
     if "espn" in source_lower:
         scores["Sports"] += 20
 
-    if "science daily" in source_lower:
+    if source_lower in {"science daily", "nasa"}:
         scores["Science"] += 14
 
     if (
@@ -2134,7 +2139,7 @@ def category_source_bonus(
 
     if (
         category == "Science"
-        and source == "Science Daily"
+        and source in {"Science Daily", "NASA"}
     ):
         return 12
 
@@ -4968,6 +4973,7 @@ def build_balanced_processing_queue(
         ].sort(
             key=lambda item: (
                 reader_candidate(item),
+                item.get("source") == "NASA",
                 item.get(
                     "_exam_relevance_score",
                     0
@@ -5479,6 +5485,7 @@ def main():
 
     # Keep the existing selection queue and use Gemini for review and optional quizzes.
     from acenews.publication import Run, commit_selected
+    from acenews.storage import quota_read
     from acenews.acebrain import AceBrain
     db = initialize_firebase()
     generation = AceBrain(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
@@ -6060,7 +6067,7 @@ def main():
 
 
 
-    print("ACEBRAIN SUMMARY", dict(generation.stats))
+    print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
     if not processed_articles:
         raise RuntimeError("Zero articles passed publication checks. See rejection counts.")
     if os.getenv("ACENEWS_PUBLISH", "0") != "1":
@@ -6076,7 +6083,7 @@ def main():
     for row in processed_articles:
         if row.get("content_version") != "acebrain_news_v1":
             continue
-        snap = db.collection(FIRESTORE_COLLECTION).document(row["id"]).get()
+        snap = quota_read(db.collection(FIRESTORE_COLLECTION).document(row["id"]).get)
         actual = snap.to_dict() or {}
         if any(actual.get(k) != row.get(k) for k in (
             "content_version", "title", "brief", "content", "localizations", "is_active", "status"

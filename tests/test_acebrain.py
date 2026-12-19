@@ -232,3 +232,46 @@ def test_duplicate_reads_are_bounded_to_feed_and_recent_stories():
     col.order_by.return_value.limit.assert_called_once_with(200)
     assert len(db.get_all.call_args.args[0]) == 1
     col.select.assert_not_called()
+
+
+def test_transient_quota_backoff_never_returns_partial_blocklist(monkeypatch):
+    from acenews import storage
+
+    sleep = Mock()
+    monkeypatch.setattr(storage.time, "sleep", sleep)
+    db = Mock()
+    query = db.collection.return_value.select.return_value
+    exhausted = storage.ResourceExhausted("limit")
+    query.stream.side_effect = [exhausted, [Mock(id="blocked")]]
+    assert storage.blocklist(db) == {"blocked"}
+    sleep.assert_called_once_with(15)
+    query.stream.side_effect = exhausted
+    with pytest.raises(storage.ResourceExhausted):
+        storage.blocklist(db)
+    assert query.stream.call_count == 5
+
+
+def test_audit_retry_only_uses_approved_notes():
+    g, a, p = run(review=dict(valid=False, issue="claim", supported=[0, 1, 2]))
+    assert a["status"] == "held"
+    assert g.infer.call_args_list[2].args[1] == p["facts"]["what"][:3]
+    assert g.stats["review_claim"] == 3
+    assert not g.quiz.called
+
+
+def test_unknown_audit_indices_cannot_insert_new_content():
+    g, a, _ = run(review=dict(valid=False, issue="claim", supported=[0, 1, 2, 999]))
+    assert a["status"] == "held"
+    assert g.infer.call_count == 2
+
+
+def test_current_affairs_classification_recognises_scientific_and_diplomatic_topics():
+    assert (
+        editor.score("Researchers confirm an exoplanet using a telescope", "Science")[0]
+        >= 70
+    )
+    assert (
+        editor.score("Security Council discusses a ceasefire", "International")[0] >= 70
+    )
+    assert editor.score("A local crime near the telescope", "Science")[0] < 40
+    assert publication.registry()["NASA"]["fetch_mode"] == "full_text"

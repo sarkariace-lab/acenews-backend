@@ -4,6 +4,7 @@ import json, os, time
 from datetime import datetime, timezone
 from pathlib import Path
 from firebase_admin import firestore, credentials, initialize_app, get_app
+from google.api_core.exceptions import ResourceExhausted
 from . import config as C, media as M
 from .fetch import canonical
 
@@ -96,8 +97,22 @@ def keys(url, source):
     )
 
 
+def quota_read(read):
+    """Retry only idempotent reads. Never treat quota exhaustion as an empty result."""
+    for delay in (15, 60, None):
+        try:
+            return read()
+        except ResourceExhausted:
+            if delay is None:
+                raise
+            print("Firestore quota limited, pausing for", delay, "seconds")
+            time.sleep(delay)
+
+
 def blocklist(db):
-    return {s.id for s in db.collection("_blocks").select([]).stream()}
+    return quota_read(
+        lambda: {s.id for s in db.collection("_blocks").select([]).stream()}
+    )
 
 
 def blocked(blocks, url, source):
@@ -174,7 +189,8 @@ def existing_articles(db, ids):
     found = set()
     for i in range(0, len(refs), 30):
         group = FieldFilter("__name__", "in", refs[i : i + 30])
-        found.update(doc.id for doc in col.where(filter=group).select([]).stream())
+        query = col.where(filter=group).select([])
+        found.update(quota_read(lambda: {doc.id for doc in query.stream()}))
     return found
 
 
@@ -189,14 +205,16 @@ def prior_articles(db):
     sources = db.collection("_article_sources")
     refs = [
         sources.document(doc.id)
-        for doc in latest.stream()
+        for doc in quota_read(lambda: list(latest.stream()))
         if doc.to_dict().get("status") == "published"
     ]
     if not refs:
         return {}
     return {
         doc.id: (d["title"], d["facts"])
-        for doc in db.get_all(refs, field_paths=["title", "facts"])
+        for doc in quota_read(
+            lambda: list(db.get_all(refs, field_paths=["title", "facts"]))
+        )
         if (d := doc.to_dict() or {}).get("title") and d.get("facts")
     }
 
