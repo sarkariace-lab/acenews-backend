@@ -134,3 +134,50 @@ def test_hindi_retains_original_date_in_the_same_fact():
     g, article, _ = run(hi=[bad, {"key_facts": HI["key_facts"]}])
     assert g.stats["hindi_retry"] == 1 and article["status"] == "published"
     assert "March" in g.ask.call_args_list[2].args[1]["protected"]
+
+
+def test_source_ids_preserve_values_without_asking_a_model_to_retype_them():
+    refs = [dict(text="Save\nShare\n" + SOURCE), REF]
+    fields, primary, extra = L.menus(refs)
+    assert "Asha Rao" in primary.values()
+    assert "New Delhi" in primary.values()
+    keys = [
+        k
+        for k, v in primary.items()
+        if v
+        in ("Asha Rao", "New Delhi", "17 October 2026", "₹1,23,450.00 crore", "1.50%")
+    ]
+    key = next(k for k, (_, v) in extra.items() if v == "sampling")
+    result = dict(
+        primary_ids=keys, context_id=key, connection="Research measured the baseline."
+    )
+    plan = L.resolve_ids(result, fields, primary, extra)
+    L.verify_plan(plan, refs)
+    assert set(L.anchors(plan)) == {
+        "Asha Rao",
+        "New Delhi",
+        "17 October 2026",
+        "₹1,23,450.00 crore",
+        "1.50%",
+    }
+    assert L.omissions(plan, SOURCE.replace("1.50%", "1.5%")) == ["1.50%"]
+    schema = L.select_schema(primary, extra)
+    assert set(schema["properties"]["primary_ids"]["items"]["enum"]) == set(primary)
+    for change in (
+        {"context_id": "R3_400"},
+        {"primary_ids": ["P999"]},
+        {"primary_ids": ["Asha Roy"]},
+    ):
+        with pytest.raises(edu.ValidationError):
+            L.resolve_ids(dict(result, **change), fields, primary, extra)
+
+
+def test_auto_editor_receives_every_omission_and_keeps_exact_forms():
+    gen, a, _ = run()
+    data = gen.ask.call_args_list[1].args[1]
+    assert data["omitted_by_draft"] == ["79"]
+    assert gen.stats["draft_omissions"] == 1
+    assert a["quality_report"]["checks"]["exact_details"]
+    assert all(
+        "79" in a["localizations"][lang]["key_facts"][0] for lang in ("en", "hi")
+    )

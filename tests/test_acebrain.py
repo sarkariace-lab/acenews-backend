@@ -100,8 +100,23 @@ def run(edit=None, hi=None, review=None, quiz=True, extra=(REF,), plan=None):
 
     def ask(prompt, data, schema):
         if prompt == study.precision.PLAN:
-            return deepcopy(
-                plan if plan is not None else dict(PLAN, context_source=len(extra))
+            goal = plan if plan is not None else dict(PLAN, context_source=len(extra))
+            primary = {value: key for key, value in data["primary"].items()}
+            selected = next(
+                (
+                    k
+                    for k, v in data["context"].items()
+                    if v["source"] == goal["context_source"]
+                    and v["detail"] == goal["context_detail"]
+                ),
+                "NONE",
+            )
+            return dict(
+                primary_ids=[
+                    primary.get(v, "bad_id") for v in study.precision.anchors(goal)
+                ],
+                context_id=selected,
+                connection=goal["connection"],
             )
         if prompt == study.HINDI and isinstance(hi, list):
             return deepcopy(hi.pop(0))
