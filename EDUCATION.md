@@ -1,16 +1,49 @@
-# AceNews bilingual publishing and practice
+# AceNews nightly publisher
 
-The existing publisher, quality gate, deterministic article IDs, image backend and legacy fields remain authoritative. `python current_affairs.py` and the scheduled/manual GitHub workflow call the same enrichment/persistence service. No Android AI calls are added.
+The scheduled and manual runs share `current_affairs.py`. The requested start time is 23:59 Asia/Kolkata. Check the actual run time in Actions. Pushes only run tests. The Mac can stay offline during a scheduled run.
 
-## Contract
+## From report to reader
 
-Articles remain at `current_affairs/{existingId}`. Existing top-level English content and attribution stay intact. New fields:
+1. Fetch permitted pages and RSS summaries, respect the source policy, robots rules and takedowns, then remove previously seen links.
+2. AceBrain uses Qwen2.5-1.5B-Instruct to extract short notes from at most 4,200 cleaned characters. A separate generation receives only surviving notes. It writes a headline, a shorter card title, a summary, an explanatory body and optional facts. The MCQ-specific LoRA is separate. This news path does not train on scraped articles.
+3. Compare the draft with the feed title, page headlines, RSS text, quotes and original sentences. Reject source overlap, unsupported figures, repetition and insufficient detail. Optional sections remain empty if no independent detail survives.
+4. Run the local IndicTrans2 English-to-Hindi model with the exam glossary. Check field alignment, Devanagari, numbers, acronyms and units. The existing Gemini service receives the cleaned evidence excerpt and bilingual draft for a factual and translation audit. Its back-translation is checked for overlap. Only Qwen and IndicTrans2 supply the news text. Gemini can also generate a separate optional quiz from the approved English article.
+5. Run the image and final publication checks. Only reader-eligible stories enter the scheduled publication batch. A failed story is skipped and can be retried. No source-text fallback is allowed. A run with zero accepted stories fails visibly. These checks reduce copying and factual errors without guaranteeing originality, legal clearance, accuracy or monetization.
 
-- `content_schema_version: 2`
-- `localizations.en` and, only when validated, `localizations.hi`: `title`, `brief`, `content`, `what_happened`, `background`, `key_facts[]`, `why_it_matters`, `exam_relevance`, `revision_points[]`.
-- `translation_status`: `ready`, `pending`, `failed`; `translation_version: 1`, `translation_content_hash`, `translation_error`.
-- `quiz_status`: `ready`, `pending`, `failed`, `insufficient_source`; `quiz_question_count`: 5 only when ready, otherwise 0.
-- `quiz_schema_version: 1`, `quiz_generation_version: 1`, `quiz_content_hash`, `quiz_error`, `quiz_updated_at` (server timestamp).
+## GitHub Actions
+
+Choose **AceNews Daily Current Affairs** in Actions. The manual default is `preview`. For a bounded test select an article limit of 1.
+
+| Mode | Result |
+| --- | --- |
+| `validate` | Isolated tests without model downloads or publication credentials |
+| `model-check` | Prepare caches and exercise both local models on synthetic input without Firestore |
+| `preview` | Read feeds and Firestore, run generation and review with a local image placeholder, skip writes |
+| `publish` | Write up to the selected limit and read back key bilingual fields |
+| `backfill-plan` | Inspect five legacy rewrites without applying them |
+| `image-check` | Exercise the image service |
+
+The daily target is up to 50 articles. Actual volume depends on source access, review results and CPU time. `ACENEWS_RUN_SECONDS` limits when new model work can start. The scheduled default is 8,400 seconds. `ACENEWS_EDUCATION_MAX_CALLS` limits remote generation requests to 220 before transport retries. The summary records cache hits, rejection counts, accepted writes and read-back IDs. Check these counts before assuming an edition went live.
+
+The Linux runner restores a Python 3.11 environment and pinned Qwen Q8 GGUF and IndicTrans2 snapshots. A cache miss triggers installation or download. Verify the model hashes before saving the cache. When changing a model revision update the corresponding cache key and hashes. The CPU runtime is checksum-verified and stored alongside the weights. The dependency caches exclude credentials. Keep the existing `HF_TOKEN` with gated IndicTrans2 access, `GEMINI_API_KEY`, `ACENEWS_IMAGE_API_TOKEN` and `FIREBASE_SERVICE_ACCOUNT_JSON` in repository secrets. Model downloads use the HF token only during preparation.
+
+## Mac checks
+
+Use Python 3.11 with `requirements-ai.txt`. The Mac uses the existing full Qwen checkpoint. In the backend directory run the following checks.
+
+```sh
+.venv-acebrain/bin/python -m pytest -q
+.venv-acebrain/bin/python -m acenews.models
+HF_HUB_OFFLINE=1 .venv-acebrain/bin/python -m acenews.smoke
+```
+
+A local preview requires the existing Firebase service account file, `CONTACT_EMAIL` and the Gemini key. Leave `ACENEWS_PUBLISH` unset for a preview. Never commit credentials, article exports or model weights.
+
+## Firestore contract
+
+The publisher writes `current_affairs/{id}` and private `_article_sources/{id}` in a transaction with a stale-write check and a final takedown check. The public source reference uses the publisher name and link. The private record has a source title, hash and extracted notes. Raw report bodies stay out of Firestore.
+
+New articles use `content_schema_version=3`, `content_version=acebrain_news_v1`, English top-level fields and `localizations.en` and `localizations.hi`. Both maps contain title, brief, content, what_happened, background, key_facts, why_it_matters, exam_relevance and revision_points. Active stories require `publish_state=published` and `translation_status=ready`. A ready quiz requires five validated questions.
 
 Questions live in `current_affairs/{existingId}/mcqs/q01` through `q05`:
 
@@ -31,46 +64,16 @@ Questions live in `current_affairs/{existingId}/mcqs/q01` through `q05`:
 }
 ```
 
-This is an illustrative schema example, not a claim about a real programme. A complete article example uses the same English keys above and a matching Hindi map; it retains top-level `title`, `brief`, `content`, `image_url`, source and link. No credentials belong in these documents.
-
-## Reliability and validation
-
-Translation uses the existing Gemini model fallback, timeouts, exponential retries and circuit breaker. One structured request covers all supported fields, followed by a separate semantic review. When the English body is composed from the educational sections, the Hindi body is deterministically composed from their translations; the same facts are not translated twice. Failed fields receive at most two targeted repairs, with exact missing-acronym and numeric-token diagnostics. Validators reject omitted fields, changed list counts, changed numeric tokens/acronyms, absent Devanagari, and incomplete primary content. An unchanged content hash/version reuses validated localization.
+The JSON above is a fictitious schema example.
 
 Quiz generation produces five bilingual questions with four options each and a shared answer index. Structural validation checks metadata, evidence quotations, extractive correct answers, option uniqueness, duplicate/near-duplicate stems and both languages. Malformed individual questions receive at most two targeted repairs. A separate model review checks entailment, ambiguity, distractors, translation alignment and exam relevance. These checks reduce hallucinations; model review is not a mathematical proof of factual correctness. The conservative extractive-answer requirement can reject otherwise valid conceptual/statement questions.
 
-All statuses and five questions commit in one Firestore transaction. A private 30-minute per-article lease prevents overlapping local/Actions generation; an update-time comparison rejects stale writers. Abandoned leases expire. Unexpected additional MCQ documents are removed with the replacement; unusually large collections stop for manual review. No model call occurs inside a retryable transaction. Empty image responses never erase stored image metadata. Updating localization replaces its map to remove stale Hindi.
+## Legacy records
 
-The default budget is `ACENEWS_EDUCATION_MAX_CALLS=220` model requests per run (underlying HTTP fallback/retries are additional). Four model requests per newly generated article are typical. Validators and repairs can increase cost. Set a smaller budget to cap work; exhausted articles remain pending. If every committed article has a non-ready quiz, the process exits with an error after preserving the articles. Mixed results produce explicit counters and per-article diagnostics.
-
-## Repair
-
-Read-only plan (no AI calls or database writes):
-
-```sh
-python current_affairs.py --backfill --limit 5
-```
-
-After reviewing the plan, apply exactly that bounded page:
-
-```sh
-python current_affairs.py --backfill --limit 5 --apply
-```
-
-Use `--after DOCUMENT_ID` to resume. The hard limit is 25 documents per invocation. Applying checks ready content and its question documents before reuse. Backfill preserves document IDs and image/user metadata. Never launch an unbounded historical migration.
+Normal runs leave existing document IDs alone. To preview five older stories run `python current_affairs.py --backfill --limit 5`. This can call the models and updates a local cursor. Applying a backfill with `--apply` regenerates content and can put unsuitable articles on hold. It exports prior records to a private local JSONL file. Use `--after DOCUMENT_ID` for the next page.
 
 ## Android
 
 The saved global language setting selects already-loaded localized content across feed, search, Vault and reader without network translation. English-only or failed Hindi articles retain readable English and a visible reader fallback. Local snapshots retain both maps. Hindi uses the existing Devanagari font with expanded line height. Static interface strings are Android resources selected without recreating navigation.
 
 Reader → Test your understanding → `quiz/{articleId}`. Learn lists prepared article quizzes. The repository loads questions only on quiz entry (five documents, defensive limit six), validates count/IDs/hash, uses a bounded memory cache and Firestore disk cache, and offers server retry on errors. The test ViewModel uses SavedStateHandle for choices, position and submitted state. Results calculate locally, show correct/incorrect/unanswered counts, explanations and retake. Language switching preserves selections and result. Latest attempts stay in existing local preferences; scoring is for learning, not competitive ranking security.
-
-## Operations and security
-
-The workflow retains 23:59 Asia/Kolkata scheduling and manual publishing. Pushes run validation only; they do not publish news. Manual `article_limit=1` performs bounded live verification; scheduled publishing retains the 50-article default. `ACENEWS_MAX_ARTICLES` is bounded to 1–50 locally. Manual `mode=validate` runs tests only; `mode=backfill-plan` inspects five historical documents without writes. Existing runner-only temporary credential setup and cleanup remain unchanged. No local JSON configuration or credential files are modified.
-
-`firestore.rules` preserves article reads for active articles and denies all client writes. MCQ reads additionally require an active parent with a ready five-question quiz. Publisher leases and all unrelated collections remain inaccessible. Rules deployment is separate from the publisher workflow.
-
-Run isolated unit tests with `python -m unittest discover -s tests -v`. No paid APIs or production database writes are needed. Actual Firestore emulator and Android instrumentation verification are described in the delivery report.
-
-Atomicity design follows [Firestore transactions documentation](https://firebase.google.com/docs/firestore/manage-data/transactions). The existing timezone schedule is supported by [GitHub workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).

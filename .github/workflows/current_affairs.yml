@@ -92,7 +92,7 @@ jobs:
         run: |
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           .venv/bin/python -m pip check
-          .venv/bin/python -c "import llama_cpp, torch, transformers, IndicTransToolkit, current_affairs, acenews.acebrain"
+          .venv/bin/python -c "import torch, transformers, IndicTransToolkit, current_affairs, acenews.acebrain"
       - uses: actions/cache/save@v4
         if: steps.packages.outputs.cache-hit != 'true'
         with:
@@ -104,17 +104,25 @@ jobs:
         id: models
         uses: actions/cache/restore@v4
         with:
-          path: .models/hub
-          key: ace-models-v2-91cad51170dc346986eccefdc2dd33a9da36ead9-2cfd0a20057756d756bf3e53528f492afc52f91a
+          path: .models
+          key: ace-models-b13494-91cad51170dc346986eccefdc2dd33a9da36ead9-2cfd0a20057756d756bf3e53528f492afc52f91a
       - name: Verify weights and download missing snapshots
         if: inputs.mode != 'image-check'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: python -m acenews.models
+        run: |
+          if ! test -x .models/llama/llama-server; then
+            mkdir -p .models/llama
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tgz" https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-x64.tar.gz
+            echo "915b07b75f909bde5609a7632738b19c3beff3f802b0af9cf014d39669248cb1  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
+            tar xzf "$RUNNER_TEMP/llama.tgz" -C .models/llama --strip-components=1
+          fi
+          .models/llama/llama-server --version
+          python -m acenews.models
       - uses: actions/cache/save@v4
         if: inputs.mode != 'image-check' && steps.models.outputs.cache-hit != 'true'
         with:
-          path: .models/hub
+          path: .models
           key: ${{ steps.models.outputs.cache-primary-key }}
       - name: Test local English and Hindi inference
         if: inputs.mode == 'model-check'

@@ -118,5 +118,44 @@ def test_real_model_output_with_markdown_labels():
 
 def test_hindi_words_do_not_collapse_to_consonants():
     assert editor.words("पानी की गुणवत्ता।") == ["पानी", "की", "गुणवत्ता"]
-    assert not editor.repeats("नदी की सफाई जारी है।", ["मौसम विभाग ने बारिश की चेतावनी दी है।"])
+    assert not editor.repeats(
+        "नदी की सफाई जारी है।", ["मौसम विभाग ने बारिश की चेतावनी दी है।"]
+    )
     assert editor.repeats("नदी की सफाई जारी है।", ["नदी की सफाई जारी है।"])
+
+
+def test_reviewed_story_round_trips_through_firestore_transaction(monkeypatch):
+    from acenews import storage
+    from test_education import DB, Snapshot, transactional
+
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    monkeypatch.setattr(storage.firestore, "transactional", transactional)
+    monkeypatch.setattr(
+        Snapshot, "exists", property(lambda s: s.data is not None), raising=False
+    )
+    db = DB()
+    _, a, p = run()
+    publication.commit_selected(db, [dict(a, _private=p, _quality_pass=True)])
+    saved = db.data["current_affairs/" + ROW["id"]]
+    assert saved["is_active"] and saved["publish_state"] == "published"
+    assert saved["localizations"]["hi"]["brief"] == HI["brief"]
+    assert saved["translation_status"] == "ready" and saved["link"] == ROW["link"]
+    assert "source_title" not in saved and SOURCE not in str(db.data)
+    assert db.data["_article_sources/" + ROW["id"]]["source_title"] == p["source_title"]
+
+
+def test_no_phantom_success_on_empty_feeds(monkeypatch):
+    import current_affairs as news
+
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    monkeypatch.setenv("CONTACT_EMAIL", "test@example.org")
+    monkeypatch.setattr(news, "GEMINI_API_KEY", "fixture")
+    db = Mock()
+    db.collection.return_value.select.return_value.stream.return_value = []
+    monkeypatch.setattr(news, "initialize_firebase", lambda: db)
+    monkeypatch.setattr(news, "RSS_SOURCES", [])
+    save = Mock()
+    monkeypatch.setattr(publication.S, "save", save)
+    with pytest.raises(RuntimeError, match="Zero articles"):
+        news.main()
+    save.assert_not_called()

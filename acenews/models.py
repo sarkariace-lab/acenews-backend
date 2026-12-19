@@ -3,6 +3,10 @@
 import hashlib
 import os
 import sys
+import atexit
+import subprocess
+import time
+import requests
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -76,22 +80,50 @@ def prepare():
 
 @lru_cache(maxsize=1)
 def cpu_writer():
-    from llama_cpp import Llama
-
-    threads = int(os.getenv("ACENEWS_CPU_THREADS", "2"))
-    return Llama(
-        model_path=cpu_path(),
-        n_ctx=3072,
-        n_threads=threads,
-        n_threads_batch=threads,
-        n_batch=384,
-        n_gpu_layers=0,
-        verbose=False,
+    # One loopback-only model process per job. Do not pass API credentials.
+    binary = Path(os.environ.get("ACENEWS_LLAMA_BIN", ".models/llama")) / "llama-server"
+    endpoint = "http://127.0.0.1:18871"
+    proc = subprocess.Popen(
+        [
+            str(binary.resolve()),
+            "-m",
+            str(Path(cpu_path()).resolve()),
+            "-ngl",
+            "0",
+            "-c",
+            "3072",
+            "-t",
+            os.getenv("ACENEWS_CPU_THREADS", "2"),
+            "-np",
+            "1",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "18871",
+            "--no-webui",
+            "--log-disable",
+        ],
+        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+        cwd=binary.resolve().parent,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
+    atexit.register(proc.terminate)
+    session = requests.Session()
+    session.trust_env = False
+    for _ in range(120):
+        if proc.poll() is not None:
+            raise RuntimeError("llama-server exited before loading Qwen")
+        try:
+            if session.get(endpoint + "/health", timeout=1).ok:
+                return proc, session, endpoint
+        except requests.ConnectionError:
+            pass
+        time.sleep(0.5)
+    raise RuntimeError("Qwen startup timed out")
 
 
 def cpu_generate(prompt, payload, max_tokens, notes):
-    from llama_cpp import LlamaGrammar
 
     # Constrain only structure. Qwen supplies every word, including both headlines.
     pattern = (
@@ -99,25 +131,36 @@ def cpu_generate(prompt, payload, max_tokens, notes):
         if notes
         else r"""root ::= "Title: " text "\nCard: " text "\nSummary: " text "\nBody: " text ("\nFact: " text){0,2}"""
     )
-    grammar = LlamaGrammar.from_string(
-        pattern + "\n" + r"""text ::= [^\r\n]+""", verbose=False
-    )
+    grammar = pattern + "\n" + r"""text ::= [^\r\n]+"""
     message = (
         f"<|im_start|>system\n{prompt}<|im_end|>\n"
         f"<|im_start|>user\n{payload}<|im_end|>\n<|im_start|>assistant\n"
     )
-    result = cpu_writer()(
-        message,
-        max_tokens=max_tokens,
-        temperature=0,
-        repeat_penalty=1.05,
-        grammar=grammar,
-        stop=["<|im_end|>"],
+    proc, session, endpoint = cpu_writer()
+    if proc.poll() is not None:
+        raise RuntimeError("Qwen stopped")
+    response = session.post(
+        endpoint + "/completion",
+        json={
+            "prompt": message,
+            "n_predict": max_tokens,
+            "temperature": 0,
+            "repeat_penalty": 1.05,
+            "grammar": grammar,
+            "stop": ["<|im_end|>"],
+            "cache_prompt": False,
+        },
+        timeout=(2, 180),
     )
-    choice = result["choices"][0]
-    if choice["finish_reason"] != "stop":
+    response.raise_for_status()
+    result = response.json()
+    if (
+        result.get("truncated")
+        or result.get("stop_type") == "limit"
+        or result["tokens_predicted"] >= max_tokens
+    ):
         raise ValueError("incomplete_generation")
-    return choice["text"].strip()
+    return result["content"].strip()
 
 
 @lru_cache(maxsize=1)
