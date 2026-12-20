@@ -11,7 +11,7 @@ from . import config as C
 # and its repairs, IndicTrans2 on CPU and the Gemini audit. 120 s / 6 calls left
 # no room for a single repair or a slow CPU translation.
 ARTICLE_SECONDS = C.setting("article_seconds", 360)
-ARTICLE_CALLS = C.setting("article_calls", 10)
+ARTICLE_CALLS = C.setting("article_calls", 12)
 if ARTICLE_SECONDS < 60 or ARTICLE_CALLS < 6:
     raise ValueError("article budget too small")
 
