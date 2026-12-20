@@ -1528,7 +1528,44 @@ EXAM_TERMS = [
 ]
 MARKET_NOISE = [
     "stocks to buy","top picks","technical analyst","Nifty stuck","Sensex today",
-    "market wrap","price target","buy rating","Bitcoin trades at"
+    "market wrap","price target","buy rating","Bitcoin trades at",
+    # Trading-desk headlines: no exam value, and each wasted 6-8 model calls.
+    "will nifty","nifty bulls","nifty bears","santa claus rally","sensex","d-street",
+    "dalal street","penny stock","multibagger","stocks to watch","ex-record date",
+    "ex-date","record date","stock split","bonus issue","dividend stock",
+    "share price target","ipo gmp","grey market premium","do you own any",
+]
+
+# Local crime and accident reports. Kept only when a national or exam angle
+# (agency, court, law, policy, EXAM_TERMS) appears in the headline.
+CRIME_BLOTTER = [
+    "arrested","murder","murdered","gang-raped","raped","rape","stabbed","shot dead",
+    "shot at","body found","bodies recovered","body parts","booked for","extortion",
+    "kidnapped","robbery","theft","dowry","hit-and-run","bus-tanker","truck collision",
+    "head-on collision","burnt to death","road accident","plunges into","gorge",
+    "suicide","lynched","cops recover","police recover",
+]
+CRIME_EXCEPTIONS = [
+    "nia","cbi","enforcement directorate","ed","supreme court","high court","terror",
+    "cyber fraud","extradition","fugitive","poaching","wildlife","bill","act","law",
+    "policy","ministry","scheme","nato","un","border","bsf","army","navy","air force",
+]
+
+# Party-versus-party statements carry no testable fact.
+POLITICAL_PARTIES = [
+    "bjp","congress","aap","tmc","dmk","aiadmk","bsp","rjd","jd(u)","jdu","shiv sena",
+    "cpi(m)","ncp","brs","ysrcp","tdp","inld","sp","jmm","bjd",
+]
+POLITICAL_RHETORIC = [
+    "slams","slammed","hits out","lashes out","attacks","accuses","alleges","targets",
+    "mocks","jibe","taunts","questions","labels","traitor","betrayed","should answer",
+    "look within","petty politics","vote chori","blames","counters","rebuts","dares",
+    "challenges","calls out","fires back","war of words","explain how",
+]
+POLITICAL_EXCEPTIONS = [
+    "bill","act","amendment","ordinance","constitution","election commission","verdict",
+    "supreme court","high court","parliament passes","lok sabha passes","rajya sabha passes",
+    "president","governor","delimitation","census",
 ]
 
 
@@ -2440,6 +2477,15 @@ def pre_reject_article(
     if any(has_term(title,t) for t in MARKET_NOISE) and not any(
         has_term(title,t) for t in ("rbi","sebi","gdp","policy")):
         return True,"market_noise"
+    if any(has_term(title,t) for t in CRIME_BLOTTER) and not any(
+        has_term(title,t) for t in CRIME_EXCEPTIONS + EXAM_TERMS):
+        return True,"crime_blotter"
+    if (
+        any(has_term(title,t) for t in POLITICAL_PARTIES)
+        and any(has_term(title,t) for t in POLITICAL_RHETORIC)
+        and not any(has_term(title,t) for t in POLITICAL_EXCEPTIONS)
+    ):
+        return True,"political_rhetoric"
     if not is_relevant_article(
         title,
         summary,
@@ -5580,6 +5626,17 @@ def main():
         candidates
     )
 
+    # One event, one article: same-event stories from other outlets become
+    # corroborating sources instead of separate writer jobs.
+    from acenews.cluster import cluster
+    processing_queue, clustered = cluster(processing_queue)
+    print(
+        "SAME-EVENT CLUSTERS:",
+        sum(1 for row in processing_queue if row.get("_cluster")),
+        "| merged stories:",
+        len(clustered),
+    )
+
     # ========================================================
     # DEEP PROCESS + QUALITY GATE + CATEGORY BALANCE
     # ========================================================
@@ -6052,9 +6109,14 @@ def main():
     run.report.finish(len(processed_articles),generation,reason)
     run.history.flush()
     internal_errors=any(item["stage"]=="internal_error" for item in run.report.data["items"])
+    from acenews.reporting import save_run
+    def record_run(saved):
+        save_run(db, run, generation, saved=saved, target=MAX_ARTICLES,
+                 category_counts=category_counts, source_counts=source_counts)
     if not processed_articles:
         print("::warning::No articles published. See run report and private pending reviews.")
         print("TOTAL ARTICLES SAVED 0")
+        record_run(0)
         scheduled_failure = run.apply and os.getenv("ACENEWS_FAIL_ON_ZERO") == "1"
         if scheduled_failure:
             print("::error::Scheduled edition accepted zero articles. Inspect acenews-report.")
@@ -6099,6 +6161,7 @@ def main():
         validate_saved(actual)
         print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
+    record_run(len(processed_articles))
     if generation.remaining>=2 and generation.deadline-time.monotonic()>15:
         from acenews.quiz_backfill import backfill
         backfill(db,generation)

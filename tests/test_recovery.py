@@ -45,7 +45,7 @@ def test_allowlisted_primary_needs_full_text_and_can_decline_unrelated_context()
             "fact_source_ids"
         ] == [0, 0, 0]
         assert [v["label"] for v in article["evidence_sources"]] == ["NASA"]
-        assert len(g.ask.call_args.args[1]["references"]) == 1
+        assert len(audit_call(g.ask).args[1]["references"]) == 1
         assert p["research"] == [] and study.validate_saved(article)
     for source, full, words in [
         ("NASA", False, 500),
@@ -197,3 +197,9 @@ def test_zero_valid_stories_generates_report_without_public_writes(
     assert report["items"][0]["issues"] == ["restricted"]
     assert "TOTAL ARTICLES SAVED 0" in capsys.readouterr().out
     save.assert_not_called()
+
+
+def audit_call(ask):
+    """The editorial audit call; static GK and quiz calls may follow it."""
+    from acenews import study as _s
+    return next(c for c in reversed(ask.call_args_list) if c.args[0] in (_s.AUDITOR, _s.SINGLE_AUDIT))

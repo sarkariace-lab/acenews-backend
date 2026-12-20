@@ -1,0 +1,192 @@
+"""Exam-grade upgrade: noise gate, clustering, static GK, statement MCQs, telemetry."""
+
+import copy
+from collections import Counter
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+import current_affairs as news
+import education as edu
+from acenews import cluster as CL, publication as pub, reporting, study
+
+
+@pytest.mark.parametrize(
+    "title,reason",
+    [
+        ("Will Nifty bulls deliver a Santa Claus rally? 5 factors to decide D-Street's fate", "market_noise"),
+        ("Wealth Erosion! 5 penny stocks plunge up to 66% in last 1-yr", "market_noise"),
+        ("Tamil Nadu Woman Gang-Raped At Home. 4, Including Minor, Arrested", "crime_blotter"),
+        ("Sonia Gandhi, Rahul should answer on her 'vote chori': BJP on court ordering FIR", "political_rhetoric"),
+    ],
+)
+def test_noise_gate_drops_before_any_model_call(title, reason):
+    assert news.pre_reject_article(dict(title=title, source="NDTV")) == (True, reason)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "RBI policy affects stocks to buy today",
+        "5 held in Leh for Himalayan ibex poaching",
+        "Lok Sabha passes bill as Congress slams BJP over delimitation",
+    ],
+)
+def test_noise_gate_keeps_exam_angles(title):
+    # Other source-dependent relevance filters may still apply; the new gates must not.
+    reason = news.pre_reject_article(dict(title=title, source="The Hindu"))[1]
+    assert reason not in {"market_noise", "crime_blotter", "political_rhetoric"}
+
+
+def row(i, source, title):
+    return dict(source=source, link=f"https://example.com/{i}", title=title, date="2026-12-20")
+
+
+def test_same_event_from_other_outlets_is_clustered_once():
+    rows = [
+        row(1, "BBC World", "Romania accuses Russia of attacking three cargo ships in Nato country's waters"),
+        row(2, "Al Jazeera", "Romania says Russian drones hit three cargo ships in its waters"),
+        row(3, "BBC World", "Romania says Russia attacked cargo ships again"),
+        row(4, "NDTV", "RBI keeps repo rate unchanged at 5.5%"),
+    ]
+    primaries, merged = CL.cluster(rows)
+    assert [r["link"] for r in primaries][0] == rows[0]["link"]
+    assert [s["label"] for s in primaries[0]["_cluster"]] == ["Al Jazeera"]
+    # A same-outlet follow-up is not corroboration.
+    assert rows[2] not in merged and len(merged) == 1
+
+
+def fake_gen(points, valid):
+    gen = Mock(stats=Counter())
+    gen.ask.side_effect = [dict(points=points), dict(valid=valid)]
+    return gen
+
+
+ARTICLE = dict(
+    title="Council approves coastal fishing scheme",
+    brief="The council approved a coastal fishing scheme.",
+    what_happened="The council approved a scheme for coastal fishing families.",
+    background="Fishing supports many coastal households.",
+    topic="schemes",
+    category="National",
+    content="", why_it_matters="", exam_relevance="", key_facts=[], revision_points=[],
+)
+P1 = dict(kind="institution", en="The Department of Fisheries works under the Ministry of Fisheries, Animal Husbandry and Dairying.",
+          hi="मत्स्य पालन विभाग मत्स्य पालन, पशुपालन और डेयरी मंत्रालय के अधीन काम करता है।")
+P2 = dict(kind="constitution", en="Fisheries is listed as a State subject in Entry 21 of the State List in the Seventh Schedule.",
+          hi="मत्स्य पालन सातवीं अनुसूची की राज्य सूची की प्रविष्टि 21 में राज्य का विषय है।")
+P3 = dict(kind="geography", en="India has a coastline of about 7516 kilometres touching nine coastal states.",
+          hi="भारत की तटरेखा लगभग 7516 किलोमीटर है जो नौ तटीय राज्यों को छूती है।")
+
+
+def test_static_gk_keeps_only_audited_points():
+    gen = fake_gen([P1, P2, P3], [True, True, False])
+    gk = study.static_gk(gen, dict(ARTICLE))
+    assert gk["en"] == [P1["en"], P2["en"]] and gk["hi"] == [P1["hi"], P2["hi"]]
+    assert gen.stats["static_gk_audit_reject"] == 1
+    study.validate_static_gk(gk)
+
+
+def test_static_gk_needs_two_audited_points_and_valid_hindi():
+    assert study.static_gk(fake_gen([P1, P2], [True, False]), dict(ARTICLE)) is None
+    bad = dict(P2, hi="मत्स्य पालन राज्य सूची की प्रविष्टि 22 में है।")  # number changed
+    gen = fake_gen([P1, bad], [True, True])
+    assert study.static_gk(gen, dict(ARTICLE)) is None
+    assert gen.ask.call_count == 1  # no audit call for fewer than two local passes
+
+
+def test_static_gk_is_quiz_grounding():
+    a = dict(ARTICLE, static_gk=dict(en=[P1["en"], P2["en"]], hi=[P1["hi"], P2["hi"]]))
+    assert P2["en"] in edu.grounding(a)
+    with pytest.raises(ValueError):
+        study.validate_static_gk(dict(en=[P1["en"]], hi=[P1["hi"]]))
+
+
+SOURCE = "The council approved a coastal fishing scheme worth 500 crore for Kerala and Tamil Nadu on Monday."
+STATEMENT_Q = dict(
+    exam_tags=["UPSC", "STATE_PSC"], difficulty="medium", question_type="statement", correct_option_index=0,
+    source_evidence="The council approved a coastal fishing scheme worth 500 crore for Kerala and Tamil Nadu",
+    localizations=dict(
+        en=dict(
+            question="Consider the following statements:\n1. The scheme is worth 500 crore for coastal fishing.\n"
+                     "2. The scheme covers only Kerala and Karnataka states.\nWhich of the statements given above is/are correct?",
+            options=["1 only", "2 only", "Both 1 and 2", "Neither 1 nor 2"],
+            explanation="Statement 1 is correct; statement 2 is wrong because Tamil Nadu is covered, not Karnataka.",
+        ),
+        hi=dict(
+            question="निम्नलिखित कथनों पर विचार कीजिए:\n1. यह योजना तटीय मत्स्य पालन के लिए 500 करोड़ की है।\n"
+                     "2. यह योजना केवल केरल और कर्नाटक राज्यों को कवर करती है।\nऊपर दिए गए कथनों में से कौन सा/से सही है/हैं?",
+            options=["केवल 1", "केवल 2", "1 और 2 दोनों", "न तो 1 और न ही 2"],
+            explanation="कथन 1 सही है; कथन 2 गलत है क्योंकि तमिलनाडु शामिल है, कर्नाटक नहीं।",
+        ),
+    ),
+)
+
+
+def test_statement_question_passes_without_verbatim_answer():
+    assert edu.is_statement_question(STATEMENT_Q)
+    assert len(edu.statement_parts(STATEMENT_Q["localizations"]["en"]["question"])) == 2
+    edu.validate_question(copy.deepcopy(STATEMENT_Q), SOURCE)
+
+
+def test_statement_question_format_is_enforced():
+    q = copy.deepcopy(STATEMENT_Q)
+    q["localizations"]["en"]["options"][0] = "Kerala only"
+    q["localizations"]["hi"]["options"][0] = "केवल केरल"
+    with pytest.raises(edu.ValidationError, match="statement option format"):
+        edu.validate_question(q, SOURCE)
+    q = copy.deepcopy(STATEMENT_Q)
+    q["source_evidence"] = "The council approved a scheme for Goa beaches and ports"
+    with pytest.raises(edu.ValidationError, match="unsupported evidence"):
+        edu.validate_question(q, SOURCE)
+
+
+def test_statement_stems_are_compared_without_boilerplate():
+    other = copy.deepcopy(STATEMENT_Q)
+    other["localizations"]["en"]["question"] = (
+        "Consider the following statements:\n1. Ports in Goa gained new cargo berths this winter.\n"
+        "2. The cargo berths were funded by a central grant.\nWhich of the statements given above is/are correct?"
+    )
+    from difflib import SequenceMatcher
+
+    assert SequenceMatcher(None, edu.stem_key(STATEMENT_Q), edu.stem_key(other)).ratio() < 0.88
+
+
+def test_failed_feeds_are_recorded(monkeypatch):
+    monkeypatch.setattr(pub.time, "sleep", lambda s: None)
+    crawl = Mock()
+    crawl.get.side_effect = requests.ConnectionError("down")
+    source = dict(name="Example", feed="https://example.com/rss", base_url="https://example.com",
+                  fetch_mode="full_text", blocked=False)
+    monkeypatch.setattr(pub.S, "blocked", lambda *a: False)
+    failures = []
+    assert list(pub.entries(crawl, source, set(), failures)) == []
+    assert failures == [dict(source="Example", reason="ConnectionError", status=None)]
+
+
+def test_scraper_run_summary_is_written_only_when_publishing():
+    db = Mock()
+    run = Mock(apply=True, failed_feeds=[dict(source="ESPN", reason="empty_feed", status=None)])
+    run.report.data = dict(pending_review=2, stop_reason="article_limit", counts={"validated": 1},
+                           issues={"short_body": 3}, raw=150, candidates=100, queue=90)
+    gen = Mock(stats=Counter(model_calls=12, qwen_calls=4, reviewed=1))
+    doc = reporting.save_run(db, run, gen, saved=1, target=5,
+                             category_counts={"Science": 1}, source_counts={"NASA": 1})
+    summary = db.collection.return_value.document.return_value.set.call_args.args[0]
+    db.collection.assert_called_with("scraper_runs")
+    assert doc and summary["articles_saved"] == 1 and summary["model_calls"] == 12
+    assert summary["failed_feeds"][0]["source"] == "ESPN" and summary["category_counts"] == {"Science": 1}
+    run.apply = False
+    assert reporting.save_run(Mock(), run, gen, saved=0, target=5, category_counts={}, source_counts={}) is None
+
+
+def test_build_records_exam_score_and_target_exams():
+    from datetime import datetime
+
+    edit = dict(title="T", story_title="S", brief="b", what_happened="w", background="g",
+                why_it_matters="m", exam_relevance="e", paragraphs=["p"],
+                evidence=[dict(fact="f", source=0)], revision=[dict(question="q?", answer="a")])
+    r = dict(id="x", source="NASA", link="https://example.com", datetime=datetime(2026, 12, 20))
+    a = study.build(r, edit, [], 84, "science")
+    assert a["exam_score"] == 8 and a["target_exams"] == ["UPSC", "SSC_CGL", "RAILWAYS"]

@@ -143,7 +143,7 @@ class Research:
             summary = set(E.norm(row.get("rss_summary", "")).split())
             self.news.append((row, headline, summary))
 
-    def related(self, primary, terms, raw):
+    def related(self, primary, terms, raw, prefer=frozenset()):
         if not self.news_crawl or len(terms) < 2:
             return
         ranked = []
@@ -152,20 +152,28 @@ class Research:
             ref = dict(label=row["source"], url=row["link"], date=row["date"])
             matched = set(terms) & (title | summary)
             when = row.get("datetime")
+            # A clustered sibling already matched this event on headline and
+            # entities, so it skips the keyword gate but not access or date rules.
+            sibling = ref["url"] in prefer
             if (
                 not ref["date"]
                 or not when
                 or not 0 <= (date.today() - when.date()).days <= 3
                 or not independent(primary, ref)
                 or S.blocked(self.blocks, ref["url"], ref["label"])
-                or not title & set(terms)
-                or len(matched) < 2
-                or not anchors & matched
-                or (len(matched) == 2 and not anchors <= matched)
+                or not sibling
+                and (
+                    not title & set(terms)
+                    or len(matched) < 2
+                    or not anchors & matched
+                    or (len(matched) == 2 and not anchors <= matched)
+                )
             ):
                 continue
             ref["date"] = when.date().isoformat()
-            ranked.append((len(matched) + len(title & set(terms)), ref))
+            ranked.append(
+                (len(matched) + len(title & set(terms)) + (100 if sibling else 0), ref)
+            )
         for _, ref in sorted(ranked, key=lambda pair: -pair[0])[:3]:
             try:
                 resp = self.news_crawl.get(ref["url"])
@@ -193,7 +201,8 @@ class Research:
         """Retrieve on-topic leads. Only the subsequent citation audit can accept them."""
         primary = dict(label=row["source"], url=row["link"])
         title = row["title"]
-        chosen = list(self.related(primary, keywords(title, notes), raw))
+        prefer = frozenset(s["url"] for s in row.get("_cluster") or ())
+        chosen = list(self.related(primary, keywords(title, notes), raw, prefer))
         science = topic in {"science", "environment", "sports", "defence"}
         for kind in (topic, "economy" if science else "science"):
             for ref in self.lookup(title, notes, kind):

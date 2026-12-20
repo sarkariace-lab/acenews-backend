@@ -438,6 +438,12 @@ def verify_question(question, article):
     en, hi = (question["localizations"][lang] for lang in ("en", "hi"))
     correct = question["correct_option_index"]
     source = edu.grounding(article)
+    if edu.is_statement_question(question):
+        # False statements differ from the source on purpose, so their values are
+        # judged by the independent quiz review. Hindi must still mirror English.
+        for field in ("question", "explanation"):
+            parallel(en[field], hi[field], article.get("protected_names", ()))
+        return
     for field in ("question", "explanation", "answer"):
         if field == "answer":
             eng, translated = en["options"][correct], hi["options"][correct]

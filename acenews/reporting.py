@@ -85,3 +85,48 @@ class Report:
             "pending_review",
             self.data["pending_review"],
         )
+
+
+def save_run(db, run, gen, *, saved, target, category_counts, source_counts):
+    """Write one private scraper_runs summary. Telemetry never fails a run."""
+    if not run.apply:
+        return None
+    from datetime import datetime, timezone
+    from firebase_admin import firestore
+
+    now = datetime.now(timezone.utc)
+    run_id = os.getenv("GITHUB_RUN_ID") or now.strftime("%H%M%S")
+    attempt = os.getenv("GITHUB_RUN_ATTEMPT", "1")
+    doc_id = f"{now:%Y-%m-%d}_{run_id}_{attempt}"
+    data = run.report.data
+    stats = dict(gen.stats)
+    summary = dict(
+        run_id=run_id,
+        code_version=os.getenv("GITHUB_SHA", "local"),
+        trigger=os.getenv("GITHUB_EVENT_NAME", "local"),
+        target=target,
+        articles_saved=saved,
+        pending_review=data.get("pending_review", 0),
+        stop_reason=data.get("stop_reason", ""),
+        outcome=data.get("outcome", ""),
+        raw=data.get("raw", 0),
+        candidates=data.get("candidates", 0),
+        queue=data.get("queue", 0),
+        category_counts={k: int(v) for k, v in category_counts.items()},
+        source_counts={k: int(v) for k, v in source_counts.items()},
+        stage_counts=data.get("counts", {}),
+        top_issues=dict(Counter(data.get("issues", {})).most_common(15)),
+        failed_feeds=list(getattr(run, "failed_feeds", [])),
+        model_calls=int(stats.get("model_calls", 0)),
+        qwen_calls=int(stats.get("qwen_calls", 0)),
+        static_gk_ready=int(stats.get("static_gk_ready", 0)),
+        reviewed=int(stats.get("reviewed", 0)),
+        finished_at=firestore.SERVER_TIMESTAMP,
+    )
+    try:
+        db.collection("scraper_runs").document(doc_id).set(summary)
+        print("SCRAPER RUN RECORDED", doc_id, "saved", saved)
+        return doc_id
+    except Exception as exc:  # noqa: BLE001 - telemetry must not break publishing
+        print("::warning::scraper_runs write failed:", type(exc).__name__)
+        return None

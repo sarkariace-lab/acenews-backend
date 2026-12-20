@@ -214,7 +214,7 @@ def test_news_uses_only_notes_then_translation_then_audit():
     assert "93" not in str(p["facts"]) and LEDE not in str(a) and TITLE not in str(a)
     assert gen.ask.call_args_list[1].args[1]["draft"] == DRAFT
     assert gen.translator.translate.called and gen.quiz.called
-    assert gen.ask.call_args.args[1]["hindi"] == HI
+    assert audit_call(gen.ask).args[1]["hindi"] == HI
 
 
 @pytest.mark.parametrize(
@@ -495,7 +495,7 @@ def test_only_used_research_is_visible_and_indices_are_remapped():
         extra[1]["url"],
     ]
     assert a["fact_source_ids"] == [0, 1, 0]
-    assert g.ask.call_args.args[1]["references"][1] is None
+    assert audit_call(g.ask).args[1]["references"][1] is None
     assert len(p["research"]) == 2
     assert all(r["text"] not in str(a) + str(p) for r in extra)
     edit["background"] += " The project included 315 laboratories."
@@ -600,3 +600,9 @@ def test_truncated_planning_draft_is_retried_once():
     )
     assert g.draft({"what": ["field notes"]}) == DRAFT
     assert g.infer.call_count == 2 and g.stats["incomplete_draft"] == 1
+
+
+def audit_call(ask):
+    """The editorial audit call; static GK and quiz calls may follow it."""
+    from acenews import study as _s
+    return next(c for c in reversed(ask.call_args_list) if c.args[0] in (_s.AUDITOR, _s.SINGLE_AUDIT))

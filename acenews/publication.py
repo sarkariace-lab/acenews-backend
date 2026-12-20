@@ -62,9 +62,10 @@ def crawler(blocks):
     )
 
 
-def entries(crawl, s, blocks):
+def entries(crawl, s, blocks, failures=None):
     if not active(s, blocks):
         return
+    items = []
     for attempt in range(3):
         try:
             response = crawl.get(s["feed"])
@@ -107,8 +108,18 @@ def entries(crawl, s, blocks):
                 "restricted",
                 "host_backoff",
             }:
+                if failures is not None:
+                    failures.append(
+                        dict(
+                            source=s["name"],
+                            reason=reason or type(exc).__name__,
+                            status=getattr(exc, "status", None),
+                        )
+                    )
                 return
             time.sleep(2**attempt)
+    if not items and failures is not None:
+        failures.append(dict(source=s["name"], reason="empty_feed", status=None))
     for e in items:
         try:
             url = canonical(e.link)
@@ -235,6 +246,7 @@ class Run:
         self.report = Report(self.apply)
         self.history = H.History(db, self.apply)
         self.retry = []
+        self.failed_feeds = []
         self.stop_reason = "queue_complete"
 
     def eligible(self, rows):
@@ -326,7 +338,7 @@ class Run:
 
     def feeds(self, name):
         source = registry()[name]
-        rows = list(entries(self.crawl, source, self.blocks))
+        rows = list(entries(self.crawl, source, self.blocks, self.failed_feeds))
         if isinstance(self.gen, AceBrain) and source["fetch_mode"] == "full_text":
             self.gen.research.index(rows)
         self.seen.update(
@@ -387,6 +399,12 @@ class Run:
         )
         if hasattr(self, "history"):
             self.history.delta[row["source"]]["passes"] += 1
+        cited = {ref["url"] for ref in data.get("evidence_sources", [])}
+        data["also_reported_by"] = [
+            dict(label=s["label"], url=s["url"], date=s.get("date", ""))
+            for s in row.get("_cluster") or []
+            if s["url"] not in cited and not S.blocked(self.blocks, s["url"], s["label"])
+        ]
         self.prior[uid] = (data["title"], private["facts"])
         if data["category"] == "World":
             data["category"] = "International"

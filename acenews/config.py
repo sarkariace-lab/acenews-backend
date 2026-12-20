@@ -30,6 +30,22 @@ DUPLICATE = setting("duplicate_similarity", 84)
 # Two sections of one article count as repeats only when nearly identical.
 SECTION_DUPLICATE = setting("section_duplicate", 93)
 EXAM = setting("exam_threshold", 40)
+# Exams each reader topic serves, in the quiz's exam-tag vocabulary.
+TARGET_EXAMS = setting(
+    "target_exams",
+    {
+        "polity": ["UPSC", "STATE_PSC", "SSC_CGL"],
+        "schemes": ["UPSC", "STATE_PSC", "BANKING_IBPS"],
+        "economy": ["UPSC", "BANKING_IBPS", "SSC_CGL"],
+        "international": ["UPSC", "SSC_CGL", "STATE_PSC"],
+        "science": ["UPSC", "SSC_CGL", "RAILWAYS"],
+        "environment": ["UPSC", "STATE_PSC", "SSC_CGL"],
+        "defence": ["UPSC", "SSC_CGL", "STATE_PSC"],
+        "awards": ["SSC_CGL", "SSC_CHSL", "BANKING_IBPS", "RAILWAYS"],
+        "sports": ["SSC_CGL", "SSC_CHSL", "RAILWAYS"],
+    },
+)
+DEFAULT_EXAMS = ["UPSC", "SSC_CGL", "STATE_PSC"]
 SECTION_BONUS = setting("section_bonus", 15)
 HERO = setting("hero_threshold", 70)
 ATTEMPTS = min(3, setting("attempts", 3))
