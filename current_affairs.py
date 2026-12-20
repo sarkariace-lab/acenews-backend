@@ -3444,6 +3444,11 @@ def request_gemini_with_fallback(
 
     last_error = ""
 
+    # One logical request costs one per-article call, however many 503 retries
+    # or fallback models it takes. The article deadline (budget.timeout/wait)
+    # still bounds the retries, so an outage cannot crowd out static GK or quiz.
+    budget.reserve()
+
     for model in models:
 
         if should_skip_gemini_model(
@@ -3464,7 +3469,7 @@ def request_gemini_with_fallback(
 
             try:
 
-                budget.reserve()
+                budget.timeout()
                 response = requests.post(
                     endpoint,
                     headers={

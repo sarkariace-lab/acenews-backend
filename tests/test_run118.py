@@ -446,14 +446,26 @@ def test_transport_counts_timeouts_and_hides_errors(monkeypatch, capsys):
     monkeypatch.setattr(news, "should_skip_gemini_model", lambda name: False)
     monkeypatch.setattr(news, "mark_gemini_capacity_failure", lambda name: None)
     monkeypatch.setattr(budget, "wait", lambda t: None)
-    monkeypatch.setattr(budget, "ARTICLE_CALLS", 6)
     post = Mock(side_effect=requests.ReadTimeout("sensitive_request_data"))
     monkeypatch.setattr(news.requests, "post", post)
     with budget.article(time.monotonic() + 300):
+        # Every model and retry is tried, but the request costs one article call.
+        assert news.request_gemini_with_fallback({}) == (None, None)
+        assert budget.current.get().calls == 1
+    assert post.call_count == 9 and post.call_args.kwargs["timeout"] == 100
+    assert "sensitive_request_data" not in capsys.readouterr().out
+    # The per-article call cap still applies to each new request.
+    monkeypatch.setattr(budget, "ARTICLE_CALLS", 1)
+    with budget.article(time.monotonic() + 300):
+        news.request_gemini_with_fallback({})
         with pytest.raises(budget.Exhausted):
             news.request_gemini_with_fallback({})
-    assert post.call_count == 6 and post.call_args.kwargs["timeout"] == 100
-    assert "sensitive_request_data" not in capsys.readouterr().out
+    # And the article deadline still stops retries.
+    post.reset_mock()
+    with budget.article(time.monotonic() - 1):
+        with pytest.raises(budget.Exhausted):
+            news.request_gemini_with_fallback({})
+    assert not post.called
 
 
 def test_budget_stops_save_pending_after_editor(monkeypatch):
