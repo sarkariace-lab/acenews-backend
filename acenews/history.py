@@ -53,6 +53,7 @@ class History:
         self.rejected = {}
         self.delta = defaultdict(Counter)
         self.streak = Counter()
+        self.deferred = Counter()
 
     def load(self, rows):
         if not rows:

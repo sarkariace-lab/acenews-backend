@@ -140,19 +140,24 @@ def cpu_generate(prompt, payload, max_tokens, notes):
     proc, session, endpoint = cpu_writer()
     if proc.poll() is not None:
         raise RuntimeError("Qwen stopped")
-    response = session.post(
-        endpoint + "/completion",
-        json={
-            "prompt": message,
-            "n_predict": max_tokens,
-            "temperature": 0,
-            "repeat_penalty": 1.05,
-            "grammar": grammar,
-            "stop": ["<|im_end|>"],
-            "cache_prompt": False,
-        },
-        timeout=(2, budget.timeout(180)),
-    )
+    try:
+        response = session.post(
+            endpoint + "/completion",
+            json={
+                "prompt": message,
+                "n_predict": max_tokens,
+                "temperature": 0,
+                "repeat_penalty": 1.05,
+                "grammar": grammar,
+                "stop": ["<|im_end|>"],
+                "cache_prompt": False,
+            },
+            timeout=(2, budget.timeout(180)),
+        )
+    except requests.Timeout as exc:
+        # The read timeout is the article's remaining budget. Reporting it as a
+        # network failure discarded the draft and hid the real cause.
+        raise budget.Exhausted("article_timeout") from exc
     response.raise_for_status()
     result = response.json()
     if (

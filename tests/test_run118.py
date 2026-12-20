@@ -348,8 +348,9 @@ def test_retry_tail_is_bounded():
 def test_model_deadline_and_call_limit():
     with budget.article(time.monotonic() + 500):
         assert budget.timeout() == 100
-        for _ in range(6):
+        for _ in range(budget.ARTICLE_CALLS):
             budget.reserve()
+        assert budget.left() == 0
         with pytest.raises(budget.Exhausted):
             budget.reserve()
     with budget.article(time.monotonic() - 1):
@@ -445,6 +446,7 @@ def test_transport_counts_timeouts_and_hides_errors(monkeypatch, capsys):
     monkeypatch.setattr(news, "should_skip_gemini_model", lambda name: False)
     monkeypatch.setattr(news, "mark_gemini_capacity_failure", lambda name: None)
     monkeypatch.setattr(budget, "wait", lambda t: None)
+    monkeypatch.setattr(budget, "ARTICLE_CALLS", 6)
     post = Mock(side_effect=requests.ReadTimeout("sensitive_request_data"))
     monkeypatch.setattr(news.requests, "post", post)
     with budget.article(time.monotonic() + 300):

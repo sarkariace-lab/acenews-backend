@@ -256,9 +256,14 @@ class Run:
                 continue
             metrics = {}
             if history:
-                if history.streak[row["source"]] >= 3:
-                    self.report.record(row, "deferred", ["subscription_streak"])
-                    continue
+                if history.streak[row["source"]] >= C.SUBSCRIPTION_STREAK:
+                    # Paywalls are per article. Probe every Nth row so one
+                    # accessible story reopens the source instead of losing the
+                    # rest of it for the whole run.
+                    history.deferred[row["source"]] += 1
+                    if history.deferred[row["source"]] % C.SUBSCRIPTION_PROBE:
+                        self.report.record(row, "deferred", ["subscription_streak"])
+                        continue
                 if H.skip(history.rejected.get(H.key(row))):
                     self.report.record(
                         row, "cached", [history.rejected[H.key(row)]["reason"]]

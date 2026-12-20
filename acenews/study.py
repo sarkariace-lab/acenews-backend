@@ -174,7 +174,7 @@ def section_problems(en, hi=False):
         yield (
             "content",
             "short_body",
-            f"Body has {len(parts)} paragraphs of {lengths} words. Write 3–5 paragraphs of at least 25 words. Observe the supplied body length limit. Show the event, mechanism, example and limitations. Do not count the brief or other sections.",
+            f"Body has {len(parts)} paragraphs of {lengths} words ({sum(lengths)} in total). Write 3–5 paragraphs of at least {16 if hi else 25} words and at least {90 if hi else C.MIN_BODY_WORDS} words in total. Observe the supplied body length limit. Show the event, mechanism, example and limitations. Do not count the brief or other sections.",
         )
     n = len(en["brief"].split())
     if not (26 if hi else 36) <= n <= (125 if hi else 78):
@@ -523,6 +523,11 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
     for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 2:
             break
+        # Keep calls for the repair itself, the audit and one transport retry.
+        # Without this, repairs consumed the per-article cap before the audit.
+        if attempt and budget.left() < 3:
+            gen.stats["repair_budget_stop"] += 1
+            break
         instructions = SINGLE_EDIT if len(refs) == 1 else EDIT
         if attempt >= 2:
             instructions += (
@@ -544,6 +549,7 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
                     ],
                     source_plan=plan,
                     omitted_by_draft=precision.omissions(plan, draft),
+                    min_body_words=C.MIN_BODY_WORDS,
                     max_body_words=min(260, int(plan["primary_words"] * 0.75)),
                     topic=row["title"],
                     previous=previous,
@@ -568,6 +574,7 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
                 key == "brief" and code == "brief_length" for key, code, _ in faults
             )
             and gen.remaining >= 5
+            and budget.left() >= 3
             and not gen.expired()
         ):
             brief_tried = True
@@ -924,7 +931,9 @@ def reader_score(row, raw):
         raise ValueError("restricted")
     if (
         metrics["words"] < Q.MIN_PRIMARY_WORDS
-        or metrics["words"] * 0.75 < C.MIN_BODY_WORDS
+        # The body must be >= MIN_BODY_WORDS and <= 75% of the source. Reject
+        # sources whose window is too narrow before spending any model calls.
+        or metrics["words"] * 0.75 < C.MIN_BODY_WORDS + C.BODY_MARGIN
         or len(set(E.words(text))) < C.MIN_WORDS
     ):
         raise ValueError("thin_source")
@@ -1130,7 +1139,7 @@ def _prepare(row, raw, gen, prior, resolve, research):
             a["protected_names"] = plan["names"]
             calls_before_quiz = gen.stats["model_calls"]
             try:
-                if gen.expired() or gen.remaining < 2 or budget.current.get().calls > 4:
+                if gen.expired() or gen.remaining < 2 or budget.left() < 3:
                     raise edu.Unavailable("quiz_budget")
                 quiz = gen.quiz(a)
                 edu.require(quiz, "insufficient_source")

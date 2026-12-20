@@ -5,6 +5,15 @@ from contextvars import ContextVar
 from contextlib import contextmanager
 from dataclasses import dataclass
 from education import Unavailable
+from . import config as C
+
+# One article spans the Gemini source plan, two CPU Qwen calls, the Gemini edit
+# and its repairs, IndicTrans2 on CPU and the Gemini audit. 120 s / 6 calls left
+# no room for a single repair or a slow CPU translation.
+ARTICLE_SECONDS = C.setting("article_seconds", 360)
+ARTICLE_CALLS = C.setting("article_calls", 10)
+if ARTICLE_SECONDS < 60 or ARTICLE_CALLS < 6:
+    raise ValueError("article budget too small")
 
 
 class Exhausted(Unavailable):
@@ -23,7 +32,7 @@ current = ContextVar("article_budget", default=None)
 
 @contextmanager
 def article(run_end):
-    token = current.set(Limit(min(run_end, time.monotonic() + 120)))
+    token = current.set(Limit(min(run_end, time.monotonic() + ARTICLE_SECONDS)))
     try:
         yield
     finally:
@@ -44,9 +53,15 @@ def reserve():
     timeout()
     limit = current.get()
     if limit:
-        if limit.calls >= 6:
+        if limit.calls >= ARTICLE_CALLS:
             raise Exhausted("article_call_limit")
         limit.calls += 1
+
+
+def left():
+    """Model calls still available to the current article."""
+    limit = current.get()
+    return ARTICLE_CALLS - limit.calls if limit else ARTICLE_CALLS
 
 
 def wait(seconds):

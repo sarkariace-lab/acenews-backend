@@ -5414,6 +5414,13 @@ def main():
         MAX_ARTICLES
     )
 
+    if os.getenv("ACENEWS_PUBLISH") != "1":
+        print(
+            "::warning::PREVIEW MODE: ACENEWS_PUBLISH is not 1. "
+            "Nothing (articles or pending reviews) will be written to Firestore. "
+            "Run the workflow with mode=publish to save."
+        )
+
     print(
         "DEEP EXPLANATION:",
         (
