@@ -649,15 +649,25 @@ _HI = dict(
 
 
 def consonants(text):
+    """Sound skeleton shared by an English word and its Devanagari spelling:
+    flight/फ्लाइट -> plt, oxygen/ऑक्सीजन -> ksjn, new zealand/न्यूज़ीलैंड."""
+    text = re.sub("ao$", "av", name(text))
+    # English spelling to sound, before the Devanagari map.
+    text = re.sub(r"tion", "shn", text)
+    text = re.sub(r"gh(?=t|$)", "", text)
+    text = text.replace("ph", "f").replace("ck", "k").replace("sh", "s").replace("ch", "C")
+    text = re.sub(r"c(?=[eiy])", "s", text)
+    text = re.sub(r"g(?=[eiy])", "j", text)
     text = (
-        re.sub("ao$", "av", name(text))
-        .replace("sh", "s")
-        .replace("ch", "c")
-        .replace("ph", "f")
-        .replace("w", "v")
+        text.replace("c", "k").replace("C", "c").replace("q", "k")
+        .replace("x", "ks").replace("z", "j")
     )
+    # Anusvara and chandrabindu stand for a nasal consonant (डेमोंस्ट्रेशन).
+    text = text.replace("\u0902", "न").replace("\u0901", "न")
     text = "".join(_HI.get(c, c) for c in text)
-    return re.sub(r"(.)\1+", r"\1", re.sub("[^bcdfghjklmnpqrstvxz]", "", text))
+    text = text.replace("f", "p")
+    # Vowels, h and the semi-vowels v/w/y vary freely between the two scripts.
+    return re.sub(r"(.)\1+", r"\1", re.sub("[^bcdgjklmnprst]", "", text))
 
 
 def translated_name(term, text):
@@ -668,4 +678,8 @@ def translated_name(term, text):
         return True
     words = {consonants(w) for w in re.findall(r"[A-Za-z\u0900-\u097f]+", text)}
     wanted = [consonants(w) for w in key.split() if w not in ("of", "and", "the")]
-    return bool(wanted) and all(w and w in words for w in wanted)
+    if bool(wanted) and all(w and w in words for w in wanted):
+        return True
+    # Hindi often writes a two-word place as one word (New Zealand -> न्यूज़ीलैंड).
+    joined = "".join(wanted)
+    return len(wanted) >= 2 and len(joined) >= 4 and joined in words

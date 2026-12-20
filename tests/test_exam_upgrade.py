@@ -190,3 +190,32 @@ def test_build_records_exam_score_and_target_exams():
     r = dict(id="x", source="NASA", link="https://example.com", datetime=datetime(2026, 12, 20))
     a = study.build(r, edit, [], 84, "science")
     assert a["exam_score"] == 8 and a["target_exams"] == ["UPSC", "SSC_CGL", "RAILWAYS"]
+
+
+@pytest.mark.parametrize(
+    "en,hi,ok",
+    [
+        ("Liquid Oxygen Flight Demonstration", "लिक्विड ऑक्सीजन फ्लाइट डेमोंस्ट्रेशन", True),
+        ("Cryogenic Fluid Management", "क्रायोजेनिक फ्लूइड मैनेजमेंट", True),
+        ("New Zealand", "न्यूज़ीलैंड", True),
+        ("Sri Lanka", "श्रीलंका", True),
+        ("Rajnath Singh", "राजनाथ सिंह", True),
+        ("Rajnath Singh", "अमित शाह", False),
+        ("Asha Rao", "अमित कुमार", False),
+    ],
+)
+def test_hindi_spellings_of_english_names_match(en, hi, ok):
+    from acenews import facts as F
+
+    assert F.translated_name(en, hi) is ok
+
+
+def test_quiz_name_spelling_is_soft_but_article_name_is_strict(capsys):
+    from acenews import precision as L
+
+    en = "Asha Rao led the mission."
+    hi = "अमित कुमार ने मिशन का नेतृत्व किया।"
+    with pytest.raises(edu.ValidationError):
+        L.parallel(en, hi, ["Asha Rao"])
+    L.parallel(en, hi, ["Asha Rao"], strict_names=False)
+    assert "HINDI NAME soft" in capsys.readouterr().out

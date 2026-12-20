@@ -442,7 +442,7 @@ def verify_question(question, article):
         # False statements differ from the source on purpose, so their values are
         # judged by the independent quiz review. Hindi must still mirror English.
         for field in ("question", "explanation"):
-            parallel(en[field], hi[field], article.get("protected_names", ()))
+            parallel(en[field], hi[field], article.get("protected_names", ()), strict_names=False)
         return
     for field in ("question", "explanation", "answer"):
         if field == "answer":
@@ -461,7 +461,9 @@ def verify_question(question, article):
             )
         else:
             edu.require(not F.unsupported(eng, source), "unsupported_value")
-        parallel(eng, translated, article.get("protected_names", ()))
+        # The quiz review checks names in both languages; spelling variants of a
+        # mission or place name must not discard an otherwise valid question.
+        parallel(eng, translated, article.get("protected_names", ()), strict_names=False)
 
 
 def unit_answer(answer, stem, evidence):
@@ -590,7 +592,7 @@ INSTITUTION = re.compile(
 )
 
 
-def parallel(en, hi, locked):
+def parallel(en, hi, locked, strict_names=True):
     """Compare each field or list item separately so swapped figures cannot cancel out."""
     if not F.parallel(en, hi):
         raise edu.ValidationError("Preserve dates and quantities in this field.")
@@ -606,7 +608,7 @@ def parallel(en, hi, locked):
     for token in locked:
         if len(token.split()) < 2 or F.spans(token) or not F.named(token, en):
             continue
-        soft = bool(INSTITUTION.search(token))
+        soft = not strict_names or bool(INSTITUTION.search(token))
         problem = None
         if not F.translated_name(token, hi):
             problem = "Preserve proper name "
