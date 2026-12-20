@@ -99,3 +99,64 @@ def test_edit_repairs_stop_with_calls_left_for_audit(monkeypatch):
     # The first edit runs; the repair is skipped so the audit keeps its calls.
     assert gen.ask.call_count == 1
     assert gen.stats["repair_budget_stop"] == 1
+
+
+def test_ordinary_hindi_words_are_not_boilerplate():
+    from acenews import quality as Q
+
+    assert not Q.offending("अदालत में मामला लंबित है।")
+    assert not Q.offending("भारत की नाटो सदस्यता पर चर्चा हुई।")
+    assert Q.offending("अनुवाद लंबित")
+    assert Q.offending("Translation pending")
+
+
+def test_hindi_may_read_or_spell_acronyms():
+    import education as edu
+    from acenews import precision as L
+
+    for hi in ("नासा ने 3 मिशन भेजे।", "NASA ने 3 मिशन भेजे।"):
+        edu.validate_pair("NASA sent 3 missions.", hi, "brief")
+    edu.validate_pair("The BBC reported it.", "बीबीसी ने यह बताया।", "brief")
+    L.parallel("NASA and NASA staff", "नासा कर्मचारी", [])
+    with pytest.raises(edu.ValidationError):
+        edu.validate_pair("The BBC reported it.", "समाचार ने यह बताया।", "brief")
+
+
+def test_translated_institution_is_soft_but_swapped_person_is_hard():
+    import education as edu
+    from acenews import precision as L
+
+    en = "The Government of National Unity met Asha Rao."
+    L.parallel(en, "राष्ट्रीय एकता सरकार ने Asha Rao से भेंट की।",
+               ["Government of National Unity", "Asha Rao"])
+    with pytest.raises(edu.ValidationError):
+        L.parallel(en, "राष्ट्रीय एकता सरकार ने अमित कुमार से भेंट की।",
+                   ["Government of National Unity", "Asha Rao"])
+
+
+def test_key_facts_overlap_is_exempt_from_ratio_but_not_from_copying():
+    from acenews import editor as E, quality as Q
+
+    material = ("The ministry approved a scheme worth 500 crore for coastal "
+                "fishing villages in Kerala and Tamil Nadu on Monday evening.")
+    guard = E.Guard("Scheme", material)
+    restated = "The ministry approved a scheme worth 500 crore for coastal fishing villages."
+    hard, _ = Q.overlap({"key_facts": [restated]}, guard, [])
+    assert "key_facts" not in hard
+    hard, _ = Q.overlap({"key_facts": [material]}, guard, [])
+    assert hard["key_facts"] == "copied sentence"
+
+
+def test_only_fields_over_their_own_limit_are_flagged():
+    from acenews import config as C, editor as E, quality as Q
+
+    material = " ".join(f"word{i}" for i in range(200))
+    guard = E.Guard("Run", material)
+    unique = " ".join(f"fresh{i}" for i in range(100))
+    # content shares ~20% of its runs: over 0.15 overall, under the 0.25 body limit
+    shared = " ".join(f"word{i}" for i in range(27))
+    content = shared + " " + unique
+    hard, ratio = Q.overlap({"content": content}, guard, [])
+    assert ratio > C.OVERLAP and C.CONTENT_OVERLAP == 0.25 and not hard
+    hard, _ = Q.overlap({"content": content, "brief": shared}, guard, [])
+    assert set(hard) == {"brief"}

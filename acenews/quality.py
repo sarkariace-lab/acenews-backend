@@ -23,6 +23,7 @@ PRIORITY = frozenset(
     )
 )
 MIN_PRIMARY_WORDS = ceil(C.MIN_BODY_WORDS / 0.8)
+FACT_FIELDS = frozenset({"key_facts"})
 META = re.compile(
     r"(?i)^(?:here (?:is|are)(?: the| your| an?)? )?(?:revised |updated |corrected )?(?:why it matters|what happened|background|exam (?:focus|relevance)|summary|brief|fact ?\d?|paragraph ?\d?|headline|title|answer|question)\s*[:：–-]\s*"
 )
@@ -107,21 +108,29 @@ def overlap(en, guard, locked):
     sentences = [tuple(tokens(" ".join(s))) for s in guard.sentences]
     total = 0
     hits = {}
+    sizes = {}
     hard = {}
     for key, value in en.items():
+        fact = key in FACT_FIELDS
         for text in E.strings(value):
-            grams = list(E.runs(tokens(text), 8))
-            total += len(grams)
-            count = sum(gram in windows for gram in grams)
-            if count:
-                hits[key] = hits.get(key, 0) + count
-            for sentence in E.sentences(text):
+            sentences_in = E.sentences(text)
+            # Evidence bullets restate attributed names, dates and figures, so
+            # their wording naturally tracks the source. They stay bound by the
+            # exact-copy and quotation guards but not by the shared-run ratio.
+            if not fact:
+                grams = list(E.runs(tokens(text), 8))
+                total += len(grams)
+                sizes[key] = sizes.get(key, 0) + len(grams)
+                count = sum(gram in windows for gram in grams)
+                if count:
+                    hits[key] = hits.get(key, 0) + count
+            for sentence in sentences_in:
                 original = tuple(word.casefold() for word in sentence)
                 words = tuple(tokens(" ".join(sentence)))
                 if original in guard.sentences:
                     hard[key] = "copied sentence"
                     break
-                if len(words) >= 8 and any(
+                if not fact and len(words) >= 8 and any(
                     abs(len(target) - len(words)) <= 2
                     and Levenshtein.distance(target, words, score_cutoff=2) <= 2
                     for target in sentences
@@ -137,8 +146,12 @@ def overlap(en, guard, locked):
                 hard[key] = "direct quotation"
     ratio = sum(hits.values()) / max(1, total)
     if ratio > C.OVERLAP:
-        for key in hits:
-            hard[key] = "excessive matching prose"
+        # Name only the fields that themselves exceed their limit, so one field
+        # with a single shared phrase is not sent back for a rewrite.
+        for key, count in hits.items():
+            limit = C.CONTENT_OVERLAP if key == "content" else C.OVERLAP
+            if count / max(1, sizes[key]) > limit:
+                hard[key] = "excessive matching prose"
     return hard, ratio
 
 

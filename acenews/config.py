@@ -23,6 +23,8 @@ SENTENCE_SIMILARITY = setting("sentence_similarity",0.72)
 SENTENCE_EDITS = setting("sentence_edits",3)
 SENTENCE_WORDS = setting("sentence_words",7)
 OVERLAP = setting("fourgram_fraction", 0.15)
+# The body explains the same event at length; allow more shared phrasing there.
+CONTENT_OVERLAP = max(OVERLAP, setting("content_overlap", 0.25))
 REPEAT = setting("section_overlap", 0.60)
 DUPLICATE = setting("duplicate_similarity", 84)
 EXAM = setting("exam_threshold", 40)
@@ -56,10 +58,12 @@ WALL = patterns(
 JUNK = patterns(
     "boilerplate",
     [
-        r"\b(?:subscri\w+|log[ -]?in|sign[ -]?(?:in|up)|cookies?|newsletters?|upgrade|premium stories|captcha|pending|not connected|coming soon|publisher rights retained|original report|click here|read more)\b",
+        r"\b(?:subscri\w+|log[ -]?in|sign[ -]?(?:in|up)|cookies?|newsletters?|upgrade|premium stories|captcha|(?:translation|content|update|summary|preparation) (?:is )?pending|pending (?:translation|update|review)|not connected|coming soon|publisher rights retained|original report|click here|read more)\b",
         r"\b(?:follow us|join our|download (?:the|our) app|on (?:whatsapp|telegram)|share this (?:story|article)|sponsored (?:post|content)|also read|advertisement|stock picks?|stocks? to (?:buy|watch)|target price|investment advice)\b",
         r"\b(?:investors?|readers?|traders?|you) (?:should|must|can consider|are advised to)\b|\b(?:buy|sell|hold) (?:these |the )?(?:shares|stocks)\b",
-        r"https?://|www\.|<[^>]*>|सदस्यता|लॉग इन|जल्द आ रहा|लंबित",
+        # Only placeholder phrases. Bare लंबित ("pending") and सदस्यता
+        # ("membership", e.g. NATO membership) are ordinary news Hindi.
+        r"https?://|www\.|<[^>]*>|सदस्यता (?:लें|लीजिए|खरीदें)|लॉग इन|जल्द आ रहा|अनुवाद लंबित",
     ],
 )
 FILLER = patterns(

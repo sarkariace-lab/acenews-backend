@@ -74,6 +74,19 @@ def protected_acronyms(en):
     prose = '\n'.join(line for line in en.splitlines() if line.strip() not in HEADINGS)
     return set(re.findall(r'\b[A-Z]{2,}\b', prose)) - {'NOT','TRUE','FALSE','AND','THE','ONLY','EXCEPT','OR','IT'}
 
+_HI_LETTERS = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (
+    'ए', 'बी', 'सी', 'डी', 'ई', 'एफ', 'जी', 'एच', 'आई', 'जे', 'के', 'एल', 'एम',
+    'एन', 'ओ', 'पी', 'क्यू', 'आर', 'एस', 'टी', 'यू', 'वी', 'डब्ल्यू', 'एक्स', 'वाई', 'ज़ेड')))
+
+def acronym_in(acronym, hi):
+    """An acronym may stay in Latin script, be read as a word (नासा) or spelled out (बीबीसी)."""
+    if re.search(r'\b' + re.escape(acronym) + r'\b', hi):
+        return True
+    spelled = '[\\s.-]?'.join(_HI_LETTERS[c] for c in acronym if c in _HI_LETTERS)
+    if spelled and re.search(spelled.replace('ज़', 'ज़?'), unicodedata.normalize('NFC', hi)):
+        return True
+    return F.translated_name(acronym, hi)
+
 def validate_pair(en, hi, path, devanagari=True):
     require(isinstance(hi, str), f'{path}: expected text')
     if not en.strip():
@@ -82,7 +95,7 @@ def validate_pair(en, hi, path, devanagari=True):
     require(text(hi), f'{path}: missing Hindi')
     if devanagari: require(bool(re.search('[\u0900-\u097f]', hi)), f'{path}: no Devanagari')
     require(F.parallel(en,hi), f'{path}: preserve numeric tokens and counts exactly: {dict(numbers(en))}')
-    missing = sorted(a for a in protected_acronyms(en) if not re.search(r"\b"+re.escape(a)+r"\b",hi))
+    missing = sorted(a for a in protected_acronyms(en) if not acronym_in(a, hi))
     require(not missing, f'{path}: preserve these acronyms verbatim: {missing}')
 
 def validate_translation(en, hi):

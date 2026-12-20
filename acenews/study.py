@@ -899,6 +899,9 @@ def translate(gen, en, locked=()):
             edu.validate_translation(en, draft)
             return draft
         print("STUDY HINDI", attempt + 1, "repair", ",".join(sorted(corrections)))
+        for key in sorted(corrections):
+            # Validator messages name the rule and expected tokens, not prose.
+            print("STUDY HINDI reason", key, corrections[key][:140])
         if corrections == last_errors:
             gen.stats["repeat_stop"] += 1
             break

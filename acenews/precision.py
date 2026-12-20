@@ -567,22 +567,42 @@ def omissions(plan, text):
     return [item for item in anchors(plan) if absent(item)]
 
 
+INSTITUTION = re.compile(
+    r"\b(?:government|ministry|department|university|institute|institution|observatory|"
+    r"council|commission|committee|court|bank|agency|organi[sz]ation|party|army|navy|"
+    r"force|board|authority|laborator(?:y|ies)|facility|division|center|centre|"
+    r"mission|company|corporation|association|union|unity|national|international|"
+    r"federation|assembly|parliament|research|programme|program|office|bureau|fund)\b",
+    re.I,
+)
+
+
 def parallel(en, hi, locked):
     """Compare each field or list item separately so swapped figures cannot cancel out."""
     if not F.parallel(en, hi):
         raise edu.ValidationError("Preserve dates and quantities in this field.")
+    # Hindi may keep an acronym in Latin, read it (नासा) or spell it (बीबीसी), and
+    # may use a pronoun for a repeat mention. Require presence, not equal counts.
     for token in edu.protected_acronyms(en):
-        if len(re.findall(r"\b" + re.escape(token) + r"\b", en)) != len(
-            re.findall(r"\b" + re.escape(token) + r"\b", hi)
-        ):
+        if not edu.acronym_in(token, hi):
             raise edu.ValidationError("Preserve acronym " + token)
+    # Person names must survive (a swapped name is a factual error). Institution
+    # names are often translated (Government of National Unity -> राष्ट्रीय एकता
+    # सरकार), which no spelling check can verify; the bilingual audit that always
+    # follows translation checks their meaning, so those are only logged.
     for token in locked:
         if len(token.split()) < 2 or F.spans(token) or not F.named(token, en):
             continue
+        soft = bool(INSTITUTION.search(token))
+        problem = None
         if not F.translated_name(token, hi):
-            raise edu.ValidationError("Preserve proper name " + token)
-        if F.name(hi).count(F.name(token)) > F.name(en).count(F.name(token)):
-            raise edu.ValidationError("Repeated proper name " + token)
+            problem = "Preserve proper name "
+        elif F.name(hi).count(F.name(token)) > F.name(en).count(F.name(token)):
+            problem = "Repeated proper name "
+        if problem and soft:
+            print("HINDI NAME soft", problem.strip(), repr(token))
+        elif problem:
+            raise edu.ValidationError(problem + token)
 
 
 def plan_problems(en, ids, plan):

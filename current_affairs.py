@@ -5665,10 +5665,11 @@ def main():
                 ARTICLE_DELAY
             )
 
-            if len(
-                processed_articles
-            ) >= MAX_ARTICLES:
-
+            # Overflow stories already passed quality and are merged after the
+            # loop, so they count toward the target. Stop writing new ones.
+            if len(processed_articles) + len(overflow_articles) >= MAX_ARTICLES:
+                run.stop_reason = "article_limit"
+                print("TARGET REACHED:", len(processed_articles) + len(overflow_articles), "quality-passed of", MAX_ARTICLES)
                 break
 
         except Exception as error:
