@@ -13,6 +13,7 @@ def repair(db,limit=150):
     docs=list(db.collection('current_affairs').where(filter=FieldFilter('is_active','==',True)).limit(limit).stream())
     for doc in docs:
         a=doc.to_dict() or {}
+        if not a.get('quality_report',{}).get('passed'):continue
         if doc.id=='acenews-test-001' or not a.get('link'):continue
         if a.get('image_url') and a.get('image_status')=='ready':ready+=1;continue
         update=resolve_article_image({**a,'article_id':doc.id},refresh=True)
