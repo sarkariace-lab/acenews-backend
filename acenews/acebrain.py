@@ -46,7 +46,7 @@ def parse_notes(output, evidence, guard):
             and E.safe(note)
             and guard.ok(note)
             and E.grounded(note, [evidence])
-            and not precision.unsupported(note, evidence)
+            and not E.F.unsupported(note, evidence)
             and note not in facts["what"]
         ):
             facts["what"].append(note)
@@ -73,6 +73,9 @@ class AceBrain(edu.Generator):
     def _infer(self, prompt, data, limit):
         if self.expired() or not self.enabled:
             raise edu.Unavailable("generation_unavailable")
+        from . import budget
+
+        budget.reserve()
         self.stats["qwen_calls"] += 1
         return self.infer(prompt, data, limit)
 
@@ -106,16 +109,11 @@ class AceBrain(edu.Generator):
                     + " Keep exactly: "
                     + plan["context_detail"]
                 )
+        # The source plan already identifies the checked context detail.
+        # The editor and final auditor read the actual reference. Do not invoke
+        # a second note extractor for the same background material.
         for ref in context[:1]:
-            try:
-                extra = self._infer(NOTES, ref["text"], 220)
-                checked = parse_notes(extra, ref["text"], E.Guard("", ref["text"]))
-                notes.extend(
-                    "Background only (" + ref["date"] + "): " + v
-                    for v in checked["what"][:3]
-                )
-            except ValueError:
-                continue
+            notes.append("Context attribution: " + ref["label"] + " " + ref["date"])
         for instruction in (
             WRITE,
             WRITE + "\nUse one short phrase per field. Limit each to 10 words.",

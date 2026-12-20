@@ -2,11 +2,11 @@
 
 import re
 from decimal import Decimal
-from rapidfuzz.distance import Levenshtein
 from datetime import datetime
 from collections import Counter
 
 import education as edu
+from . import facts as F
 from . import editor as E
 from .research import STOP
 
@@ -113,7 +113,7 @@ def menus(refs):
     event = {
         f"P{i}": value
         for i, value in enumerate(values)
-        if not unsupported(value, refs[0]["text"])
+        if not nonverbatim(value, refs[0]["text"])
     }
     context = {}
     for index, ref in enumerate(refs[1:], 1):
@@ -124,7 +124,7 @@ def menus(refs):
             if kind != "dates"
             and not re.fullmatch(r"(?:19|20)\d{2}", v)
             and len(v.split()) <= 4
-            and not unsupported(v, body)
+            and not nonverbatim(v, body)
         }
         # Allow a precise recurring concept in an abstract with no usable statistic.
         terms = Counter(
@@ -191,6 +191,10 @@ def present(literal, text):
 
 
 def unsupported(text, source, *, headline=False):
+    return F.unsupported(text, source)
+
+
+def nonverbatim(text, source, *, headline=False):
     """Call after source formatting is restored. Headline wording is editorial."""
 
     # Case can change when a written count starts a sentence.
@@ -322,11 +326,20 @@ def restore(edit, plan, refs):
         if not isinstance(value, str):
             return value
         value = re.sub(
-            r"\[\[(?:D\d+|CONTEXT)\]\]",
-            lambda m: labels.get(m.group(), m.group()),
+            r"\[+\s*(D\s*\d+|CONTEXT)\s*\]+",
+            lambda m: labels.get(
+                "[[" + m[1].replace(" ", "").upper() + "]]", m.group()
+            ),
             value,
         )
-        return substitute(value, variants)
+        # Nested markers and the empty CONTEXT placeholder leaked from single-source edits.
+        value = re.sub(r"\[\[\s*\]\]", "", value)
+        value = re.sub(
+            r"\[\[([\w .’'-]{2,70})\]\]",
+            lambda m: m[1] if F.named(m[1], combined) else m[0],
+            value,
+        )
+        return value if "required" in plan else substitute(value, variants)
 
     return restore_value(edit)
 
@@ -384,80 +397,34 @@ def protected_name(name, source):
 
 
 def expected_values(found, source, locked=()):
-    """Return short comparison candidates only, never the source passage."""
-    token = identity(found)
-    candidates = list(dict.fromkeys(values(source)))
-    if token[0] == "number":
-        candidates = [
-            v
-            for v in candidates
-            if identity(v)[:2] == token[:2] and identity(v)[-1] == token[-1]
+    spans = F.spans(found)
+    if not spans:
+        return [
+            term for term in locked if F.named(term, source) and F.named(term, found)
         ]
-    elif token[0] in {"range", "date"}:
-        candidates = [v for v in candidates if identity(v)[0] == token[0]]
-    elif CALENDAR.fullmatch(found):
-        candidates = CALENDAR.findall(source)
-    else:
-        candidates = [
-            n
-            for n in locked
-            if present(n, source)
-            and any(
-                word[:1].casefold() == found[:1].casefold()
-                and Levenshtein.distance(
-                    word.casefold(), found.casefold(), score_cutoff=2
-                )
-                <= 2
-                for word in n.split()
-            )
-        ]
-        if not candidates:
-            candidates = [
-                word
-                for word in CAPITAL.findall(source)
-                if len(word) >= 4
-                and Levenshtein.distance(
-                    word.casefold(), found.casefold(), score_cutoff=1
-                )
-                <= 1
-            ]
-    return list(dict.fromkeys(candidates))[:4]
+    return list(
+        dict.fromkeys(
+            v.raw for v in F.spans(source) if F.comparable(spans[0].value, v.value)
+        )
+    )
 
 
 def changed_names(text, source, locked=(), *, headline=False):
-    """Check mid-sentence proper nouns and spelling variants of protected names."""
+    """Report actually observed unmatched surname tokens. Names never hard-block."""
     if headline:
         return []
-    errors = set()
-    known = {w for name in locked for w in CAPITAL.findall(name)}
-    for match in CAPITAL.finditer(text):
-        word = match.group().removesuffix("’s").removesuffix("'s")
-        before = text[: match.start()].rstrip()
-        if present(word, source):
-            continue
-        # Case by itself is insufficient. Look for a misspelled, partially matched
-        # multi-word name or an altered protected entity. The audit checks new claims.
-        adjacent = before.split()[-1] if before else ""
-        if CALENDAR.fullmatch(word) or (
-            adjacent
-            and adjacent not in NOT_NAME
-            and present(adjacent, source)
-            and any(m.group().startswith(adjacent + " ") for m in NAME.finditer(source))
-        ):
-            errors.add(word)
-        elif any(
-            len(q) >= 4 and Levenshtein.distance(q, word, score_cutoff=1) == 1
-            for q in known
-        ):
-            errors.add(word)
-    for name in locked:
-        if not protected_name(name, source):
-            continue
-        if re.search(
-            r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.I
-        ) and not present(name, text):
-            errors.add(name)
-    return sorted(errors)
+    known = {
+        F.name(m.group()).split()[0] for m in NAME.finditer(source) if " " in m.group()
+    }
+    return sorted(
+        {
+            word
+            for m in NAME.finditer(text)
+            if F.name(m.group()).split()[0] in known
+            for word in m.group().split()[1:]
+            if not F.named(word, source)
+        }
+    )
 
 
 def verify_question(question, article):
@@ -469,36 +436,31 @@ def verify_question(question, article):
             eng, translated = en["options"][correct], hi["options"][correct]
         else:
             eng, translated = en[field], hi[field]
-        bad = unsupported(eng, source) + changed_names(eng, source)
-        if field == "answer" and re.fullmatch(NUMBER, eng):
-            # "How many months?" can take "11" when evidence gives "11 months".
-            # Never license a substring of 111, -11, 11.5, a range or an amount.
-            evidence = question["source_evidence"]
-            matches = values(evidence)
-            if eng not in matches:
-                unit = re.search(
-                    r"\bhow many (years?|months?|weeks?|days?|hours?|minutes?|seconds?)\b",
-                    en["question"],
-                    re.I,
-                )
-                edu.require(
-                    unit
-                    and any(
-                        v.casefold() == f"{eng} {unit[1]}".casefold() for v in matches
-                    ),
-                    "Use the complete quantity in the correct option or specify its unit in the question.",
-                )
-                bad = [v for v in bad if v != eng]
-        edu.require(
-            not bad,
-            f"Use only the exact article names, quantities and dates. Recheck {bad[:5]}",
-        )
-        names = [
-            w
-            for w in CAPITAL.findall(eng)
-            if present(w, source) and re.search(r"\w\s" + re.escape(w) + r"\b", source)
-        ]
-        parallel(eng, translated, names)
+        evidence = question["source_evidence"]
+        if (
+            field == "answer"
+            and re.fullmatch(NUMBER, eng)
+            and not F.contains(eng, evidence)
+        ):
+            edu.require(
+                unit_answer(eng, en["question"], evidence),
+                "Use the complete quantity and correct unit.",
+            )
+        else:
+            edu.require(not F.unsupported(eng, source), "unsupported_value")
+        parallel(eng, translated, article.get("protected_names", ()))
+
+
+def unit_answer(answer, stem, evidence):
+    unit = re.search(
+        r"\bhow many (years?|months?|weeks?|days?|hours?|minutes?|seconds?)\b",
+        stem,
+        re.I,
+    )
+    values = F.spans(evidence)
+    return bool(
+        unit and len(values) == 1 and F.contains(answer + " " + unit[1], evidence)
+    )
 
 
 def verify_plan(plan, refs, allow_single=False):
@@ -514,7 +476,7 @@ def verify_plan(plan, refs, allow_single=False):
             and len(detail.split()) <= 4
             and not re.fullmatch(r"(?:19|20)\d{2}", detail)
             and present(detail, refs[index]["text"])
-            and not unsupported(detail, refs[index]["text"]),
+            and not nonverbatim(detail, refs[index]["text"]),
             "context_detail",
         )
     primary = refs[0]["text"]
@@ -526,7 +488,7 @@ def verify_plan(plan, refs, allow_single=False):
                 edu.text(s)
                 and len(s) <= 120
                 and present(s, primary)
-                and not unsupported(s, primary)
+                and not nonverbatim(s, primary)
                 for s in spans
             ),
             "nonliteral_" + key,
@@ -587,6 +549,10 @@ def anchors(plan):
 
 
 def omissions(plan, text):
+    if "required" in plan:
+        return F.missing(plan["required"], text) + [
+            v for v in plan["names"] if not F.named(v, text)
+        ]
     # A 3 inside a date, a range or a different unit cannot fill a missing value.
     amounts = set(values(text))
     counts = {v.casefold() for v in amounts}
@@ -603,38 +569,42 @@ def omissions(plan, text):
 
 def parallel(en, hi, locked):
     """Compare each field or list item separately so swapped figures cannot cancel out."""
-    if Counter(values(en)) != Counter(values(hi)):
-        raise edu.ValidationError(
-            f"Preserve these exact dates and quantities in this field: {values(en)}"
-        )
-    for token in (
-        set(locked)
-        | set(ACRONYM.findall(en))
-        | set(CALENDAR.findall(en))
-        | set(values(en))
-    ):
-        pattern = r"(?<!\w)" + re.escape(clean(token)) + r"(?!\w)"
-        if len(re.findall(pattern, clean(en))) != len(re.findall(pattern, clean(hi))):
-            raise edu.ValidationError(
-                "Keep exactly the same occurrences in Hindi of " + token
-            )
+    if not F.parallel(en, hi):
+        raise edu.ValidationError("Preserve dates and quantities in this field.")
+    for token in edu.protected_acronyms(en):
+        if len(re.findall(r"\b" + re.escape(token) + r"\b", en)) != len(
+            re.findall(r"\b" + re.escape(token) + r"\b", hi)
+        ):
+            raise edu.ValidationError("Preserve acronym " + token)
+    for token in locked:
+        if len(token.split()) < 2 or F.spans(token) or not F.named(token, en):
+            continue
+        if not F.translated_name(token, hi):
+            raise edu.ValidationError("Preserve proper name " + token)
+        if F.name(hi).count(F.name(token)) > F.name(en).count(F.name(token)):
+            raise edu.ValidationError("Repeated proper name " + token)
 
 
 def plan_problems(en, ids, plan):
     article = "\n".join(E.strings(en))
-    missing = omissions(plan, article)
-    if missing:
-        for token in missing:
-            print(f"LITERAL MISMATCH article expected={token!r} found=<missing>")
-        yield "content", "missing_literals", f"Restore the main report's exact details where supported: {missing}. Preserve the relationships."
+    if "required" not in plan:
+        # Historic callers of the raw marker API. Replay upgrades persisted plans.
+        missing = omissions(plan, article)
+        if missing:
+            for token in missing:
+                print(f"LITERAL MISMATCH article expected={token!r} found=<missing>")
+            yield "content", "missing_literals", f"Restore the main report's exact details where supported: {missing}."
     source = plan["context_source"]
     detail = plan["context_detail"]
-    if not source:
+    if not source or not detail:
         return
     if not any(
-        idx == source and present(detail, fact)
+        idx == source and (F.contains(detail, fact) or F.named(detail, fact))
         for idx, fact in zip(ids, en["key_facts"])
     ):
         yield "key_facts", "missing_context_fact", f"Explain the specific finding containing [{detail}] from reference {source}. Cite it and retain the exact date or study year."
-    if not present(detail, en["background"]) and not present(detail, en["content"]):
+    if not any(
+        F.contains(detail, v) or F.named(detail, v)
+        for v in (en["background"], en["content"])
+    ):
         yield "background", "unused_context", f"Explain why [{detail}] matters for this event. Respect the date, scope and limitations of reference {source}."

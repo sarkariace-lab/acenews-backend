@@ -76,7 +76,7 @@ EDIT = dict(
 )
 # Length and field-alignment fixture only. Real IndicTrans2 exercises run in model-check.
 HI = dict(
-    title="गाँवों में नदी की जाँच",
+    title="गाँवों में नदी की जाँच के छह केंद्र",
     brief="दूरदराज के गाँवों को अब पानी की जाँच के लिए छह केंद्र मिलेंगे। नमूने की जाँच करके नतीजा आने पर प्रयोगशाला संबंधित गाँव को सूचना भेजेगी।",
     content="गाँव के कुएँ पर काम करने वाली टीम जाँच से पहले नमूने की पहचान करती है। नतीजा उसी जगह के लोगों को भेजना ज़रूरी है जहाँ से पानी लिया गया था। नमूना गलत जगह से जोड़ने पर सूचना गलत परिवारों को पहुँच सकती है।\n\nसाप्ताहिक जाँच से अलग समय पर लिए गए नमूनों के नतीजों में फर्क समझ आता है। यह जानने के लिए कि कोई बीमार क्यों पड़ा दूसरी जानकारी भी चाहिए।\n\nसुबह पानी लाने जा रहे परिवार को उसी समय जोखिम की सूचना मिलने पर दूसरा कुआँ चुनने का मौका मिलता है। बाद में आने वाली रिपोर्ट योजना बनाने में काम आती है।",
     what_happened="प्रयोगशाला अब खराब नतीजा आते ही गाँव की परिषद को चेतावनी भेजेगी।",
@@ -112,7 +112,6 @@ def run(
         infer=Mock(
             side_effect=[
                 NOTES,
-                *([NOTES] * int(bool(extra) and (plan or PLAN)["context_source"] > 0)),
                 DRAFT,
             ]
         ),
@@ -121,6 +120,9 @@ def run(
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
     def ask(prompt, data, schema):
+        if prompt.startswith("Repair this one sentence"):
+            assert set(data) == {"sentence", "source_sentence", "expected"}
+            return {"sentence": data["sentence"]}
         if prompt == study.BRIEF:
             return {
                 "brief": repaired_brief
@@ -204,7 +206,8 @@ def test_news_uses_only_notes_then_translation_then_audit():
     )
     assert (
         gen.infer.call_args_list[0].args[1] == SOURCE
-        and gen.infer.call_args_list[1].args[1] == REF["text"]
+        and gen.infer.call_count == 2
+        and REF["text"] not in str(gen.infer.call_args_list[-1].args[1])
         and gen.infer.call_args_list[-1].args[1][: len(p["facts"]["what"])]
         == p["facts"]["what"]
     )
@@ -249,7 +252,8 @@ def test_news_uses_only_notes_then_translation_then_audit():
         dict(quiz=False),
     ],
 )
-def test_fail_closed(change):
+def test_fail_closed(change, monkeypatch):
+    monkeypatch.setenv("ACENEWS_REQUIRE_QUIZ", "1")
     gen, a, _ = run(**change)
     assert a["status"] == "held" and "title" not in a
     if "edit" in change:

@@ -150,10 +150,10 @@ FINAL_QUALITY_MIN_SCORE = 58
 # National/Science keywords used by the old scorer.
 #
 CATEGORY_PRE_RELEVANCE_MIN = {
-    "National": 22,
-    "Economy": 16,
-    "International": 18,
-    "Science": 20,
+    "National": 20,
+    "Economy": 15,
+    "International": 16,
+    "Science": 18,
     "Sports": 12,
 }
 
@@ -1514,6 +1514,24 @@ NATIONAL_KEYWORDS = [
 # WORD COUNT MATCHING
 # ============================================================
 
+def has_term(text,term):
+    """Whole news terms with an optional regular plural and flexible hyphens."""
+    pattern=r"[\s‐‑–-]+".join(map(re.escape,term.split()))
+    return bool(re.search(r"(?<!\w)"+pattern+r"(?:es|s)?(?!\w)",text,re.I))
+
+
+EXAM_TERMS = [
+    "monsoon","rabi","kharif","msp","acreage","crop","wildlife","poaching",
+    "tiger reserve","border","bsf","fugitive","extradition","fugitive economic offender",
+    "census","wpi","cpi","disinvestment","wholesale price index","antiviral",
+    "offer for sale","feo","entertainment sector","air ambulance"
+]
+MARKET_NOISE = [
+    "stocks to buy","top picks","technical analyst","Nifty stuck","Sensex today",
+    "market wrap","price target","buy rating","Bitcoin trades at"
+]
+
+
 def keyword_matches(
     text,
     keywords
@@ -1546,7 +1564,7 @@ def keyword_matches(
 
         else:
 
-            if keyword in text:
+            if has_term(text, keyword):
 
                 matches.append(
                     keyword
@@ -1778,7 +1796,7 @@ def weighted_term_score(
 
                 score += weight
 
-        elif term in text:
+        elif has_term(text, term):
 
             score += weight
 
@@ -1960,7 +1978,7 @@ def is_relevant_article(
         "box office",
         "web series",
         "tv show",
-        "entertainment",
+        "entertainment gossip",
         "viral video",
         "viral photo",
         "social media trend",
@@ -1981,11 +1999,11 @@ def is_relevant_article(
 
     for keyword in irrelevant_keywords:
 
-        if keyword in text:
+        if has_term(text, keyword):
 
             return False
 
-    if len(title.split()) < 5:
+    if len(title.split()) < 5 and not any(has_term(title,t) for t in EXAM_TERMS):
         return False
 
     if len(title) < 20:
@@ -1994,10 +2012,9 @@ def is_relevant_article(
     promotional_keywords = [
 
         "buy now",
-        "discount",
-        "coupon",
-        "sale",
-        "offer",
+        "coupon code",
+        "special offer",
+        "limited time offer",
         "sponsored",
         "advertisement",
         "promo code",
@@ -2005,7 +2022,7 @@ def is_relevant_article(
 
     for keyword in promotional_keywords:
 
-        if keyword in text:
+        if has_term(text, keyword):
 
             return False
 
@@ -2017,7 +2034,7 @@ def is_relevant_article(
 # EXAM RELEVANCE + BAD STORY REJECTION
 # ============================================================
 
-HIGH_VALUE_CURRENT_AFFAIRS_TERMS = [
+HIGH_VALUE_CURRENT_AFFAIRS_TERMS = EXAM_TERMS + [
     "supreme court",
     "high court",
     "parliament",
@@ -2225,18 +2242,8 @@ def exam_relevance_score(
     # SOURCE BASE
     # --------------------------------------------------------
 
-    score += min(
-        18,
-        max(
-            0,
-            int(
-                SOURCE_PRIORITY.get(
-                    source,
-                    30
-                ) / 6
-            )
-        )
-    )
+    # A publisher's static rank must not make an unrelated headline relevant.
+    score += 5
 
     score += category_source_bonus(
         source,
@@ -2250,7 +2257,7 @@ def exam_relevance_score(
     high_value_hits = sum(
         1
         for term in HIGH_VALUE_CURRENT_AFFAIRS_TERMS
-        if term in text
+        if has_term(text, term)
     )
 
     score += min(
@@ -2265,7 +2272,7 @@ def exam_relevance_score(
         score += 5
 
     if any(
-        symbol in text
+        has_term(text, symbol)
         for symbol in [
             "₹",
             "$",
@@ -2277,7 +2284,7 @@ def exam_relevance_score(
         score += 4
 
     if any(
-        term in text
+        has_term(text, term)
         for term in [
             "launches",
             "launched",
@@ -2323,7 +2330,7 @@ def exam_relevance_score(
         major_sports_hits = sum(
             1
             for term in MAJOR_SPORTS_TERMS
-            if term in text
+            if has_term(text, term)
         )
 
         score += min(
@@ -2342,17 +2349,17 @@ def exam_relevance_score(
 
     for pattern in LOW_VALUE_PATTERNS:
 
-        if pattern in text:
+        if has_term(text, pattern):
             score -= 30
 
     for pattern in CLICKBAIT_PATTERNS:
 
-        if pattern in text:
+        if has_term(text, pattern):
             score -= 7
 
     for pattern in LOW_EXAM_VALUE_LOCAL_PATTERNS:
 
-        if pattern in text:
+        if has_term(text, pattern):
             score -= 22
 
     # A local sports event should not enter merely because the word
@@ -2360,7 +2367,7 @@ def exam_relevance_score(
     if (
         category == "Sports"
         and any(
-            pattern in text
+            has_term(text, pattern)
             for pattern in [
                 "district-level",
                 "district level",
@@ -2370,7 +2377,7 @@ def exam_relevance_score(
             ]
         )
         and not any(
-            term in text
+            has_term(text, term)
             for term in MAJOR_SPORTS_TERMS
         )
     ):
@@ -2430,6 +2437,9 @@ def pre_reject_article(
             "title_too_long_or_aggregated"
         )
 
+    if any(has_term(title,t) for t in MARKET_NOISE) and not any(
+        has_term(title,t) for t in ("rbi","sebi","gdp","policy")):
+        return True,"market_noise"
     if not is_relevant_article(
         title,
         summary,
@@ -2448,7 +2458,7 @@ def pre_reject_article(
 
     for pattern in LOW_VALUE_PATTERNS:
 
-        if pattern in text:
+        if has_term(text, pattern):
 
             return (
                 True,
@@ -2508,6 +2518,8 @@ def pre_reject_article(
             15
         )
 
+    if any(has_term(title,t) for t in EXAM_TERMS):
+        minimum=min(minimum,14)
     if score < minimum:
 
         return (
@@ -2518,12 +2530,12 @@ def pre_reject_article(
     # Hard reject clearly local/low-value stories even if another keyword
     # happened to inflate the numeric score.
     if any(
-        pattern in text
+        has_term(text, pattern)
         for pattern in LOW_EXAM_VALUE_LOCAL_PATTERNS
     ):
 
         strong_exception = any(
-            term in text
+            has_term(text, term)
             for term in (
                 HIGH_VALUE_CURRENT_AFFAIRS_TERMS
                 + MAJOR_SPORTS_TERMS
@@ -2690,10 +2702,7 @@ def article_priority_score(
     # SOURCE SCORE
     # --------------------------------------------------------
 
-    score += SOURCE_PRIORITY.get(
-        source,
-        30
-    )
+    score += 100 * article.get("_access_score",0.5)
 
     # --------------------------------------------------------
     # CATEGORY SIGNAL
@@ -3376,6 +3385,7 @@ def request_gemini_with_fallback(
 
         return None, None
 
+    from acenews import budget
     models = get_enabled_gemini_models()
 
     if not models:
@@ -3408,6 +3418,7 @@ def request_gemini_with_fallback(
 
             try:
 
+                budget.reserve()
                 response = requests.post(
                     endpoint,
                     headers={
@@ -3418,7 +3429,7 @@ def request_gemini_with_fallback(
                             GEMINI_API_KEY,
                     },
                     json=payload,
-                    timeout=40
+                    timeout=budget.timeout(100)
                 )
 
                 status_code = (
@@ -3529,7 +3540,7 @@ def request_gemini_with_fallback(
                             "seconds"
                         )
 
-                        time.sleep(
+                        budget.wait(
                             delay
                         )
 
@@ -3568,11 +3579,10 @@ def request_gemini_with_fallback(
 
                 return None, None
 
+            except budget.Exhausted:
+                raise
             except requests.RequestException as error:
-
-                last_error = str(
-                    error
-                )
+                last_error = type(error).__name__
 
                 if (
                     attempt
@@ -3601,7 +3611,7 @@ def request_gemini_with_fallback(
                         "seconds"
                     )
 
-                    time.sleep(
+                    budget.wait(
                         delay
                     )
 
@@ -3627,7 +3637,7 @@ def request_gemini_with_fallback(
                     "Gemini unexpected error:",
                     model,
                     "|",
-                    error
+                    type(error).__name__
                 )
 
                 return None, None
@@ -4903,6 +4913,7 @@ def build_balanced_processing_queue(
 
         if rejected:
 
+            article["_pre_rejected"]=reason
             rejected_early += 1
 
             print(
@@ -4973,7 +4984,7 @@ def build_balanced_processing_queue(
         ].sort(
             key=lambda item: (
                 reader_candidate(item),
-                item.get("source") == "NASA",
+                item.get("_access_score",0.5),
                 item.get(
                     "_exam_relevance_score",
                     0
@@ -5459,31 +5470,12 @@ def main():
 
     print()
 
-    print(
-        "SOURCE PRIORITY:"
-    )
-
-    print(
-        "1. The Hindu"
-    )
-
-    print(
-        "2. Indian Express"
-    )
-
-    print(
-        "3. Science Daily"
-    )
-
-    print(
-        "4. Other serious sources"
-    )
-
+    print("Source ranking uses access and historical pass rates")
     # ========================================================
     # INITIALIZE FIREBASE
     # ========================================================
 
-    # Every accepted study edition includes a reviewed bilingual quiz.
+    # A failed quiz can be backfilled after the bilingual edition passes review.
     from acenews.publication import Run, commit_selected
     from acenews.storage import quota_read
     from acenews.acebrain import AceBrain
@@ -5585,6 +5577,9 @@ def main():
     # DEEP PROCESS + QUALITY GATE + CATEGORY BALANCE
     # ========================================================
 
+    for candidate in candidates:
+        if candidate.get("_pre_rejected"):
+            run.history.failure(candidate,candidate["_pre_rejected"])
     processed_articles = []
 
     overflow_articles = []
@@ -5607,7 +5602,7 @@ def main():
             processed = process_article(article, run)
             if not processed.get("_quality_pass",False):
                 if "generation_unavailable" in processed.get("_reject_reasons",[]):
-                    run.report.record(article,"unavailable",["generation_unavailable"],**article["_metrics"])
+                    run.unavailable(article)
                 continue
 
             if can_accept_primary(
@@ -5656,6 +5651,9 @@ def main():
                     ][:90]
                 )
 
+            if run.apply and any(r.get("quiz_status")=="pending" for r in processed_articles) and generation.deadline-time.monotonic() < min(120,run.report.data["budget_seconds"]*.1):
+                run.stop_reason="quiz_reserve"
+                break
             time.sleep(
                 ARTICLE_DELAY
             )
@@ -6044,10 +6042,19 @@ def main():
     print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
     reason = "article_limit" if len(processed_articles)>=MAX_ARTICLES else run.stop_reason
     run.report.finish(len(processed_articles),generation,reason)
+    run.history.flush()
     internal_errors=any(item["stage"]=="internal_error" for item in run.report.data["items"])
     if not processed_articles:
         print("::warning::No articles published. See run report and private pending reviews.")
         print("TOTAL ARTICLES SAVED 0")
+        scheduled_failure = run.apply and os.getenv("ACENEWS_FAIL_ON_ZERO") == "1"
+        if scheduled_failure:
+            print("::error::Scheduled edition accepted zero articles. Inspect acenews-report.")
+        if scheduled_failure and generation.remaining >= 2 and generation.deadline - time.monotonic() > 15:
+            from acenews.quiz_backfill import backfill
+            backfill(db, generation)
+        if scheduled_failure:
+            raise RuntimeError("Zero articles accepted")
         if not RSS_SOURCES:
             raise RuntimeError("Zero articles possible because no sources are configured")
         if internal_errors:
@@ -6084,6 +6091,9 @@ def main():
         validate_saved(actual)
         print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
+    if generation.remaining>=2 and generation.deadline-time.monotonic()>15:
+        from acenews.quiz_backfill import backfill
+        backfill(db,generation)
     run.report.data["outcome"]="published_verified"
     run.report.flush()
 
@@ -6108,83 +6118,7 @@ def main():
 
     print()
 
-    for index, article in enumerate(
-        processed_articles,
-        start=1
-    ):
-
-        print(
-            index
-        )
-
-        print(
-            "Category:",
-            article["category"]
-        )
-
-        print(
-            "Title:",
-            article["title"]
-        )
-
-        print(
-            "Source:",
-            article["source"]
-        )
-
-        print(
-            "Date:",
-            article["date"]
-        )
-
-        print(
-            "Brief Knowledge:"
-        )
-
-        print(
-            article["brief"]
-        )
-
-        print(
-            "Quality Score:",
-            article.get(
-                "quality_score",
-                0
-            )
-        )
-
-        print(
-            "Explanation Mode:",
-            article.get(
-                "explanation_mode",
-                ""
-            )
-        )
-
-        print(
-            "Deep Explanation:"
-        )
-
-        print(
-            article.get(
-                "content",
-                ""
-            )
-        )
-
-        print(
-            "Link:",
-            article["link"]
-        )
-
-        print(
-            "-" * 150
-        )
-
-    print()
-
-    print("=" * 100)
-
+    # Only counts, IDs and bounded diagnostics belong in CI logs.
     print(
         "SCRAPING + FIRESTORE UPLOAD COMPLETED"
     )

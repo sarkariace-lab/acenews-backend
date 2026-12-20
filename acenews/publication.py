@@ -9,6 +9,7 @@ from acenews import config as C, editor as E, storage as S, pipeline as P
 from acenews.fetch import Crawler, Restricted, canonical, page_text
 from education import Unavailable
 from .research import Research
+from . import history as H
 from .reporting import Report
 from .acebrain import AceBrain
 
@@ -64,11 +65,50 @@ def crawler(blocks):
 def entries(crawl, s, blocks):
     if not active(s, blocks):
         return
-    try:
-        items = feedparser.parse(crawl.get(s["feed"]).content).entries
-    except (ValueError, requests.RequestException):
-        print("Feed unavailable", s["name"])
-        return
+    for attempt in range(3):
+        try:
+            response = crawl.get(s["feed"])
+            items = feedparser.parse(response.content).entries
+            if not items:
+                print(
+                    "FEED",
+                    s["name"],
+                    "empty status",
+                    response.status_code,
+                    "robots allowed",
+                )
+                if attempt < 2:
+                    time.sleep(2**attempt)
+                    continue
+            break
+        except (ValueError, requests.RequestException) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else ""
+            robots = {
+                "robots_denied": "denied",
+                "robots_unavailable": "unavailable",
+                "blocked": "blocked",
+                "source_unavailable": "allowed",
+            }.get(reason, "unknown")
+            print(
+                "FEED",
+                s["name"],
+                "status",
+                getattr(exc, "status", "-"),
+                "exception",
+                type(exc).__name__,
+                "robots",
+                robots,
+                "attempt",
+                attempt + 1,
+            )
+            if attempt == 2 or reason in {
+                "robots_denied",
+                "blocked",
+                "restricted",
+                "host_backoff",
+            }:
+                return
+            time.sleep(2**attempt)
     for e in items:
         try:
             url = canonical(e.link)
@@ -193,6 +233,8 @@ class Run:
         self.seen = set(self.prior)
         self.apply = os.getenv("ACENEWS_PUBLISH") == "1"
         self.report = Report(self.apply)
+        self.history = H.History(db, self.apply)
+        self.retry = []
         self.stop_reason = "queue_complete"
 
     def eligible(self, rows):
@@ -200,7 +242,10 @@ class Run:
         # Per-page restrictions must never blacklist an entire publisher.
         from .study import reader_score
 
-        for row in rows:
+        history = getattr(self, "history", None)
+        queue = sorted(rows, key=lambda r: r.get("_access_score", 0.5), reverse=True)
+        self.retry = queue
+        for row in queue:
             if self.gen.expired() or self.gen.remaining < 6:
                 self.stop_reason = (
                     "time_budget" if self.gen.expired() else "call_budget"
@@ -210,6 +255,16 @@ class Run:
                 self.report.record(row, "duplicate", ["already_seen"])
                 continue
             metrics = {}
+            if history:
+                if history.streak[row["source"]] >= 3:
+                    self.report.record(row, "deferred", ["subscription_streak"])
+                    continue
+                if H.skip(history.rejected.get(H.key(row))):
+                    self.report.record(
+                        row, "cached", [history.rejected[H.key(row)]["reason"]]
+                    )
+                    continue
+                history.delta[row["source"]]["attempts"] += 1
             try:
                 text = evidence(self.crawl, row, self.blocks)
                 candidate = dict(
@@ -237,9 +292,32 @@ class Run:
                 )
                 if isinstance(exc, Restricted):
                     metrics["access"] = exc.reason
+                if history:
+                    history.failure(
+                        row,
+                        (
+                            "subscription"
+                            if metrics.get("access") == "subscription"
+                            else reason
+                        ),
+                        True,
+                    )
                 self.report.record(row, "preflight", [reason], **metrics)
                 continue
+            if history:
+                history.streak[row["source"]] = 0
             yield dict(candidate, _prepared_text=text)
+
+    def unavailable(self, row):
+        self.report.record(
+            row,
+            "unavailable",
+            attempt=2 if row.get("_retried") else 1,
+            **row["_metrics"],
+        )
+        if not row.get("_retried"):
+            self.seen.discard(row["id"])
+            self.retry.append(dict(row, _retried=True))
 
     def feeds(self, name):
         source = registry()[name]
@@ -251,7 +329,11 @@ class Run:
                 self.db, (row["id"] for row in rows if row["id"] not in self.seen)
             )
         )
-        return [row for row in rows if row["id"] not in self.seen]
+        fresh = [row for row in rows if row["id"] not in self.seen]
+        self.history.load(fresh)
+        return [
+            row for row in fresh if not H.skip(self.history.rejected.get(H.key(row)))
+        ]
 
     def process(self, row):
         uid = row["id"]
@@ -279,6 +361,8 @@ class Run:
             for key in ("qwen_calls", "model_calls", "qwen_drafts"):
                 metrics[key] = self.gen.stats[key] - before.get(key, 0)
         if data["status"] == "held":
+            if hasattr(self, "history"):
+                self.history.failure(row, data["quality_report"]["reasons"][0])
             pending = private.get("pending")
             issues = pending["issues"] if pending else data["quality_report"]["reasons"]
             if pending and self.apply and S.save_pending(self.db, uid, row, pending):
@@ -294,8 +378,10 @@ class Run:
             row,
             "validated",
             warnings=data["quality_report"].get("warnings", []),
-            **metrics
+            **metrics,
         )
+        if hasattr(self, "history"):
+            self.history.delta[row["source"]]["passes"] += 1
         self.prior[uid] = (data["title"], private["facts"])
         if data["category"] == "World":
             data["category"] = "International"
@@ -331,6 +417,10 @@ def commit_selected(db, articles):
             "thumbnail",
         }:
             raise ValueError("public_source_material")
+        if data.get("explanation_mode") == "acebrain_study":
+            from .study import validate_edition
+
+            validate_edition([row])
         S.save(db, row["id"], data, row["_private"])
         saved += 1
     print("TOTAL ARTICLES SAVED", saved)

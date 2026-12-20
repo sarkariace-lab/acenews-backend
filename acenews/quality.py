@@ -1,6 +1,7 @@
 """Reader-facing study quality. Source material stays in memory."""
 
 import re
+from math import ceil
 from rapidfuzz.distance import Levenshtein
 from . import editor as E, config as C, precision as L
 
@@ -21,7 +22,7 @@ PRIORITY = frozenset(
         ],
     )
 )
-MIN_PRIMARY_WORDS = 250
+MIN_PRIMARY_WORDS = ceil(C.MIN_BODY_WORDS / 0.8)
 META = re.compile(
     r"(?i)^(?:here (?:is|are)(?: the| your| an?)? )?(?:revised |updated |corrected )?(?:why it matters|what happened|background|exam (?:focus|relevance)|summary|brief|fact ?\d?|paragraph ?\d?|headline|title|answer|question)\s*[:：–-]\s*"
 )
@@ -47,6 +48,16 @@ def clean_fields(obj):
     value = re.sub(r"^\s*(?:#{1,6}|[-•*])\s+", "", obj.strip())
     value = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", value)
     value = META.sub("", value).strip()
+    # Never import publisher qualifications or reading-time chrome as study facts.
+    value = re.sub(r"(?i)^(?:the )?\d+\s+min(?:ute)?s?\s+read\b[:\s-]*", "", value)
+    value = " ".join(
+        s
+        for s in BOUNDARY.split(value)
+        if not re.search(
+            r"(?i)\b(?:disclaimer|important note:|SEBI[- ]registered research analyst|views and recommendations|Economic Times Digital)\b|(?:Companies Act.{0,80}Section 77|Section 77.{0,80}Companies Act)",
+            s,
+        )
+    )
     if not BOILERPLATE.search(value):
         return value
     # Revalidate the remaining prose, including length and required details.

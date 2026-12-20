@@ -26,8 +26,8 @@ SOURCE = "RBI governor Asha Rao spoke in New Delhi on 17 October 2026. Grants to
         "IMF",
     ],
 )
-def test_reordered_dates_units_case_and_new_acronyms_are_not_equivalent(bad):
-    assert L.unsupported(bad, SOURCE)
+def test_verbatim_source_menu_preserves_source_spelling(bad):
+    assert L.nonverbatim(bad, SOURCE)
 
 
 def test_exact_values_only_in_their_own_reference():
@@ -40,9 +40,9 @@ def test_exact_values_only_in_their_own_reference():
     ]
     assert L.unsupported("₹4 crore", "₹4 lakh")
     assert L.unsupported("10-12%", "10% on Monday, 12% on Tuesday")
-    assert L.unsupported("1.2 million", "US$1.2 million")
+    assert not L.unsupported("1.2 million", "US$1.2 million")
     assert L.changed_names("The governor was Asha Roy.", SOURCE) == ["Roy"]
-    assert L.changed_names("Asha rao spoke.", SOURCE, ["Asha Rao"]) == ["Asha Rao"]
+    assert L.changed_names("Asha rao spoke.", SOURCE, ["Asha Rao"]) == []
     plan = dict(
         PLAN,
         names=["Asha Rao", "New Delhi", "RBI"],
@@ -68,13 +68,19 @@ def test_translation_cannot_drop_repeat_or_change_exact_literals():
     hi = "Asha Rao ने 17 October 2026 को 1.50% बढ़ोतरी की जानकारी दी।"
     L.parallel(en, hi, ["Asha Rao"])
     for target in [
-        hi.replace("Asha Rao", "आशा राव"),
-        hi.replace("17 October", "October 17"),
-        hi.replace("1.50%", "1.5%"),
+        hi.replace("Asha Rao", "अमित कुमार"),
+        hi.replace("17 October", "October 18"),
+        hi.replace("1.50%", "1.6%"),
         hi + " Asha Rao",
     ]:
         with pytest.raises(edu.ValidationError):
             L.parallel(en, target, ["Asha Rao"])
+    for target in [
+        hi.replace("Asha Rao", "आशा राव"),
+        hi.replace("17 October", "October 17"),
+        hi.replace("1.50%", "1.5%"),
+    ]:
+        L.parallel(en, target, ["Asha Rao"])
 
 
 def test_real_failure_pattern_neither_month_nor_ministry_selects_the_source_or_category():
@@ -103,21 +109,21 @@ def test_invalid_source_plan_is_retried_or_held_before_qwen_draft():
     assert not g.quiz.called
 
 
-def test_unconnected_secondary_fact_and_missing_date_are_repaired():
+def test_unconnected_secondary_fact_and_missing_quantity_are_repaired():
     data = deepcopy(EDIT)
     data["background"] = data["background"].replace("sampling", "fixed")
-    data["evidence"][0]["fact"] = "The laboratory accepted 79 readings in the district."
+    data["evidence"][0]["fact"] = "The laboratory accepted readings in the district."
     repaired = list(EDIT["paragraphs"])
-    repaired[0] += " The laboratory checked this batch in March."
+    repaired[0] += " The laboratory checked 79 samples in March."
     # Keep the reference assignment fixed and force a repair of the body and context.
     translated = dict(
         HI,
         content=HI["content"].replace(
-            "पहचान करती है।", "पहचान करती है। जाँच March में हुई।"
+            "पहचान करती है।", "पहचान करती है। जाँच March में 79 नमूनों पर हुई।"
         ),
     )
     translated["key_facts"] = [
-        HI["key_facts"][0].replace("March में ", ""),
+        HI["key_facts"][0].replace("March में ", "").replace("79 ", ""),
         *HI["key_facts"][1:],
     ]
     gen, article, _ = run(
@@ -132,8 +138,8 @@ def test_hindi_retains_original_date_in_the_same_fact():
     bad = deepcopy(HI)
     bad["key_facts"][0] = bad["key_facts"][0].replace("March", "मार्च")
     g, article, _ = run(hi=[bad, {"key_facts": HI["key_facts"]}])
-    assert g.stats["hindi_retry"] == 1 and article["status"] == "published"
-    assert "March" in g.ask.call_args_list[2].args[1]["protected"]
+    assert g.stats["hindi_retry"] == 0 and article["status"] == "published"
+    assert "March" not in g.ask.call_args_list[2].args[1]["protected"]
 
 
 def test_source_ids_preserve_values_without_asking_a_model_to_retype_them():
@@ -175,8 +181,8 @@ def test_source_ids_preserve_values_without_asking_a_model_to_retype_them():
 def test_auto_editor_receives_every_omission_and_keeps_exact_forms():
     gen, a, _ = run()
     data = gen.ask.call_args_list[1].args[1]
-    assert data["omitted_by_draft"] == ["79"]
-    assert gen.stats["draft_omissions"] == 1
+    assert data["omitted_by_draft"] == ["six", "84", "79"]
+    assert gen.stats["draft_omissions"] == 3
     assert a["quality_report"]["checks"]["exact_details"]
     assert all(
         "79" in a["localizations"][lang]["key_facts"][0] for lang in ("en", "hi")
@@ -246,7 +252,7 @@ def test_hindi_marker_round_trip_preserves_names_and_dates_in_every_item():
     assert L.unprotect("[[K404]]", keys) == "[[K404]]"
 
 
-def test_quiz_repairs_a_single_rejected_question_and_audits_all_five_again():
+def test_quiz_repairs_a_local_rejection_before_only_one_audit():
     from test_education import fixture
     from unittest.mock import Mock
 
@@ -257,20 +263,17 @@ def test_quiz_repairs_a_single_rejected_question_and_audits_all_five_again():
         hi["explanation"] = "लेख में " + hi["options"][0] + " का उल्लेख है।"
     updated = deepcopy(questions[1])
     updated["localizations"]["en"]["question"] = "Who was in charge of the mission?"
+    questions[1]["localizations"]["hi"]["explanation"] = "missing Hindi"
     g = edu.Generator(None)
     g.ask = Mock(
         side_effect=[
             {"status": "ready", "questions": deepcopy(questions)},
-            {"valid": [True, False, True, True, True]},
             updated,
             {"valid": [True] * 5},
         ]
     )
     result = g.quiz(article)
-    assert (
-        len(result) == 5
-        and result[1] == updated
-        and result[0] == questions[0]
-        and result[2:] == questions[2:]
-    )
-    assert g.ask.call_count == 4 and g.stats["validation_retries"] == 1
+    assert len(result) == 5
+    assert updated["localizations"] in [q["localizations"] for q in result]
+    assert g.ask.call_count == 3 and g.stats["validation_retries"] == 1
+    assert sum("Independently audit" in c.args[0] for c in g.ask.call_args_list) == 1

@@ -124,6 +124,7 @@ def cpu_writer():
 
 
 def cpu_generate(prompt, payload, max_tokens, notes):
+    from . import budget
 
     # Constrain only structure. Qwen supplies every word, including both headlines.
     pattern = (
@@ -150,7 +151,7 @@ def cpu_generate(prompt, payload, max_tokens, notes):
             "stop": ["<|im_end|>"],
             "cache_prompt": False,
         },
-        timeout=(2, 180),
+        timeout=(2, budget.timeout(180)),
     )
     response.raise_for_status()
     result = response.json()

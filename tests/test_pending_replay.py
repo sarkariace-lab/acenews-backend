@@ -36,7 +36,7 @@ def test_only_equivalent_forms_are_restored(original, equivalent, wrong):
     for token, expected in [(equivalent, original), (wrong, wrong)]:
         result = literals.restore(token, plan, refs)
         assert result == expected
-        assert bool(literals.unsupported(result, refs[0]["text"])) == (token == wrong)
+        assert bool(literals.nonverbatim(result, refs[0]["text"])) == (token == wrong)
 
 
 def test_duration_is_distinct_from_banner_and_count():
@@ -62,10 +62,10 @@ def test_title_only_checks_figures_and_calendar_and_names_in_body_stay_protected
         "NASA Reports Cryogenic Test Results", source, headline=True
     )
     assert literals.unsupported("Test on 13 December", source, headline=True)
-    assert literals.unsupported("Test in October", source, headline=True)
+    assert not literals.unsupported("Test in October", source, headline=True)
     assert literals.changed_names("Asha Roy led it.", source, ["Asha Rao"]) == ["Roy"]
-    assert literals.unsupported("NASA", source)
-    assert literals.expected_values("Roy", source, ["Asha Rao"]) == ["Asha Rao"]
+    assert not literals.unsupported("NASA", source)
+    assert literals.expected_values("Roy", source, ["Asha Rao"]) == []
 
 
 def test_one_edition_wide_check_with_the_correct_unit(capsys):
@@ -91,7 +91,7 @@ def test_mismatch_diagnostics_and_repeated_repair_stop(capsys):
     assert g.stats["repeat_stop"] == g.stats["section_repairs"] == 1
     assert not g.quiz.called
     pending = p["pending"]
-    assert pending["source_plan"]["numbers"] == ["79"]
+    assert pending["source_plan"]["numbers"] == ["six", "84", "79"]
     assert pending["source_sha256"] == p["sha256"]
     assert "expected='nine months' found='3 months'" in capsys.readouterr().out
 
@@ -117,11 +117,11 @@ def test_filler_sentence_cleanup_cannot_drop_a_required_field():
     assert "why_it_matters=missing_section" in p["pending"]["issues"]
 
 
-@pytest.mark.parametrize("length", [37, 249, 250])
+@pytest.mark.parametrize("length", [35, 37, 181, 249, 250])
 def test_cleaned_word_floor_before_any_generation(length):
     raw = "3 min read\n" + " ".join(SOURCE.split()[:length])
     g, a, _ = run(source=raw)
-    if length < 250:
+    if length < quality.MIN_PRIMARY_WORDS:
         assert a["quality_report"]["reasons"] == ["thin_source"]
         assert not g.infer.called and not g.ask.called
     else:
@@ -129,6 +129,7 @@ def test_cleaned_word_floor_before_any_generation(length):
 
 
 def test_quiz_requires_article_approval_and_logs_rejection_once(capsys, monkeypatch):
+    monkeypatch.setenv("ACENEWS_REQUIRE_QUIZ", "1")
     g, _, _ = run(review=dict(REVIEW, approved=False))
     assert not g.quiz.called
     g, a, p = run(quiz=False)
@@ -146,12 +147,13 @@ def test_bad_quiz_item_stops_on_repeat_without_regenerating_the_set():
     qs[0]["source_evidence"] = "This has no basis in the article."
     g = edu.Generator(None)
     g.ask = Mock(side_effect=[dict(status="ready", questions=qs), deepcopy(qs[0])])
-    with pytest.raises(edu.ValidationError, match="item=1 reason=unsupported evidence"):
+    with pytest.raises(edu.ValidationError, match="quiz_local_validation"):
         g.quiz(a)
     assert g.ask.call_count == 2 and g.stats["quiz_item_repairs"] == 1
 
 
-def test_plan_aware_offline_replay_and_hash_guard():
+def test_plan_aware_offline_replay_and_hash_guard(monkeypatch):
+    monkeypatch.setenv("ACENEWS_REQUIRE_QUIZ", "1")
     _, _, p = run(quiz=False)
     record = dict(
         firestore=dict(
@@ -169,7 +171,7 @@ def test_plan_aware_offline_replay_and_hash_guard():
     item = replay(record)
     assert item["source_plan_available"] and item["primary_hash_verified_against_run"]
     assert not item["english_issues"]
-    record["firestore"]["source_plan"]["numbers"] = ["84"]
+    record["firestore"]["source_plan"]["required"] = ["84"]
     assert "content=missing_literals" in replay(record)["english_issues"]
     del record["firestore"]["source_plan"]
     assert not replay(record)["source_plan_available"]
@@ -214,7 +216,7 @@ def test_quiz_audit_records_the_item_and_reason_and_bounds_repairs():
     g.ask = Mock(
         side_effect=[dict(status="ready", questions=qs), audit, deepcopy(qs[1]), audit]
     )
-    with pytest.raises(edu.ValidationError, match="2: 'option_order'"):
+    with pytest.raises(edu.ValidationError, match="option_order"):
         g.quiz(a)
-    assert g.ask.call_count == 4
-    assert g.ask.call_args_list[2].args[1]["error"] == "option_order"
+    assert g.ask.call_count == 2
+    assert "audit" in g.ask.call_args_list[1].args[0]

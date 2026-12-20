@@ -1,7 +1,7 @@
 """Firestore operations. All source evidence is kept outside client-readable records."""
 
 import json, os, time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from firebase_admin import firestore, credentials, initialize_app, get_app
 from google.api_core.exceptions import ResourceExhausted
@@ -151,7 +151,10 @@ def save(db, uid, data, private, version=None, questions=()):
             raise ValueError("incomplete_study_edition")
         from .quality import MIN_PRIMARY_WORDS
 
-        if private.get("primary_words", 0) < MIN_PRIMARY_WORDS:
+        if (
+            private.get("primary_words", 0) < MIN_PRIMARY_WORDS
+            or len(data["content"].split()) > private["primary_words"] * 0.75
+        ):
             raise ValueError("thin_source")
         if (
             data.get("source_mode") == "single_source"

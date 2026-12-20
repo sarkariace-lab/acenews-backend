@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from time import monotonic
 
-from acenews import editor, precision, quality, study
+from acenews import facts, editor, precision, quality, study
 
 
 def replay(record):
@@ -54,12 +54,22 @@ def replay(record):
     format_plan = plan or dict(
         context_source=context, context_detail="", names=[], numbers=[], dates=[]
     )
+    for ref in refs[1:]:
+        ref["text"] = editor.clean(ref["text"])
+    if "required" not in format_plan:
+        format_plan = dict(
+            format_plan,
+            **facts.freeze(editor.clean(title), editor.clean(raw)),
+            title=editor.clean(title),
+            primary_words=row["_metrics"]["words"],
+        )
     clean = quality.clean_fields(precision.restore(draft, format_plan, refs))
     guard = editor.Guard(row["title"], "\n".join([raw, *(r["text"] for r in refs[1:])]))
     article = study.build(row, clean, refs, info.get("score", 0), "general")
-    faults = list(study.english_problems(article, refs, guard, plan))
+    faults = list(study.english_problems(article, refs, guard, format_plan))
     return dict(
         id=row["id"],
+        run=record.get("run"),
         source=row["source"],
         title=title,
         saved_issues=doc["issues"],
@@ -74,6 +84,9 @@ def replay(record):
         details=[
             dict(field=k, issue=reason, advice=advice) for k, reason, advice in faults
         ],
+        body_words=len(article["content"].split()),
+        paragraph_words=[len(p.split()) for p in study.paragraphs(article["content"])],
+        required=format_plan.get("required", []),
         warnings=article.get("_quality_warnings", []),
     )
 
@@ -83,7 +96,7 @@ def main():
     p.add_argument("input", type=Path)
     p.add_argument("--report", type=Path)
     args = p.parse_args()
-    files = sorted(args.input.glob("*.json")) if args.input.is_dir() else [args.input]
+    files = sorted(args.input.rglob("*.json")) if args.input.is_dir() else [args.input]
     if not files or (
         args.report and any(args.report.resolve() == f.resolve() for f in files)
     ):
@@ -97,8 +110,12 @@ def main():
         results.append(item)
     summary = dict(
         checks="Offline primary length, reader score and English validators only. No publishing.",
-        limitations="Re-fetched text, missing headings, category and RSS data may differ from the run. Without source_plan, selected-value omissions and context requirements cannot be replayed. Hindi, editorial audit, quiz, image and database checks are excluded.",
+        limitations="Re-fetched text, missing headings, category and RSS data may differ from the run. Older exports rebuild required facts from cleaned text. Missing context plans cannot be reconstructed. Hindi, editorial audit, quiz, image and database checks are excluded.",
         total=len(results),
+        english_passed=sum(not r["english_issues"] for r in results),
+        eligible_english=sum(
+            not r["english_issues"] and r["preflight"] == "eligible" for r in results
+        ),
         thin_sources=sum(r["preflight"] == "thin_source" for r in results),
         plans_available=sum(r["source_plan_available"] for r in results),
         items=results,
@@ -107,7 +124,9 @@ def main():
         args.report.write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-    print(f"Replayed {len(results)} in {monotonic()-start:.2f}s. No live checks.")
+    print(
+        f"Replayed {len(results)} in {monotonic()-start:.2f}s. English passed {summary['english_passed']}. No live checks."
+    )
 
 
 if __name__ == "__main__":

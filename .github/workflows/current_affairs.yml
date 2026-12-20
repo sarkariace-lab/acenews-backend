@@ -7,11 +7,11 @@ on:
         description: "Preview, publish, verify models, validate or inspect existing records"
         type: choice
         default: preview
-        options: [preview, publish, model-check, validate, backfill-plan, image-check]
+        options: [preview, publish, model-check, validate, backfill-plan, image-check, quiz-backfill]
       article_limit:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
-        default: "50"
+        default: "1"
         options: ["1", "5", "50"]
   push:
     branches: [main]
@@ -56,13 +56,15 @@ jobs:
     env:
       CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
       PYTHONUNBUFFERED: "1"
-      ACENEWS_PUBLISH: ${{ (github.event_name == 'schedule' || inputs.mode == 'publish') && '1' || '0' }}
+      ACENEWS_PUBLISH: ${{ (github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'quiz-backfill') && '1' || '0' }}
+      ACENEWS_FAIL_ON_ZERO: ${{ github.event_name == 'schedule' && '1' || '0' }}
+      ACENEWS_REQUIRE_QUIZ: ${{ vars.ACENEWS_REQUIRE_QUIZ || '0' }}
       ACENEWS_CPU_THREADS: "2"
       TOKENIZERS_PARALLELISM: "false"
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_CACHE: ${{ github.workspace }}/.models/hub
       HF_HUB_DOWNLOAD_TIMEOUT: "180"
-      ACENEWS_RUN_SECONDS: ${{ inputs.article_limit == '1' && '1500' || '8400' }}
+      ACENEWS_RUN_SECONDS: ${{ github.event_name == 'schedule' && (vars.ACENEWS_RUN_SECONDS || '8400') || (inputs.article_limit == '1' && '1500' || '8400') }}
       ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
       DEEP_AI_ENABLED: "true"
       GEMINI_PRIMARY_MODEL: "gemini-3.5-flash-lite"
@@ -103,14 +105,14 @@ jobs:
           key: ${{ steps.packages.outputs.cache-primary-key }}
 
       - name: Restore Qwen and IndicTrans2 weights
-        if: inputs.mode != 'image-check'
+        if: inputs.mode != 'image-check' && inputs.mode != 'quiz-backfill'
         id: models
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .models
           key: ace-models-b13494-91cad51170dc346986eccefdc2dd33a9da36ead9-2cfd0a20057756d756bf3e53528f492afc52f91a
       - name: Verify weights and download missing snapshots
-        if: inputs.mode != 'image-check'
+        if: inputs.mode != 'image-check' && inputs.mode != 'quiz-backfill'
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
@@ -123,7 +125,7 @@ jobs:
           .models/llama/llama-server --version
           python -m acenews.models
       - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: inputs.mode != 'image-check' && steps.models.outputs.cache-hit != 'true'
+        if: inputs.mode != 'image-check' && inputs.mode != 'quiz-backfill' && steps.models.outputs.cache-hit != 'true'
         with:
           path: .models
           key: ${{ steps.models.outputs.cache-primary-key }}
@@ -171,6 +173,12 @@ jobs:
           print("Image backend token configured")
           PY
 
+      - name: Backfill pending quizzes
+        if: inputs.mode == 'quiz-backfill'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -u -m acenews.quiz_backfill
+
       - name: Run AceBrain publisher
         id: publisher
         if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'preview'
@@ -210,6 +218,10 @@ jobs:
         if: always()
         run: |
           {
+            if test -f rejection-report.json; then
+              jq -r '"## AceNews accepted \(.accepted // "unknown") stories · \(.outcome)"' rejection-report.json
+            fi
+            echo "Estimated publisher budget $(( (ACENEWS_RUN_SECONDS + 59) / 60 )) minutes"
             echo "Environment cache hit: ${{ steps.packages.outputs.cache-hit || 'false' }}"
             echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
             if test -f publisher.log; then
@@ -221,7 +233,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload article rejection report
-        if: always() && steps.publisher.outcome != 'skipped'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: acenews-report-${{ github.run_id }}-${{ github.run_attempt }}

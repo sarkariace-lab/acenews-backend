@@ -32,7 +32,38 @@ READ_HEADER = re.compile(
 )
 
 
+# Remove page furniture while line boundaries are still available. Access
+# checks run against the entire unmodified response in page_text first.
+TAIL = re.compile(
+    r"(?im)^[ \t]*(?:\(?(?:disclaimer\b|the author\b)|important note\s*(?:[:\-]|$)|(?:the )?views and recommendations\b|(?:about the author|related (?:links|stories|articles)|more on this story|read more on|timeline|you may also like|end of list)\s*[:\-]?\s*$)"
+)
+NOISE = re.compile(
+    r"(?i)^(?:(?:by|written by|edited by|reported by|author)\s+[\w .'’\-]{2,75}$|(?:share|save|print|listen|copy link|follow us|open menu|back to top|advertisement|home|next article|previous article|related|skip links|menu|navigation|also read|read also|more news|share on|recommended stories|updated on|published on|last updated|published by|economic times digital|et online|read next|list of \d+ items|list \d+ of \d+)\b|(?:\d+\s*min(?:ute)?s?\s*read)|(?:[€£$]\s*1(?:\.00)?\s*(?:=|$|[₹€£$]))|(?:(?:USD|EUR|GBP)/INR)\b|(?:mon|tue|wed|thu|fri|sat|sun)\w*,?\s+\d{1,2}\s+\w+\s+\d{4}$)"
+)
+BIO = re.compile(
+    r"(?i)SEBI[- ]registered|views and recommendations|companies act.{0,100}section 77|section 77.{0,100}companies act|economic times digital|(?:\bis (?:a|an|the) (?:senior |staff )?(?:writer|columnist|journalist|correspondent|research analyst)\b)|\bCMT,? (?:MSTA|CFTe)\b"
+)
+
+
+def strip_furniture(text):
+    text = TAIL.split(text, 1)[0]
+    lines = []
+    for row in text.splitlines():
+        line = row.strip()
+        if not line or NOISE.search(line) or BIO.search(line):
+            continue
+        if re.fullmatch(
+            r"(?:[A-Z][a-z]+ ){1,3}[A-Z][a-z]+(?:, (?:CMT|CFTe|MSTA))*", line
+        ):
+            continue
+        # Currency conversion widgets often sit inside a text node.
+        line = re.sub(r"(?i)\(?\s*€1\s*=\s*£1\s*=\s*\$1\s*\)?", " ", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def clean(text):
+    text = strip_furniture(text)
     text = re.sub(r"(?im)^(?:save|share)[ \t]*\r?$", "", text)
     text = READ_HEADER.sub("", text)
     text = re.split(
@@ -45,6 +76,12 @@ def clean(text):
         for s in re.split(r"(?<=[.!?।])\s+|\n+", text)
         if not C.JUNK.search(s) and not C.WALL.search(s)
     ).strip()
+
+
+class FetchFailure(ValueError):
+    def __init__(self, reason, status):
+        self.status = status
+        super().__init__(reason)
 
 
 class Restricted(ValueError):
@@ -73,7 +110,7 @@ def page_text(html, headings=None):
     if wall:
         raise Restricted("subscription")
     for el in soup.select(
-        "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button"
+        "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button, .byline, .author-bio, .timeline, .sidebar, .related-links, .price-widget, .disclaimer, .related, [data-component=byline-block]"
     ):
         el.decompose()
     root = soup.find("article") or soup.find("main") or soup
@@ -153,7 +190,7 @@ class Crawler:
             if origin not in self.robots:
                 resp = self.raw(origin + "/robots.txt", C.DELAY)
                 if resp.status_code not in (200, 404, 410):
-                    raise ValueError("robots_unavailable")
+                    raise FetchFailure("robots_unavailable", resp.status_code)
                 rules = RobotFileParser()
                 rules.parse(resp.text.splitlines() if resp.status_code == 200 else [])
                 self.robots[origin] = rules
@@ -172,7 +209,7 @@ class Crawler:
                 url = urljoin(url, resp.headers["Location"])
                 continue
             if resp.status_code != 200:
-                raise ValueError("source_unavailable")
+                raise FetchFailure("source_unavailable", resp.status_code)
             if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
                 resp.encoding = "utf-8"
             self.cache[key] = resp

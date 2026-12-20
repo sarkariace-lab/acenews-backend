@@ -5,6 +5,7 @@ from rapidfuzz.fuzz import token_sort_ratio
 from rapidfuzz.distance import Levenshtein
 from . import config as C, media
 from .fetch import clean
+from . import facts as F
 
 FIELDS = ("who", "what", "where", "when", "numbers", "named_entities")
 STR = {"type": "STRING"}
@@ -181,7 +182,7 @@ def grounded(s, f):
     return bool(
         {w for w in norm(s).split() if len(w) > 3 or w.isdigit()}
         & set(norm(text).split())
-    ) and numbers(s) <= numbers(text)
+    ) and not F.unsupported(s,text)
 
 
 def extract(gen, raw, title):
@@ -198,7 +199,7 @@ def extract(gen, raw, title):
             FACT_SCHEMA,
         )
         if facts_ok(f) and all(
-            guard.ok(s) and numbers(s) <= numbers(text) for s in strings(f)
+            guard.ok(s) and not F.unsupported(s,text) for s in strings(f)
         ):
             return f
     raise ValueError("invalid_facts")

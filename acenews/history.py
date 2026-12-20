@@ -1,0 +1,109 @@
+"""Private publisher health and exact URL rejection memory."""
+
+from collections import Counter, defaultdict
+import hashlib
+import os
+
+from firebase_admin import firestore
+from google.cloud.firestore_v1.base_query import FieldFilter
+
+VERSION = os.getenv("GITHUB_SHA") or "typed-1"
+PERMANENT = {"subscription", "thin_source", "robots_denied"}
+TRANSIENT = {
+    "robots_unavailable",
+    "network",
+    "source_unavailable",
+    "host_backoff",
+    "generation_unavailable",
+    "blocked",
+    "restricted",
+    "article_timeout",
+    "article_call_limit",
+    "generation_budget",
+    "quiz",
+    "no_second_source",
+    "unrelated_context",
+}
+
+
+def key(row):
+    return hashlib.sha256(row["link"].encode()).hexdigest()
+
+
+def skip(record):
+    return record and (
+        record["reason"] in PERMANENT or record.get("code_version") == VERSION
+    )
+
+
+def rank(stats):
+    attempts = stats.get("attempts", 0)
+    return (
+        (stats.get("passes", 0) + 1)
+        / (attempts + 2)
+        * (1 - stats.get("preflight_failures", 0) / (attempts + 2))
+    )
+
+
+class History:
+    def __init__(self, db, apply):
+        self.db = db
+        self.apply = apply
+        self.stats = {}
+        self.rejected = {}
+        self.delta = defaultdict(Counter)
+        self.streak = Counter()
+
+    def load(self, rows):
+        if not rows:
+            return
+        for collection, keys, fields, target in [
+            (
+                "_source_stats",
+                {r["source"] for r in rows} - self.stats.keys(),
+                ["attempts", "passes", "preflight_failures"],
+                self.stats,
+            ),
+            (
+                "_rejected_urls",
+                {key(r) for r in rows},
+                ["reason", "code_version"],
+                self.rejected,
+            ),
+        ]:
+            col = self.db.collection(collection)
+            refs = [col.document(k) for k in keys]
+            for i in range(0, len(refs), 30):
+                query = col.where(
+                    filter=FieldFilter("__name__", "in", refs[i : i + 30])
+                ).select(fields)
+                for snap in query.stream():
+                    target[snap.id] = snap.to_dict()
+        for row in rows:
+            row["_access_score"] = rank(self.stats.get(row["source"], {}))
+
+    def failure(self, row, reason, preflight=False):
+        name = row["source"]
+        if preflight:
+            self.delta[name]["preflight_failures"] += 1
+            self.streak[name] = self.streak[name] + 1 if reason == "subscription" else 0
+        if reason in TRANSIENT:
+            return
+        uid = key(row)
+        record = dict(hash=uid, reason=reason, code_version=VERSION)
+        self.rejected[uid] = record
+        if self.apply:
+            self.db.collection("_rejected_urls").document(uid).set(record)
+
+    def flush(self):
+        if not self.apply:
+            return
+        for source, stats in self.delta.items():
+            self.db.collection("_source_stats").document(source).set(
+                {
+                    k: firestore.Increment(stats[k])
+                    for k in ("attempts", "passes", "preflight_failures")
+                },
+                merge=True,
+            )
+        self.delta.clear()
