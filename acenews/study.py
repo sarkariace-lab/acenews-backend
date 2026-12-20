@@ -1243,7 +1243,7 @@ def _prepare(row, raw, gen, prior, resolve, research):
             gen.stats["reviewed"] += 1
             a["protected_names"] = plan["names"]
             # Static GK is optional: keep calls in reserve for the quiz.
-            if not gen.expired() and gen.remaining >= 4 and budget.left() >= 5:
+            if not gen.expired() and gen.remaining >= 4 and budget.left() >= 4:
                 try:
                     gk = static_gk(gen, a)
                 except (

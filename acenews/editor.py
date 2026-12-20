@@ -208,12 +208,18 @@ def extract(gen, raw, title):
 def score(text, section=""):
     if C.LOW.search(text):
         return 10, "regional"
-    matches = [
-        k for k, p in C.THEMES.items() if re.search(r"\b(?:" + p + r")\b", text, re.I)
-    ]
+    hits = {
+        k: len(re.findall(r"\b(?:" + p + r")\b", text, re.I)) for k, p in C.THEMES.items()
+    }
+    matches = [k for k, n in hits.items() if n]
     if not matches:
         return 20, media.category(section)
-    primary = matches[0]
+    # The feed's own section wins when the text supports it; otherwise the theme
+    # the text is mostly about. A passing "economically" must not file a
+    # biology study under Economy just because economy is listed first.
+    order = list(C.THEMES)
+    home = media.category(section)
+    primary = home if home in matches else max(matches, key=lambda k: (hits[k], -order.index(k)))
     high = (
         primary in {"polity", "economy", "defence", "schemes", "international"}
         or len(matches) > 1

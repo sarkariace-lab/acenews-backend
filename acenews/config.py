@@ -106,7 +106,7 @@ THEMES = setting(
         "schemes": r"scheme\w*|yojana|ministr\w*|appointment\w*|appointed|cabinet",
         "awards": r"award\w*|nobel|padma|international day|national day|world \w+ day",
         "international": r"summit\w*|treat(?:y|ies)|bilateral|international relations|g20|brics|united nations|un security council|security council|peacekeeping|ceasefire|peace talks|peace agreement|international court of justice|european union|nato|asean|diploma(?:cy|tic)",
-        "science": r"science|scientific|technolog\w*|satellite\w*|space|isro|nasa|lunar|quantum|artificial intelligence|genome|biolog\w*|astronom\w*|telescope\w*|exoplanet\w*|spacecraft|asteroid\w*|neuroscience|semiconductor\w*|superconductor\w*|dark matter|gravitational waves|solar system|fossil\w*|archaeolog\w*",
+        "science": r"science|scientific|scientists?|researchers?|technolog\w*|satellite\w*|space|isro|nasa|lunar|quantum|artificial intelligence|genome|biolog\w*|astronom\w*|telescope\w*|exoplanet\w*|spacecraft|asteroid\w*|neuroscience|semiconductor\w*|superconductor\w*|dark matter|gravitational waves|solar system|fossil\w*|archaeolog\w*",
         "environment": r"environment\w*|climate|emissions|biodiversity|conservation|wetlands?|water quality|global \w+ report",
         "defence": r"defen[cs]e|missile\w*|military|drdo|naval",
         "sports": r"olympic\w*|paralympic\w*|world cup|world championship\w*|asian games|commonwealth games|grand slam",

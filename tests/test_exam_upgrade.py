@@ -219,3 +219,46 @@ def test_quiz_name_spelling_is_soft_but_article_name_is_strict(capsys):
         L.parallel(en, hi, ["Asha Rao"])
     L.parallel(en, hi, ["Asha Rao"], strict_names=False)
     assert "HINDI NAME soft" in capsys.readouterr().out
+
+
+EVIDENCE_SOURCE = (
+    "The council approved a coastal fishing scheme worth 500 crore for Kerala and Tamil Nadu on Monday. "
+    "Officials said the money will buy cold storage units for small harbours."
+)
+
+
+def test_paraphrased_evidence_is_anchored_to_the_real_sentence():
+    quote = "The council approved coastal fishing scheme worth 500 crore for Kerala and Tamil Nadu"
+    anchored = edu.anchor_evidence(quote, EVIDENCE_SOURCE)
+    assert anchored.startswith("The council approved a coastal fishing scheme worth 500 crore")
+    from acenews import facts as F
+
+    assert F.contains(anchored, EVIDENCE_SOURCE)
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "The council approved a coastal fishing scheme worth 700 crore for Kerala",  # number changed
+        "The ministry rejected a plan to close ports in Goa and Odisha last year",  # invented
+    ],
+)
+def test_invented_or_changed_evidence_still_fails(quote):
+    assert edu.anchor_evidence(quote, EVIDENCE_SOURCE) is None
+
+
+def test_question_stores_verbatim_evidence_after_anchoring():
+    q = copy.deepcopy(STATEMENT_Q)
+    q["source_evidence"] = "The council approved coastal fishing scheme worth 500 crore for Kerala and Tamil Nadu"
+    edu.validate_question(q, SOURCE)
+    assert q["source_evidence"] in SOURCE
+
+
+def test_topic_follows_the_feed_section_and_main_subject():
+    from acenews import editor as E
+
+    text = ("Honeybee seminal fluid contains natural chemical defenses against parasites. "
+            "Scientists found biological compounds; bees are economically important pollinators.")
+    assert E.score(text, "Science")[1] == "science"
+    assert E.score(text, "")[1] == "science"
+    assert E.score("RBI keeps repo rate unchanged as inflation eases", "")[1] == "economy"

@@ -133,6 +133,41 @@ def stem_key(q):
     """Compare question stems without the shared statement-question wording."""
     return normalize(STEM_BOILERPLATE.sub(' ', q['localizations']['en']['question']))
 
+EVIDENCE_MATCH = 0.85
+SENTENCE_END = re.compile(r'(?<=[.!?\u0964])\s+|\n+')
+
+def anchor_evidence(evidence, source):
+    """Return source text that supports a paraphrased evidence quote, or None.
+
+    Models copy evidence with small wording changes. A quote counts only if a
+    real source sentence (or two adjacent ones) holds >= 85% of its words and
+    every one of its numbers; that sentence is stored instead, so saved
+    evidence is always verbatim and invented evidence still fails.
+    """
+    if not text(evidence) or not text(source):
+        return None
+    if F.contains(evidence, source):
+        return evidence
+    want = re.findall(r"[\w\u0900-\u097f]+", evidence.casefold())
+    if len(want) < 4:
+        return None
+    figures = set(re.findall(r"\d+(?:[.,]\d+)*", evidence))
+    sentences = [x.strip() for x in SENTENCE_END.split(source) if x.strip()]
+    windows = sentences + [a + ' ' + b for a, b in zip(sentences, sentences[1:])]
+    best, score = None, 0.0
+    for window in windows:
+        have = Counter(re.findall(r"[\w\u0900-\u097f]+", window.casefold()))
+        if not figures <= set(re.findall(r"\d+(?:[.,]\d+)*", window)):
+            continue
+        need = Counter(want)
+        share = sum(min(n, have[w]) for w, n in need.items()) / len(want)
+        if share > score or (share == score and best and len(window) < len(best)):
+            best, score = window, share
+    if score >= EVIDENCE_MATCH and best and F.contains(best, source):
+        return best
+    return None
+
+
 def validate_statement_question(q, evidence, source):
     en = q['localizations']['en']
     parts = statement_parts(en['question'])
@@ -155,8 +190,11 @@ def validate_question(q, source):
     require(q.get('question_type') in TYPES, 'invalid question type')
     tags = q.get('exam_tags')
     require(isinstance(tags, list) and bool(tags) and all(t in EXAMS for t in tags), 'invalid exam tags')
-    evidence = q.get('source_evidence')
-    require(text(evidence) and len(evidence.strip()) >= 15 and F.contains(evidence,source), 'unsupported evidence')
+    evidence = anchor_evidence(q.get('source_evidence'), source)
+    require(evidence and len(evidence.strip()) >= 15, 'unsupported evidence')
+    if evidence != q.get('source_evidence'):
+        LOG.info('QUIZ EVIDENCE anchored to source sentence')
+        q['source_evidence'] = evidence
     localizations = q.get('localizations')
     require(isinstance(localizations, dict), 'missing question localizations')
     for lang in ('en', 'hi'):
