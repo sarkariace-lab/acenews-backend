@@ -383,14 +383,43 @@ def same(source, draft, allow_omitted=True):
     ) and (source.currency == draft.currency or (allow_omitted and not draft.currency))
 
 
+_DEVANAGARI_DIGITS = str.maketrans("0123456789", "०१२३४५६७८९")
+
+
+def _small(v):
+    """A bare count up to 20: no unit, no currency, a whole number."""
+    return (
+        isinstance(v, Quantity)
+        and not v.unit
+        and not v.currency
+        and v.value == v.value.to_integral_value()
+        and 0 <= v.value <= 20
+    )
+
+
+def _mentions(n, text):
+    """True if text states n as an ASCII digit, a Devanagari digit or a number word
+    in English or Hindi (3, ३, three, तीन)."""
+    forms = {str(n), str(n).translate(_DEVANAGARI_DIGITS)}
+    forms.update(w for w, v in CARD.items() if v == n)
+    pattern = "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True))
+    edge = r"[\w\u0900-\u097f]"
+    return re.search(rf"(?<!{edge})(?:{pattern})(?!{edge})", text, re.I) is not None
+
+
 def parallel(en, hi):
+    # number() treats a bare small number *word* as a determiner but always parses
+    # a digit, so "3 reasons" and "तीन कारण" yield different spans. Accept a bare
+    # count when the other side states the same value as a digit or a word.
     remaining = [s.value for s in spans(hi)]
     for item in sorted(spans(en), key=lambda s: len(s.raw), reverse=True):
         match = next((v for v in remaining if same(item.value, v, False)), None)
         if match is None:
+            if _small(item.value) and _mentions(int(item.value.value), hi):
+                continue
             return False
         remaining.remove(match)
-    return not remaining
+    return all(_small(v) and _mentions(int(v.value), en) for v in remaining)
 
 
 def canon(text):

@@ -60,7 +60,7 @@ financial advice, stock tips, publisher prose, unsupported predictions or boiler
 sequence or copy sentences. Use natural complete sentences, no markdown or quotation marks.
 Use sentence case for both headlines. Title up to 85 characters and a different short story_title up to 65. Emphasize the finding, not the source headline.
 Brief: a standalone 40-50 word summary in 2-4 sentences. This is not the body.
-Paragraphs: 3–5 distinct paragraphs of at least 25 words each. Use at least 145 words and obey max_body_words. Give each paragraph 3–4 complete sentences. Open with a concrete example, explain
+Paragraphs: 3–5 distinct paragraphs of at least 25 words each. Use at least min_body_words words and obey max_body_words. Give each paragraph 3–4 complete sentences. Open with a concrete example, explain
 the mechanism step by step, then the consequences and a limitation. Explain unfamiliar terms. No padding.
 What_happened: 25-45 words pinning down the precise change, who and when.
 Background: 35-65 words on relevant history, institutions or context. Why_it_matters: 30-55 words
@@ -84,7 +84,7 @@ must keep its original spelling, role, units, number format and date order. You 
 such as [[D0]] to insert those exact values. Include all omitted_by_draft details in the right context.
 Write in simple active sentences with plain punctuation. Avoid headings, filler and markdown.
 Use a new sentence-case title under 85 characters and a distinct story_title under 65 characters.
-Write a 40–50 word brief, 3–5 body paragraphs of at least 25 words each (145 words total minimum, obey max_body_words) explaining a concrete example,
+Write a 40–50 word brief, 3–5 body paragraphs of at least 25 words each (at least min_body_words words in total, obey max_body_words) explaining a concrete example,
 mechanism, significance and limits. Write separate sections for what_happened (25–45 words),
 background (35–60 words), why_it_matters (30–50 words) and exam_relevance (35–60 words).
 Explain a specific exam concept. Use exactly three evidence facts with source 0 for EACH.
@@ -145,6 +145,9 @@ def need(condition, issue):
 
 def words(s):
     return len(E.words(s))
+
+
+RECALL_FIELDS = frozenset({"key_facts", "revision_points"})
 
 
 def section_problems(en, hi=False):
@@ -232,13 +235,21 @@ def section_problems(en, hi=False):
                 )
             if field != "title":
                 norm = E.norm(chunk)
-                if any(token_sort_ratio(norm, other) >= 88 for other in seen):
+                # Facts and revision answers recall the body by design, so they
+                # are only compared within their own list. Prose sections must
+                # still differ from each other.
+                recall = field in RECALL_FIELDS
+                if any(
+                    token_sort_ratio(norm, other) >= C.SECTION_DUPLICATE
+                    for kind, other in seen
+                    if (kind == field if recall else kind not in RECALL_FIELDS)
+                ):
                     yield (
                         field,
                         "duplicate_section",
                         f"Item {i} repeats another section. This section must add distinct information.",
                     )
-                seen.append(norm)
+                seen.append((field, norm))
 
 
 def depth(en, hi=False):

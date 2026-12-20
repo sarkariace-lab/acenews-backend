@@ -339,6 +339,13 @@ def restore(edit, plan, refs):
             lambda m: m[1] if F.named(m[1], combined) else m[0],
             value,
         )
+        # An out-of-range [[D9]], a [[CONTEXT]] in single-source mode or a stray
+        # translation [[K3]] carries no value: drop it instead of rejecting the
+        # article. A missing value is still reported by the literal checks. A
+        # [[Name]] absent from the source stays, so invented names are caught.
+        value = re.sub(r"\[+\s*(?:D\s*\d+|CONTEXT|K\s*\d+)\s*\]+", "", value, flags=re.I)
+        value = re.sub(r"[ \t]{2,}", " ", value)
+        value = re.sub(r"[ \t]+([.,;:!?।])", r"\1", value)
         return value if "required" in plan else substitute(value, variants)
 
     return restore_value(edit)

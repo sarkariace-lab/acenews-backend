@@ -22,8 +22,13 @@ PRIORITY = frozenset(
         ],
     )
 )
-MIN_PRIMARY_WORDS = ceil(C.MIN_BODY_WORDS / 0.8)
-FACT_FIELDS = frozenset({"key_facts"})
+# The body must fit between MIN_BODY_WORDS and 75% of the source with BODY_MARGIN
+# to spare. One floor for preflight, generation and save.
+MIN_PRIMARY_WORDS = ceil((C.MIN_BODY_WORDS + C.BODY_MARGIN) / 0.75)
+FACT_FIELDS = frozenset({"key_facts", "evidence"})
+NAME = re.compile(
+    r"(?<![\w’'-])(?:[A-Z][\w’'-]*\s+(?:(?:of|and|for|the|on|in|de)\s+)?){1,6}[A-Z][\w’'-]*(?![\w’'-])"
+)
 META = re.compile(
     r"(?i)^(?:here (?:is|are)(?: the| your| an?)? )?(?:revised |updated |corrected )?(?:why it matters|what happened|background|exam (?:focus|relevance)|summary|brief|fact ?\d?|paragraph ?\d?|headline|title|answer|question)\s*[:：–-]\s*"
 )
@@ -90,7 +95,11 @@ def can_use_primary(row, words):
 
 def overlap(en, guard, locked):
     """Score eight-word windows across the edition. Never dilute copied sentences."""
-    protected = set(locked) | set(L.values(guard.material))
+    # Names cannot be paraphrased: mask multi-word proper names from the source
+    # (Space Technology Early Stage Innovations, Abdul Hamid Dbeibah) so they do
+    # not count as copied prose. Copied wording around them still counts.
+    names = set(NAME.findall(guard.material))
+    protected = set(locked) | set(L.values(guard.material)) | names
     forms = sorted((s for s in protected if s), key=len, reverse=True)
     mask = (
         re.compile(
@@ -111,26 +120,25 @@ def overlap(en, guard, locked):
     sizes = {}
     hard = {}
     for key, value in en.items():
-        fact = key in FACT_FIELDS
+        # Evidence bullets are short attributed statements of names, dates and
+        # figures, so they track the source by design. They are not checked for
+        # overlap; the editorial audit still reviews them for close copying.
+        if key in FACT_FIELDS:
+            continue
         for text in E.strings(value):
-            sentences_in = E.sentences(text)
-            # Evidence bullets restate attributed names, dates and figures, so
-            # their wording naturally tracks the source. They stay bound by the
-            # exact-copy and quotation guards but not by the shared-run ratio.
-            if not fact:
-                grams = list(E.runs(tokens(text), 8))
-                total += len(grams)
-                sizes[key] = sizes.get(key, 0) + len(grams)
-                count = sum(gram in windows for gram in grams)
-                if count:
-                    hits[key] = hits.get(key, 0) + count
-            for sentence in sentences_in:
+            grams = list(E.runs(tokens(text), 8))
+            total += len(grams)
+            sizes[key] = sizes.get(key, 0) + len(grams)
+            count = sum(gram in windows for gram in grams)
+            if count:
+                hits[key] = hits.get(key, 0) + count
+            for sentence in E.sentences(text):
                 original = tuple(word.casefold() for word in sentence)
                 words = tuple(tokens(" ".join(sentence)))
                 if original in guard.sentences:
                     hard[key] = "copied sentence"
                     break
-                if not fact and len(words) >= 8 and any(
+                if len(words) >= 8 and any(
                     abs(len(target) - len(words)) <= 2
                     and Levenshtein.distance(target, words, score_cutoff=2) <= 2
                     for target in sentences

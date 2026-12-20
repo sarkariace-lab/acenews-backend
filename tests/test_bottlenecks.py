@@ -134,7 +134,7 @@ def test_translated_institution_is_soft_but_swapped_person_is_hard():
                    ["Government of National Unity", "Asha Rao"])
 
 
-def test_key_facts_overlap_is_exempt_from_ratio_but_not_from_copying():
+def test_key_facts_and_evidence_skip_overlap():
     from acenews import editor as E, quality as Q
 
     material = ("The ministry approved a scheme worth 500 crore for coastal "
@@ -143,8 +143,10 @@ def test_key_facts_overlap_is_exempt_from_ratio_but_not_from_copying():
     restated = "The ministry approved a scheme worth 500 crore for coastal fishing villages."
     hard, _ = Q.overlap({"key_facts": [restated]}, guard, [])
     assert "key_facts" not in hard
-    hard, _ = Q.overlap({"key_facts": [material]}, guard, [])
-    assert hard["key_facts"] == "copied sentence"
+    hard, _ = Q.overlap({"key_facts": [material], "evidence": [material]}, guard, [])
+    assert not hard
+    hard, _ = Q.overlap({"content": material}, guard, [])
+    assert "content" in hard
 
 
 def test_only_fields_over_their_own_limit_are_flagged():
@@ -160,3 +162,65 @@ def test_only_fields_over_their_own_limit_are_flagged():
     assert ratio > C.OVERLAP and C.CONTENT_OVERLAP == 0.25 and not hard
     hard, _ = Q.overlap({"content": content, "brief": shared}, guard, [])
     assert set(hard) == {"brief"}
+
+
+@pytest.mark.parametrize(
+    "en,hi,ok",
+    [
+        ("There are 3 reasons.", "इसके तीन कारण हैं।", True),
+        ("There are 3 reasons.", "इसके ३ कारण हैं।", True),
+        ("There are three reasons.", "इसके 3 कारण हैं।", True),
+        ("It sent 5 missions.", "इसने पाँच मिशन भेजे।", True),
+        ("There are 3 reasons.", "इसके चार कारण हैं।", False),
+        ("There are 3 reasons.", "इसके कारण हैं।", False),
+        ("It cost Rs 92 crore.", "इसकी लागत 93 करोड़ रुपये थी।", False),
+    ],
+)
+def test_hindi_number_words_and_digits_are_equivalent(en, hi, ok):
+    from acenews import facts as F
+
+    assert F.parallel(en, hi) is ok
+
+
+def test_body_minimum_is_100_words():
+    from acenews import config as C
+
+    assert C.MIN_BODY_WORDS == 100
+
+
+def test_unresolvable_value_markers_are_dropped_but_fake_names_stay():
+    from acenews import precision, quality as Q
+
+    refs = [dict(text="NIFTY closed lower at 5 points.")]
+    plan = dict(required=[], names=["NIFTY"], numbers=["5"], dates=[], context_source=0)
+    out = precision.restore("[[D0]] fell [[D9]] today [[CONTEXT]].", plan, refs)
+    assert out == "NIFTY fell today." and not Q.offending(out)
+    assert Q.offending(precision.restore("[[FAKE]] rose.", plan, refs))
+
+
+def test_facts_and_revision_may_recall_the_body_but_sections_may_not_repeat():
+    en = {
+        "title": "t", "brief": " ".join(["word"] * 45) + ".",
+        "content": "\n\n".join([" ".join(f"p{j}w{i}" for i in range(40)) + "." for j in range(4)]),
+        "what_happened": "The council approved the new coastal fishing scheme on Monday for three states.",
+        "background": "The council approved the new coastal fishing scheme on Monday for three states.",
+        "why_it_matters": " ".join(f"m{i}" for i in range(25)) + ".",
+        "exam_relevance": " ".join(f"e{i}" for i in range(30)) + ".",
+        "key_facts": ["The council approved the new coastal fishing scheme on Monday for three states.",
+                      "Fact two is entirely different here today.", "Fact three covers another detail now."],
+        "revision_points": ["What did the council approve? → The council approved the new coastal fishing scheme on Monday for three states.",
+                            "Why is it new? → It replaces older rules in the region.", "Who benefits? → Fishing families gain new support."],
+    }
+    found = {(f, c) for f, c, _ in study.section_problems(en)}
+    assert ("background", "duplicate_section") in found
+    assert ("key_facts", "duplicate_section") not in found
+    assert ("revision_points", "duplicate_section") not in found
+
+
+def test_source_names_do_not_count_as_copied_prose():
+    from acenews import editor as E, quality as Q
+
+    name = "Space Technology Early Stage Innovations Smallsat Technology Partnerships Program"
+    guard = E.Guard("Award", f"{name} picked eleven teams this year after a long review.")
+    hard, _ = Q.overlap({"content": f"Students should know that the {name} funds small spacecraft research."}, guard, [])
+    assert not hard
