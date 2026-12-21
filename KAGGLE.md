@@ -11,6 +11,8 @@ asynchronously. GitHub and Kaggle queues can delay the actual start.
    Add the `username` and `key` from the downloaded JSON to
    [GitHub Actions secrets](https://github.com/sarkariace-lab/acenews-backend/settings/secrets/actions)
    as **KAGGLE_USERNAME** and **KAGGLE_KEY**. Keep the file private.
+   If using **Generate New Token**, put the entire `KGAT_` token in
+   **KAGGLE_KEY** and use the account slug for **KAGGLE_USERNAME**.
 2. In [AceNews Daily Current Affairs](https://github.com/sarkariace-lab/acenews-backend/actions/workflows/current_affairs.yml)
    select **Run workflow** on the migration branch and choose **initialize**.
    This saves both scripts privately with `--no-run`. The workflow substitutes

@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as root:
 
 
 def package(output):
-    username = os.environ["KAGGLE_USERNAME"].lower()
+    username = os.environ["KAGGLE_USERNAME"].strip().lower()
     if not re.fullmatch("[a-z0-9_-]+", username):
         raise ValueError("Set KAGGLE_USERNAME to your Kaggle account slug")
     sha = subprocess.check_output(

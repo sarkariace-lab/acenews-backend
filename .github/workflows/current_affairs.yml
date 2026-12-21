@@ -84,6 +84,29 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/acenews"
           : "${KAGGLE_KEY:?Set the KAGGLE_KEY Actions secret}"
+          # Read both formats without printing credentials or persisting them.
+          KAGGLE_USERNAME="$(python -c 'import os; print(os.environ["KAGGLE_USERNAME"].strip().lower())')"
+          KAGGLE_KEY="$(python - <<'PY'
+          import json, os
+          key = os.environ["KAGGLE_KEY"].strip()
+          if key.startswith("{"):
+              auth = json.loads(key)
+              if auth["username"].lower() != os.environ["KAGGLE_USERNAME"]:
+                  raise SystemExit("KAGGLE_USERNAME does not match kaggle.json")
+              key = auth["key"]
+          print(key.strip().strip('"'))
+          PY
+          )"
+          if [[ "$KAGGLE_KEY" == KGAT_* || "$KAGGLE_KEY" == kgat_* ]]; then
+            export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+            unset KAGGLE_KEY
+            echo "Using Kaggle API token authentication"
+          elif [[ "$KAGGLE_KEY" =~ ^[a-fA-F0-9]{32}$ ]]; then
+            echo "Using Kaggle legacy key authentication"
+          else
+            echo "::error::Set KAGGLE_KEY to a legacy key or a Kaggle API token"
+            exit 1
+          fi
           # The CLI can report a push error on stdout with exit code zero.
           case "$MODE" in
             initialize)
