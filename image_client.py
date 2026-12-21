@@ -2,7 +2,7 @@
 
 import os, time
 import requests
-from acenews import config as C, media as M
+from acenews import config as C, media as M, editorial_photo
 
 IMAGE_VERSION = M.VERSION
 IMAGE_FIELDS = tuple(M.legacy(M.generated("general", "schema")))
@@ -19,6 +19,9 @@ def image_update(result):
     item = result.get("image")
     if not isinstance(item, dict):
         return {}
+    if item.get("image_selection_version") == editorial_photo.VERSION:
+        photo = editorial_photo.normalize(item)
+        return M.legacy(photo) if photo else {}
     m = {k: item[k] for k in KEYS if k in item}
     if not M.valid(m) or m.get("video"):
         return {}
@@ -43,7 +46,8 @@ def resolve_article_image(article, *, refresh=False):
     payload = {
         "article_id": story,
         "category": cat,
-        "title": "Category illustration",
+        "title": str(article.get("title") or "").strip()[:500] or "Category illustration",
+        "brief": str(article.get("brief") or "").strip()[:1500],
         "max_images": 1,
         "refresh": refresh,
     }
@@ -64,6 +68,10 @@ def resolve_article_image(article, *, refresh=False):
                 result = image_update(r.json())
                 if result:
                     return result
+            except (requests.ConnectionError, requests.Timeout):
+                if not attempt:
+                    time.sleep(2)
+                    continue
             except (requests.RequestException, ValueError, TypeError):
                 pass
             break

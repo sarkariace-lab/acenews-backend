@@ -5,7 +5,7 @@ from hashlib import sha256
 import os, re
 from urllib.parse import urlsplit, unquote
 import requests
-from . import config as C
+from . import config as C, editorial_photo
 
 VERSION = "acenews-illustration-v4"
 
@@ -86,6 +86,8 @@ def relevant(item, query):
 
 
 def valid(m):
+    if isinstance(m, dict) and m.get("image_selection_version") == editorial_photo.VERSION:
+        return editorial_photo.normalize(m) == m
     if not isinstance(m, dict) or m.get("source") not in C.ALLOWED:
         return False
     source = m["source"]
@@ -200,6 +202,8 @@ def search(cat, video=False):
 
 
 def legacy(m):
+    if m.get("image_selection_version") == editorial_photo.VERSION:
+        return editorial_photo.fields(m)
     kind = m["source"]
     return dict(
         image=m,
