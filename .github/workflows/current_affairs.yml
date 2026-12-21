@@ -18,8 +18,8 @@ on:
     paths: ["**.py", "requirements*.txt", "acenews/config/*.json", ".github/workflows/current_affairs.yml"]
 
   schedule:
-    # Daily edition at 06:00 IST (00:30 UTC).
-    - cron: "0 6 * * *"
+    # Daily edition at midnight IST (18:30 UTC), up to 50 articles.
+    - cron: "0 0 * * *"
       timezone: "Asia/Kolkata"
 
 permissions:

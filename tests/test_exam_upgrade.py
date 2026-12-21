@@ -262,3 +262,16 @@ def test_topic_follows_the_feed_section_and_main_subject():
     assert E.score(text, "Science")[1] == "science"
     assert E.score(text, "")[1] == "science"
     assert E.score("RBI keeps repo rate unchanged as inflation eases", "")[1] == "economy"
+
+
+def test_statement_evidence_joined_from_two_passages_is_anchored():
+    q = copy.deepcopy(STATEMENT_Q)
+    q["source_evidence"] = ("The council approved a coastal fishing scheme worth 500 crore for Kerala ... "
+                            "the money will buy cold storage units for small harbours")
+    edu.validate_question(q, EVIDENCE_SOURCE)
+    assert q["source_evidence"] in EVIDENCE_SOURCE
+    q = copy.deepcopy(STATEMENT_Q)
+    q["source_evidence"] = ("The council approved a coastal fishing scheme worth 500 crore for Kerala ... "
+                            "the ministry closed every port in Goa last year")
+    with pytest.raises(edu.ValidationError, match="unsupported evidence"):
+        edu.validate_question(q, EVIDENCE_SOURCE)

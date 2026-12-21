@@ -168,6 +168,25 @@ def anchor_evidence(evidence, source):
     return None
 
 
+EVIDENCE_PIECES = re.compile(r'(?<=[.!?\u0964])\s+|\s*(?:\.{3}|\u2026|;|\s\|\s|\n)\s*|\s*\b[Ss]tatement\s*[1-4]\s*[:.)-]\s*')
+
+def anchor_pieces(evidence, source):
+    """Statement questions quote one passage per true statement, often joined
+    from different parts of the article. Anchor each piece on its own; every
+    piece must be real, and the longest one is stored so the saved evidence
+    stays a single verbatim passage."""
+    if not text(evidence):
+        return None
+    pieces = [x.strip(' "\'') for x in EVIDENCE_PIECES.split(evidence)]
+    pieces = [x for x in pieces if len(x.split()) >= 4]
+    if len(pieces) < 2:
+        return None
+    anchored = [anchor_evidence(x, source) for x in pieces]
+    if not all(anchored):
+        return None
+    return max(anchored, key=len)
+
+
 def validate_statement_question(q, evidence, source):
     en = q['localizations']['en']
     parts = statement_parts(en['question'])
@@ -191,6 +210,8 @@ def validate_question(q, source):
     tags = q.get('exam_tags')
     require(isinstance(tags, list) and bool(tags) and all(t in EXAMS for t in tags), 'invalid exam tags')
     evidence = anchor_evidence(q.get('source_evidence'), source)
+    if not evidence and is_statement_question(q):
+        evidence = anchor_pieces(q.get('source_evidence'), source)
     require(evidence and len(evidence.strip()) >= 15, 'unsupported evidence')
     if evidence != q.get('source_evidence'):
         LOG.info('QUIZ EVIDENCE anchored to source sentence')
@@ -329,6 +350,9 @@ class Generator:
             try:keep(q)
             except ValidationError as exc:
                 print("QUIZ REJECTED item",i+1,code(exc))
+                if code(exc)=="unsupported_evidence" and isinstance(q,dict):
+                    # Article text only; shows how the quote differs from the source.
+                    print("QUIZ EVIDENCE MISS",q.get("question_type"),"|",str(q.get("source_evidence"))[:200].replace("\n"," "))
                 rejects.append((i,q,code(exc)))
         attempts=set()
         while len(selected)<5 and rejects and len(attempts)<5:
@@ -343,6 +367,9 @@ class Generator:
             try:keep(q)
             except ValidationError as exc:
                 print("QUIZ REJECTED item",i+1,code(exc))
+                if code(exc)=="unsupported_evidence" and isinstance(q,dict):
+                    # Article text only; shows how the quote differs from the source.
+                    print("QUIZ EVIDENCE MISS",q.get("question_type"),"|",str(q.get("source_evidence"))[:200].replace("\n"," "))
                 rejects.append((i,q,code(exc)))
         require(len(selected)>=5,"quiz_local_validation")
         # Prefer coverage of distinct evidence and question types, preserving
