@@ -335,3 +335,25 @@ def test_thin_report_is_rescued_by_a_fuller_same_event_report(monkeypatch, capsy
     assert "THIN SOURCE RESCUED" in capsys.readouterr().out
     # Without a same-event sibling a thin report is still dropped.
     assert not list(eligible_run().eligible([dict(ROW, id="alone")]))
+
+
+@pytest.mark.parametrize("title", [
+    "NSE shares drop after a 9-day rally as lock-in period ends",
+    "LCC Projects stock rallies after new contract wins",
+    "Adani Ports shares jump 5% on Q3 results",
+])
+def test_single_stock_moves_are_market_noise(title):
+    assert news.pre_reject_article(dict(title=title, source="Hindustan Times")) == (True, "market_noise")
+
+
+def test_unsafe_or_copied_questions_are_dropped_one_by_one(monkeypatch):
+    qs = [dict(localizations=dict(en=dict(question=f"q{i}")), question_id=f"q{i:02}") for i in range(1, 6)]
+    monkeypatch.setattr(study.E, "strings", lambda q: [q["localizations"]["en"]["question"]])
+    monkeypatch.setattr(study.E, "safe", lambda s: s != "q2")
+    monkeypatch.setattr(study.Q, "overlap", lambda d, g, l: (d["questions"][0]["en"]["question"] == "q4", None))
+    kept = study.clean_questions(qs, None, ())
+    assert [q["localizations"]["en"]["question"] for q in kept] == ["q1", "q3", "q5"]
+    assert [q["question_id"] for q in kept] == ["q01", "q02", "q03"]
+    monkeypatch.setattr(study.E, "safe", lambda s: s in {"q1", "q3"})
+    with pytest.raises(edu.ValidationError, match="unsafe_quiz_text"):
+        study.clean_questions(qs, None, ())

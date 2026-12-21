@@ -1550,7 +1550,7 @@ EXAM_INSTITUTIONS = re.compile(
     r"\b(?:ICMR|CSIR|ISRO|DRDO|RBI|SEBI|UN|WHO|IMF|UNESCO|UNEP|UNICEF|WTO|NITI)\b"
     r"|(?i:\b(?:niti aayog|supreme court|high court|parliament|lok sabha|rajya sabha"
     r"|ministry|union cabinet|world bank|environment\w*|climate|species|biodiversity"
-    r"|reserve bank|election commission)\b)"
+    r"|reserve bank|election commission|scheme|yojana|mgnrega|mission)\b)"
 )
 MARKET_NOISE = [
     "stocks to buy","top picks","technical analyst","Nifty stuck","Sensex today",
@@ -1558,6 +1558,12 @@ MARKET_NOISE = [
     # Trading-desk headlines: no exam value, and each wasted 6-8 model calls.
     "will nifty","nifty bulls","nifty bears","santa claus rally","sensex","d-street",
     "dalal street","penny stock","multibagger","stocks to watch","ex-record date",
+    # Single-stock price moves (seen in previews: "NSE shares drop after 9-day rally").
+    "shares drop","shares fall","shares slump","shares tank","shares surge","shares jump",
+    "shares rally","shares rise","shares gain","shares climb","shares plunge","shares hit",
+    "stock rallies","stock rally","stock surges","stock jumps","stock falls","stock slumps",
+    "stock price","share price","lock-in period","lock-in expiry","52-week high","52-week low",
+    "upper circuit","lower circuit","m-cap","market cap","rally after",
     "ex-date","record date","stock split","bonus issue","dividend stock",
     "share price target","ipo gmp","grey market premium","do you own any",
 ]

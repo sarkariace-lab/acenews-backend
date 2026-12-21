@@ -807,6 +807,23 @@ def build(row, edit, refs, score, topic):
     )
 
 
+def clean_questions(quiz, guard, locked):
+    """Drop only the questions with unsafe text or source-copied wording; keep
+    the quiz when at least edu.QUIZ_MIN remain, renumbered q01.."""
+    kept, dropped = [], []
+    for q in quiz:
+        if not all(E.safe(s) and not Q.offending(s) for s in E.strings(q)):
+            dropped.append("unsafe_quiz_text")
+        elif Q.overlap({"questions": [q["localizations"]]}, guard, locked)[0]:
+            dropped.append("quiz_source_overlap")
+        else:
+            kept.append(q)
+    for reason in dropped:
+        print("QUIZ DROPPED", reason)
+    edu.require(len(kept) >= edu.QUIZ_MIN, dropped[0] if dropped else "quiz_item_count")
+    return [dict(q, question_id=f"q{i:02}") for i, q in enumerate(kept, 1)]
+
+
 def check_candidate(a, facts, prior):
     need(not E.duplicate(a["title"], facts, prior), "unique")
     need(
@@ -1271,6 +1288,7 @@ def _prepare(row, raw, gen, prior, resolve, research):
                     raise edu.Unavailable("quiz_budget")
                 quiz = gen.quiz(a)
                 edu.require(quiz, "insufficient_source")
+                quiz = clean_questions(quiz, guard, locked)
                 edu.validate_quiz(quiz, edu.grounding(a))
                 edu.require(
                     all(E.safe(s) and not Q.offending(s) for s in E.strings(quiz)),

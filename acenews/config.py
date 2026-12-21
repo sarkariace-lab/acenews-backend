@@ -50,7 +50,7 @@ SECTION_BONUS = setting("section_bonus", 15)
 HERO = setting("hero_threshold", 70)
 # Minimum reader score to write and publish a story (0-100). HERO stays the bar
 # for the featured card.
-READER_MIN = setting("reader_threshold", 45)
+READER_MIN = setting("reader_threshold", 55)
 ATTEMPTS = min(3, setting("attempts", 3))
 # English study edit passes (first edit + repairs). More passes rarely fixed a
 # draft and pushed articles into repeat_stop or article_timeout.
