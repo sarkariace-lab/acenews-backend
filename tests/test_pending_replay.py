@@ -133,7 +133,9 @@ def test_quiz_requires_article_approval_and_logs_rejection_once(capsys, monkeypa
     g, _, _ = run(review=dict(REVIEW, approved=False))
     assert not g.quiz.called
     g, a, p = run(quiz=False)
-    assert a["status"] == "held" and g.quiz.call_count == 1
+    # One normal pass plus one fallback pass on the verified facts.
+    assert a["status"] == "held" and g.quiz.call_count == 2
+    assert g.quiz.call_args.kwargs == {"focus": True}
     assert p["pending"]["quiz_reason"] == "insufficient_source"
     assert "QUIZ REJECTED" in capsys.readouterr().out
     monkeypatch.setattr(editor, "duplicate", lambda *a: True)

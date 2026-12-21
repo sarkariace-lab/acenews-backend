@@ -1283,10 +1283,11 @@ def _prepare(row, raw, gen, prior, resolve, research):
             else:
                 gen.stats["static_gk_budget"] += 1
             calls_before_quiz = gen.stats["model_calls"]
-            try:
+
+            def make_quiz(focus):
                 if gen.expired() or gen.remaining < 2 or budget.left() < 3:
                     raise edu.Unavailable("quiz_budget")
-                quiz = gen.quiz(a)
+                quiz = gen.quiz(a, focus=True) if focus else gen.quiz(a)
                 edu.require(quiz, "insufficient_source")
                 quiz = clean_questions(quiz, guard, locked)
                 edu.validate_quiz(quiz, edu.grounding(a))
@@ -1305,6 +1306,22 @@ def _prepare(row, raw, gen, prior, resolve, research):
                     )[0],
                     "quiz_source_overlap",
                 )
+                return quiz
+
+            try:
+                try:
+                    quiz = make_quiz(False)
+                except (edu.ValidationError, KeyError, TypeError, IndexError, AttributeError) as first:
+                    # Fallback pass on the verified key facts and static GK only.
+                    print("QUIZ FALLBACK after", str(first)[:48])
+                    gen.stats["quiz_fallback"] += 1
+                    try:
+                        quiz = make_quiz(True)
+                    except (edu.ValidationError, KeyError, TypeError, IndexError, AttributeError) as second:
+                        print("QUIZ FALLBACK failed", str(second)[:48])
+                        # Report the first, more informative reason.
+                        raise first from second
+                    gen.stats["quiz_fallback_ready"] += 1
             except (
                 edu.ValidationError,
                 edu.Unavailable,

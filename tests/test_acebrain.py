@@ -167,7 +167,7 @@ def run(
 
     g.ask = Mock(side_effect=ask)
 
-    def questions(article):
+    def questions(article, focus=False):
         if not quiz:
             return None
         qs = fixture()[2]

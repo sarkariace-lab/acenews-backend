@@ -226,6 +226,8 @@ CATEGORY_CANDIDATE_SOURCE_CAPS = {
 
 EMERGENCY_FILL_MIN_QUALITY = FINAL_QUALITY_MIN_SCORE
 
+SPORTS_SOURCES = {"ESPN", "BBC Sport", "Indian Express Sports", "Hindustan Times Sports"}
+
 SOURCE_FINAL_CAPS = {
     "The Hindu": 14,
     "Indian Express": 12,
@@ -239,6 +241,9 @@ SOURCE_FINAL_CAPS = {
     "BBC World": 7,
     "Al Jazeera": 7,
     "ESPN": 6,
+    "BBC Sport": 6,
+    "Indian Express Sports": 6,
+    "Hindustan Times Sports": 5,
     "Google News - India": 0,
     "Google News - World": 0,
 }
@@ -379,6 +384,12 @@ SOURCE_PRIORITY = {
     "Economic Times": 60,
 
     "ESPN": 35,
+
+    "BBC Sport": 45,
+
+    "Indian Express Sports": 60,
+
+    "Hindustan Times Sports": 55,
 }
 
 
@@ -492,6 +503,21 @@ RSS_SOURCES = [
     (
         "ESPN",
         "https://www.espn.com/espn/rss/news"
+    ),
+
+    (
+        "Indian Express Sports",
+        "https://indianexpress.com/section/sports/feed/"
+    ),
+
+    (
+        "Hindustan Times Sports",
+        "https://www.hindustantimes.com/feeds/rss/sports/rssfeed.xml"
+    ),
+
+    (
+        "BBC Sport",
+        "https://feeds.bbci.co.uk/sport/rss.xml"
     ),
 ]
 
@@ -1905,7 +1931,7 @@ def categorize_article(
         in CATEGORY_WEIGHTED_TERMS.items()
     }
 
-    if "espn" in source_lower:
+    if "espn" in source_lower or source_lower.endswith("sport") or source_lower.endswith("sports"):
         scores["Sports"] += 20
 
     if source_lower in {"science daily", "nasa", "mongabay india"}:
@@ -2200,7 +2226,7 @@ def category_source_bonus(
 
     if (
         category == "Sports"
-        and source == "ESPN"
+        and source in SPORTS_SOURCES
     ):
         return 24
 
@@ -2567,7 +2593,7 @@ def pre_reject_article(
     # The final deep-content quality gate still decides whether they publish.
     if (
         category == "Sports"
-        and source == "ESPN"
+        and source in SPORTS_SOURCES
     ):
         minimum = min(
             minimum,
@@ -5115,36 +5141,30 @@ def build_balanced_processing_queue(
         in CATEGORY_ORDER
     }
 
+    # Weighted rotation: each round takes stories in proportion to the
+    # category target (National 18 -> 3 per round, Sports 6 -> 1), so the
+    # category furthest from its target is not starved by equal turns.
+    smallest = min(CATEGORY_TARGETS.values())
+    weights = {
+        category: max(1, round(CATEGORY_TARGETS.get(category, smallest) / smallest))
+        for category in CATEGORY_ORDER
+    }
+
     while True:
 
         added = False
 
         for category in CATEGORY_ORDER:
 
-            index = indexes[
-                category
-            ]
+            items = grouped[category]
 
-            items = grouped[
-                category
-            ]
-
-            if index >= len(
-                items
-            ):
-                continue
-
-            queue.append(
-                items[
-                    index
-                ]
-            )
-
-            indexes[
-                category
-            ] += 1
-
-            added = True
+            for _ in range(weights[category]):
+                index = indexes[category]
+                if index >= len(items):
+                    break
+                queue.append(items[index])
+                indexes[category] += 1
+                added = True
 
         if not added:
             break

@@ -114,6 +114,13 @@ def grounding(article):
     extra = [s for s in gk.get('en', []) if text(s)] if isinstance(gk, dict) else []
     return '\n'.join([en[k] for k in TEXT_FIELDS] + [s for k in LIST_FIELDS for s in en[k]] + extra)
 
+def focused(article):
+    """Verified facts for the fallback quiz: key facts and audited static GK."""
+    en = english(article)
+    gk = article.get('static_gk')
+    extra = [s for s in gk.get('en', []) if text(s)] if isinstance(gk, dict) else []
+    return [s for s in en['key_facts'] if text(s)] + extra
+
 STATEMENT_STEM = re.compile(r'^\s*consider the following statements', re.I)
 STATEMENT_ITEM = re.compile(r'(?:^|\n|\s)([1-4])[.)]\s+(.+?)(?=(?:\n|\s)[1-4][.)]\s|\n?\s*which of the|\Z)', re.I | re.S)
 COMBO_OPTION = re.compile(r'(?:\b(?:[1-4]|only|and|both|neither|nor|all|none|of|the|above|two|three|four|statements?)\b[\s,]*)+', re.I)
@@ -326,11 +333,15 @@ class Generator:
         require(review.get('valid') is True, 'translation semantic review failed')
         return hi
 
-    def quiz(self, article):
+    def quiz(self, article, focus=False):
+        """focus=True is the fallback pass: questions only on the verified key
+        facts and audited static GK, quoted verbatim, all direct questions."""
         source = grounding(article)
         precision = article.get("explanation_mode") == "acebrain_study"
         exact = (" Write whole sentences in natural Devanagari Hindi. Only numbers, acronyms and proper names may stay in Latin. Translate ordinary words. Retain values and units. Avoid title case. Use simple language." if precision else "")
-        response = self.ask('Create 8 DISTINCT government exam MCQs grounded ONLY in supplied content. Appropriate SSC_CGL/SSC_CHSL/UPSC/BANKING_IBPS/RAILWAYS/STATE_PSC exam_tags; difficulty easy/medium/hard; question_type factual/institution/comprehension/conceptual/statement/application. Each question has en and natural Devanagari hi question/options/explanation, exactly four plausible distinct options in SAME logical order, one shared correct_option_index 0..3. Keep amounts, dates, and institution acronyms accurate. Mix two styles. (a) At least 3 DIRECT one-line questions for SSC/Banking/Railways (question_type factual or institution): source_evidence must be an EXACT quotation of supplied text containing the English correct option verbatim. (b) At least 4 UPSC-style STATEMENT questions (question_type statement, tags UPSC and STATE_PSC, difficulty medium or hard) worded exactly: "Consider the following statements:" then 2 or 3 numbered statements on separate lines ("1. ...", "2. ..."), then "Which of the statements given above is/are correct?". Options for two statements: "1 only", "2 only", "Both 1 and 2", "Neither 1 nor 2"; for three: "1 only", "1 and 2 only", "2 and 3 only", "1, 2 and 3". Every true statement must be supported by the supplied text; a false statement changes exactly one supplied detail. For statement questions source_evidence is an EXACT quotation of supplied text supporting the true statement(s). In Hindi start with "निम्नलिखित कथनों पर विचार कीजिए:", keep the same numbering, and write options like "केवल 1", "1 और 2 दोनों", "न तो 1 और न ही 2". No outside knowledge. Questions must be answerable and relevant, with a unique correct answer. If five legitimate questions are impossible return status=insufficient_source, questions=[]. Otherwise status=ready.' + exact, {'source': source, 'category': article.get('category', '')}, QUIZ_SCHEMA)
+        lead = ('FALLBACK: write every question from verified_facts only; source_evidence is an exact quotation of one verified fact. '
+                'Prefer direct one-line questions; statement questions are optional. ') if focus else ''
+        response = self.ask(lead + 'Create 8 DISTINCT government exam MCQs grounded ONLY in supplied content. Appropriate SSC_CGL/SSC_CHSL/UPSC/BANKING_IBPS/RAILWAYS/STATE_PSC exam_tags; difficulty easy/medium/hard; question_type factual/institution/comprehension/conceptual/statement/application. Each question has en and natural Devanagari hi question/options/explanation, exactly four plausible distinct options in SAME logical order, one shared correct_option_index 0..3. Keep amounts, dates, and institution acronyms accurate. Mix two styles. (a) At least 3 DIRECT one-line questions for SSC/Banking/Railways (question_type factual or institution): source_evidence must be an EXACT quotation of supplied text containing the English correct option verbatim. (b) At least 4 UPSC-style STATEMENT questions (question_type statement, tags UPSC and STATE_PSC, difficulty medium or hard) worded exactly: "Consider the following statements:" then 2 or 3 numbered statements on separate lines ("1. ...", "2. ..."), then "Which of the statements given above is/are correct?". Options for two statements: "1 only", "2 only", "Both 1 and 2", "Neither 1 nor 2"; for three: "1 only", "1 and 2 only", "2 and 3 only", "1, 2 and 3". Every true statement must be supported by the supplied text; a false statement changes exactly one supplied detail. For statement questions source_evidence is an EXACT quotation of supplied text supporting the true statement(s). In Hindi start with "निम्नलिखित कथनों पर विचार कीजिए:", keep the same numbering, and write options like "केवल 1", "1 और 2 दोनों", "न तो 1 और न ही 2". No outside knowledge. Questions must be answerable and relevant, with a unique correct answer. If five legitimate questions are impossible return status=insufficient_source, questions=[]. Otherwise status=ready.' + exact, {'source': source, 'category': article.get('category', ''), **({'verified_facts': focused(article)} if focus else {})}, QUIZ_SCHEMA)
         require(isinstance(response, dict), 'malformed quiz response')
         if response.get('status') == 'insufficient_source': return None
         require(response.get('status') == 'ready', 'invalid quiz response status')

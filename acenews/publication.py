@@ -255,7 +255,17 @@ class Run:
         from .study import reader_score
 
         history = getattr(self, "history", None)
-        queue = sorted(rows, key=lambda r: r.get("_access_score", 0.5), reverse=True)
+        # Prefer accessible sources, but only within windows of 10 so the
+        # weighted category mix from the balanced queue survives.
+        queue = [
+            row
+            for start in range(0, len(rows), 10)
+            for row in sorted(
+                rows[start : start + 10],
+                key=lambda r: r.get("_access_score", 0.5),
+                reverse=True,
+            )
+        ]
         self.retry = queue
         for row in queue:
             if self.gen.expired() or self.gen.remaining < 6:

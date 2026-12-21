@@ -357,3 +357,25 @@ def test_unsafe_or_copied_questions_are_dropped_one_by_one(monkeypatch):
     monkeypatch.setattr(study.E, "safe", lambda s: s in {"q1", "q3"})
     with pytest.raises(edu.ValidationError, match="unsafe_quiz_text"):
         study.clean_questions(qs, None, ())
+
+
+def test_fallback_quiz_uses_only_verified_facts():
+    a = dict(ARTICLE, key_facts=["The council approved the scheme on Monday"],
+             static_gk=dict(en=[P1["en"], P2["en"]], hi=[P1["hi"], P2["hi"]]))
+    assert edu.focused(a) == ["The council approved the scheme on Monday", P1["en"], P2["en"]]
+
+
+def test_queue_gives_national_more_turns_than_sports(monkeypatch):
+    monkeypatch.setattr(news, "pre_reject_article", lambda a: (False, ""))
+    cats = {"n": "National", "s": "Sports", "e": "Economy"}
+    monkeypatch.setattr(news, "categorize_article", lambda t, s, src: cats[t[0]])
+    monkeypatch.setattr(news, "exam_relevance_score", lambda *a: 50)
+    rows = [dict(title=f"{k}{i}", source="X", link=f"https://x/{k}{i}") for k in "nse" for i in range(6)]
+    queue = news.build_balanced_processing_queue(rows)
+    first_round = [r["_predicted_category"] for r in queue[:6]]
+    assert first_round.count("National") == 3 and first_round.count("Sports") == 1
+
+
+def test_sports_feeds_are_categorized_as_sports():
+    for source in ("BBC Sport", "Indian Express Sports", "Hindustan Times Sports"):
+        assert news.categorize_article("India beat Australia in third ODI at Perth", "", source) == "Sports"
