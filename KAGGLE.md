@@ -17,7 +17,7 @@ asynchronously. GitHub and Kaggle queues can delay the actual start.
    your username in the metadata. Open both scripts in Kaggle's editor and
    use **Add-ons → Secrets** to create and enable the labels below for each script.
 3. Run **cache-models** once. Wait for **AceNews Cache Models** to finish.
-   From its **Output**, create a **private** dataset named `acenews-model-cache`
+   Select **Output → Create Dataset** and make a **private** dataset named `acenews-model-cache`
    containing `/kaggle/working/model_cache`. Keep the directory structure,
    including `hub/`, `wheels/` and both `.bin` archives. Never publish gated weights.
 4. Add a [GitHub Actions variable](https://github.com/sarkariace-lab/acenews-backend/settings/variables/actions)
@@ -41,6 +41,16 @@ asynchronously. GitHub and Kaggle queues can delay the actual start.
 Use the original credential sources. GitHub secrets do not transfer automatically.
 No GitHub PAT, Pexels key or Firebase file is required by the daily script.
 The local Python entry points accept the same labels as environment variables.
+
+If the GitHub form still shows the old choices from `main`, use a signed-in
+GitHub CLI to dispatch the branch version. Run the first command, attach the
+secrets in Kaggle, then run the second. Use the same command with
+`-f mode=model-check` and `-f mode=preview` after attaching the cache.
+
+```sh
+gh workflow run current_affairs.yml -R sarkariace-lab/acenews-backend --ref codex/kaggle-t4-publisher -f mode=initialize
+gh workflow run current_affairs.yml -R sarkariace-lab/acenews-backend --ref codex/kaggle-t4-publisher -f mode=cache-models
+```
 
 ## Operations
 

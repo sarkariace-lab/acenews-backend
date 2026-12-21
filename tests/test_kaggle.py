@@ -8,6 +8,7 @@ import os
 import sys
 import zipfile
 from collections import Counter
+from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -43,6 +44,71 @@ def test_manual_permissions(monkeypatch, mode):
     assert env["ACENEWS_MAX_ARTICLES"] == "1"
     assert env["ACENEWS_FAIL_ON_ZERO"] == "0"
     assert env["ACENEWS_RUN_SECONDS"] == "1500"
+
+
+@pytest.mark.parametrize(
+    "mode,accepted,repair",
+    [
+        ("preview", 1, False),
+        ("publish", 0, False),
+        ("publish", 1, True),
+    ],
+)
+def test_only_repair_after_verified_publication(
+    monkeypatch, tmp_path, mode, accepted, repair
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("ACENEWS_MODE", mode)
+    monkeypatch.setenv("ACENEWS_MAX_ARTICLES", "50")
+    monkeypatch.setattr(runner, "credentials", lambda _: {"GEMINI_API_KEY": "fixture"})
+    monkeypatch.setattr(cache, "install", lambda *args: "python")
+    monkeypatch.setattr(cache, "prepare_models", Mock())
+    monkeypatch.setattr(cache, "runtime", lambda *_: (tmp_path, tmp_path))
+    calls = []
+
+    def child(command, *, env, cwd, check):
+        calls.append(command)
+        assert cwd == cache.ROOT and check
+        if "repair_images.py" in command:
+            return
+        assert env["GEMINI_API_KEY"] == "fixture" and "HF_TOKEN" not in env
+        outcome = "published_verified" if mode == "publish" else "preview_verified"
+        Path(env["ACENEWS_REPORT"]).write_text(
+            json.dumps(
+                {
+                    "outcome": outcome if accepted else "no_publication",
+                    "accepted": accepted,
+                }
+            )
+        )
+
+    monkeypatch.setattr(runner.subprocess, "run", child)
+    runner.main()
+    assert calls[0][-2:] == ["--prepared", mode]
+    assert ("repair_images.py" in calls[-1]) == repair
+
+
+def test_missing_cuda_stops_before_publisher(monkeypatch):
+    torch = Mock()
+    torch.cuda.is_available.return_value = False
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    with pytest.raises(RuntimeError, match="CUDA unavailable"):
+        runner.execute("publish")
+
+
+def test_firebase_uses_in_memory_credentials(monkeypatch, tmp_path):
+    import current_affairs
+    from acenews import storage
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(
+        "FIREBASE_SERVICE_ACCOUNT_JSON", '{"project_id":"acenews-a8c01"}'
+    )
+    db = Mock()
+    monkeypatch.setattr(storage, "database", lambda: db)
+    assert current_affairs.initialize_firebase() is db
+    assert not list(tmp_path.iterdir())
 
 
 def test_secrets_scoped_to_publisher(monkeypatch):
