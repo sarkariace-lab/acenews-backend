@@ -48,10 +48,16 @@ TARGET_EXAMS = setting(
 DEFAULT_EXAMS = ["UPSC", "SSC_CGL", "STATE_PSC"]
 SECTION_BONUS = setting("section_bonus", 15)
 HERO = setting("hero_threshold", 70)
+# Minimum reader score to write and publish a story (0-100). HERO stays the bar
+# for the featured card.
+READER_MIN = setting("reader_threshold", 45)
 ATTEMPTS = min(3, setting("attempts", 3))
+# English study edit passes (first edit + repairs). More passes rarely fixed a
+# draft and pushed articles into repeat_stop or article_timeout.
+EDIT_ROUNDS = max(1, min(3, setting("edit_rounds", 2)))
 TITLE = min(90, setting("title_length", 90))
 CARD = min(70, setting("card_length", 70))
-MIN_BODY_WORDS = max(100, setting("min_body_words", 100))
+MIN_BODY_WORDS = max(90, setting("min_body_words", 90))
 # Minimum spare room between MIN_BODY_WORDS and the 75%-of-source body cap.
 BODY_MARGIN = max(0, setting("body_margin", 40))
 SUBSCRIPTION_STREAK = max(1, setting("subscription_streak", 3))

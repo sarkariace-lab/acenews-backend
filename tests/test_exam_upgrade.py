@@ -275,3 +275,63 @@ def test_statement_evidence_joined_from_two_passages_is_anchored():
                             "the ministry closed every port in Goa last year")
     with pytest.raises(edu.ValidationError, match="unsupported evidence"):
         edu.validate_question(q, EVIDENCE_SOURCE)
+
+
+def test_translated_place_and_office_names_are_soft_but_people_stay_strict(capsys):
+    from acenews import precision as L
+
+    L.parallel("The Pacific Ocean is warming.", "प्रशांत महासागर गर्म हो रहा है।", ["Pacific Ocean"])
+    L.parallel("Technology Readiness Levels rose.", "प्रौद्योगिकी तत्परता स्तर बढ़े।", ["Technology Readiness Levels"])
+    assert "HINDI NAME soft" in capsys.readouterr().out
+    with pytest.raises(edu.ValidationError):
+        L.parallel("Asha Rao led the mission.", "अमित कुमार ने मिशन का नेतृत्व किया।", ["Asha Rao"])
+
+
+def test_title_case_keeps_acronyms_and_apostrophes():
+    from acenews import editor as E
+
+    assert (E.title_case("malaysia's coalition quits anwar government")
+            == "Malaysia's Coalition Quits Anwar Government")
+    assert E.title_case("ISRO tests low-cost engine for iPhone-sized satellites") == (
+        "ISRO Tests Low-Cost Engine for iPhone-sized Satellites")
+
+
+def test_exam_institutions_skip_low_relevance_but_who_word_does_not():
+    assert not news.pre_reject_article(dict(title="ICMR study flags antibiotic resistance", source="ThePrint"))[0]
+    assert news.pre_reject_article(dict(title="Who will win the toss today", source="ThePrint")) == (
+        True, "low_exam_relevance")
+
+
+def test_spelled_out_year_matches_digits():
+    from acenews import facts as F
+
+    assert not F.unsupported("In two thousand twenty-two output rose.", "Output rose in 2022.")
+    assert F.unsupported("Output rose in 2023.", "Output rose in 2022.")
+    assert not F.unsupported("Two thousand workers marched.", "2,000 workers marched.")
+
+
+def test_thin_report_is_rescued_by_a_fuller_same_event_report(monkeypatch, capsys):
+    import sys
+
+    sys.path.insert(0, "tests")
+    from test_bottlenecks import ROW, eligible_run
+
+    r = eligible_run()
+    sibling = dict(ROW, id="sib", source="ThePrint", link="https://theprint.in/x")
+    thin = dict(ROW, id="thin", _siblings=[sibling],
+                _cluster=[dict(label="ThePrint", url=sibling["link"], date="")])
+    texts = {ROW["link"]: "short", sibling["link"]: "full report"}
+    monkeypatch.setattr(pub, "evidence", lambda crawl, row, blocks: texts[row["link"]])
+
+    def score(row, text):
+        if text == "short":
+            raise ValueError("thin_source")
+        return 80, "polity"
+
+    monkeypatch.setattr(study, "reader_score", score)
+    [out] = list(r.eligible([thin]))
+    assert out["link"] == sibling["link"] and out["_prepared_text"] == "full report"
+    assert [c["url"] for c in out["_cluster"]] == [ROW["link"]] and "_siblings" not in out
+    assert "THIN SOURCE RESCUED" in capsys.readouterr().out
+    # Without a same-event sibling a thin report is still dropped.
+    assert not list(eligible_run().eligible([dict(ROW, id="alone")]))

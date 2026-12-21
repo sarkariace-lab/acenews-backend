@@ -324,7 +324,7 @@ def test_history_and_subscription_streak(monkeypatch):
     assert not list(
         r.eligible([dict(ROW, id=str(i), link=ROW["link"] + str(i)) for i in range(6)])
     )
-    assert pub.evidence.call_count == 3
+    assert pub.evidence.call_count == 6
     assert not r.history.db.mock_calls
     assert history.skip(dict(reason="thin_source", code_version="older"))
     assert not history.skip(dict(reason="unsupported_value", code_version="older"))

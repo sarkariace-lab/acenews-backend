@@ -533,7 +533,7 @@ def test_repair_regression_keeps_valid_fields_and_corrects_multiple_issues(capsy
     repair = {k: EDIT[k] for k in ["brief", "paragraphs", "revision"]}
     repair["title"] = "Ignore this unrequested field"
     g, article, _ = run(edit=[bad, repair])
-    assert article["status"] == "published" and article["title"] == EDIT["title"]
+    assert article["status"] == "published" and article["title"] == study.E.title_case(EDIT["title"])
     assert g.ask.call_args_list[2].args[0] == study.BRIEF
     assert set(g.ask.call_args_list[2].args[2]["properties"]) == {"brief"}
     prompt, data, schema = g.ask.call_args_list[3].args

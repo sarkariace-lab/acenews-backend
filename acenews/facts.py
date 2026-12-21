@@ -33,10 +33,35 @@ class Span:
     value: Quantity | Date
 
 
+_UNITS = "one two three four five six seven eight nine".split()
+_TEENS = "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+_YEAR_WORDS = re.compile(
+    # Only a year with a tail; a bare "two thousand" is a count (2,000).
+    r"\btwo thousand(?:\s+and)?\s+(?:(?P<tens>" + "|".join(_TENS) + r")(?:[-\s](?P<unit>"
+    + "|".join(_UNITS) + r"))?|(?P<small>" + "|".join(_TEENS + _UNITS) + r"))\b",
+    re.I,
+)
+
+
+def _year(m):
+    n = 2000
+    if m["tens"]:
+        n += 10 * (_TENS.index(m["tens"].lower()) + 2)
+        if m["unit"]:
+            n += _UNITS.index(m["unit"].lower()) + 1
+    elif m["small"]:
+        word = m["small"].lower()
+        n += _UNITS.index(word) + 1 if word in _UNITS else _TEENS.index(word) + 10
+    return str(n)
+
+
 def clean(text):
-    return unicodedata.normalize("NFKC", text).translate(
+    text = unicodedata.normalize("NFKC", text).translate(
         str.maketrans("०१२३४५६७८९’‘“”−", "0123456789''\"\"-")
     )
+    # A spelled-out year ("two thousand twenty-two") is the same value as 2022.
+    return _YEAR_WORDS.sub(_year, text) if "thousand" in text.lower() else text
 
 
 def name(text):

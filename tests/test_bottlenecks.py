@@ -28,17 +28,17 @@ def rows(n):
     return [dict(ROW, id=str(i), link=ROW["link"] + str(i)) for i in range(n)]
 
 
-def test_subscription_streak_probes_instead_of_dropping_source(monkeypatch):
+def test_paywalled_rows_are_skipped_one_by_one(monkeypatch):
     r = eligible_run()
     monkeypatch.setattr(
         pub, "evidence", Mock(side_effect=fetch.Restricted("subscription"))
     )
     assert not list(r.eligible(rows(8)))
-    # Three paywalls open the streak; the 4th deferred row is fetched again.
-    assert pub.evidence.call_count == 4
+    # Every story is tried: a paid one never hides the source's free ones.
+    assert pub.evidence.call_count == 8
 
 
-def test_accessible_probe_reopens_source(monkeypatch):
+def test_free_story_after_paywalls_is_kept(monkeypatch):
     r = eligible_run()
     calls = iter([fetch.Restricted("subscription")] * 3)
 
@@ -51,8 +51,7 @@ def test_accessible_probe_reopens_source(monkeypatch):
     monkeypatch.setattr(pub, "evidence", evidence)
     monkeypatch.setattr(study, "reader_score", lambda row, text: (80, "polity"))
     passed = list(r.eligible(rows(10)))
-    # Row 6 is the first probe; once it reads, the streak resets and the rest flow.
-    assert [row["id"] for row in passed] == ["6", "7", "8", "9"]
+    assert [row["id"] for row in passed] == [str(i) for i in range(3, 10)]
     assert r.history.streak[ROW["source"]] == 0
 
 
@@ -182,10 +181,10 @@ def test_hindi_number_words_and_digits_are_equivalent(en, hi, ok):
     assert F.parallel(en, hi) is ok
 
 
-def test_body_minimum_is_100_words():
+def test_body_minimum_is_90_words():
     from acenews import config as C
 
-    assert C.MIN_BODY_WORDS == 100
+    assert C.MIN_BODY_WORDS == 90
 
 
 def test_unresolvable_value_markers_are_dropped_but_fake_names_stay():

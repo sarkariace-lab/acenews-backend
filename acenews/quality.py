@@ -11,7 +11,8 @@ PRIORITY = frozenset(
         [
             "The Hindu",
             "Indian Express",
-            "Business Standard",
+            "ThePrint",
+            "Mongabay India",
             "Economic Times",
             "NASA",
             "Science Daily",
@@ -29,6 +30,9 @@ FACT_FIELDS = frozenset({"key_facts", "evidence"})
 NAME = re.compile(
     r"(?<![\w’'-])(?:[A-Z][\w’'-]*\s+(?:(?:of|and|for|the|on|in|de)\s+)?){1,6}[A-Z][\w’'-]*(?![\w’'-])"
 )
+# One-word names (Kerala, ISRO, Ibrahim) and acronyms: a capital in mid-sentence
+# is a name, never copied phrasing.
+SINGLE_NAME = re.compile(r"(?<=[a-z0-9,;:)] )[A-Z][\w’'-]+|\b[A-Z][A-Z0-9]{1,}\b")
 META = re.compile(
     r"(?i)^(?:here (?:is|are)(?: the| your| an?)? )?(?:revised |updated |corrected )?(?:why it matters|what happened|background|exam (?:focus|relevance)|summary|brief|fact ?\d?|paragraph ?\d?|headline|title|answer|question)\s*[:：–-]\s*"
 )
@@ -98,7 +102,7 @@ def overlap(en, guard, locked):
     # Names cannot be paraphrased: mask multi-word proper names from the source
     # (Space Technology Early Stage Innovations, Abdul Hamid Dbeibah) so they do
     # not count as copied prose. Copied wording around them still counts.
-    names = set(NAME.findall(guard.material))
+    names = set(NAME.findall(guard.material)) | set(SINGLE_NAME.findall(guard.material))
     protected = set(locked) | set(L.values(guard.material)) | names
     forms = sorted((s for s in protected if s), key=len, reverse=True)
     mask = (

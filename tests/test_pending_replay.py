@@ -117,7 +117,7 @@ def test_filler_sentence_cleanup_cannot_drop_a_required_field():
     assert "why_it_matters=missing_section" in p["pending"]["issues"]
 
 
-@pytest.mark.parametrize("length", [35, 37, 181, 249, 250])
+@pytest.mark.parametrize("length", [35, 37, 173, 249, 250])
 def test_cleaned_word_floor_before_any_generation(length):
     raw = "3 min read\n" + " ".join(SOURCE.split()[:length])
     g, a, _ = run(source=raw)
@@ -141,15 +141,31 @@ def test_quiz_requires_article_approval_and_logs_rejection_once(capsys, monkeypa
     assert a["status"] == "held" and not g.quiz.called
 
 
-def test_bad_quiz_item_stops_on_repeat_without_regenerating_the_set():
+def test_bad_quiz_items_stop_on_repeat_without_regenerating_the_set():
     a, _, qs = fixture()
     a["explanation_mode"] = "acebrain_study"
-    qs[0]["source_evidence"] = "This has no basis in the article."
+    for q in qs[:3]:
+        q["source_evidence"] = "This has no basis in the article."
     g = edu.Generator(None)
-    g.ask = Mock(side_effect=[dict(status="ready", questions=qs), deepcopy(qs[0])])
+    g.ask = Mock(side_effect=[dict(status="ready", questions=qs)] + [deepcopy(qs[0])] * 3)
+    # Only two items pass, below the three-question minimum.
     with pytest.raises(edu.ValidationError, match="quiz_local_validation"):
         g.quiz(a)
-    assert g.ask.call_count == 2 and g.stats["quiz_item_repairs"] == 1
+    assert g.ask.call_count == 4 and g.stats["quiz_item_repairs"] == 3
+
+
+def test_one_bad_quiz_item_is_dropped_and_the_rest_kept():
+    a, _, qs = fixture()
+    a["explanation_mode"] = "acebrain_study"
+    for q in qs:
+        hi = q["localizations"]["hi"]
+        hi["explanation"] = "लेख में " + hi["options"][0] + " का उल्लेख है।"
+    qs[0]["source_evidence"] = "This has no basis in the article."
+    g = edu.Generator(None)
+    g.ask = Mock(side_effect=[dict(status="ready", questions=qs), deepcopy(qs[0]),
+                              dict(valid=[True] * 4, reasons=["ok"] * 4)])
+    kept = g.quiz(a)
+    assert len(kept) == 4 and [q["question_id"] for q in kept] == ["q01", "q02", "q03", "q04"]
 
 
 def test_plan_aware_offline_replay_and_hash_guard(monkeypatch):
@@ -202,21 +218,20 @@ def test_quiz_numeric_answer_must_match_the_unit_and_entire_value():
             literals.verify_question(q, article)
 
 
-def test_quiz_audit_records_the_item_and_reason_and_bounds_repairs():
+def test_quiz_audit_drops_rejected_items_and_fails_below_three():
     a, _, qs = fixture()
     a["explanation_mode"] = "acebrain_study"
     for q in qs:
         hi = q["localizations"]["hi"]
         hi["explanation"] = "लेख में " + hi["options"][0] + " का उल्लेख है।"
-    audit = dict(
-        valid=[True, False, True, True, True],
-        reasons=["ok", "option_order", "ok", "ok", "ok"],
-    )
+    one = dict(valid=[True, False, True, True, True], reasons=["ok", "option_order", "ok", "ok", "ok"])
     g = edu.Generator(None)
-    g.ask = Mock(
-        side_effect=[dict(status="ready", questions=qs), audit, deepcopy(qs[1]), audit]
-    )
+    g.ask = Mock(side_effect=[dict(status="ready", questions=deepcopy(qs)), one])
+    kept = g.quiz(a)
+    assert len(kept) == 4 and "audit" in g.ask.call_args_list[1].args[0]
+    three = dict(valid=[True, False, False, False, True],
+                 reasons=["ok", "option_order", "changed_detail", "hindi_mismatch", "ok"])
+    g.ask = Mock(side_effect=[dict(status="ready", questions=deepcopy(qs)), three])
     with pytest.raises(edu.ValidationError, match="option_order"):
         g.quiz(a)
     assert g.ask.call_count == 2
-    assert "audit" in g.ask.call_args_list[1].args[0]

@@ -34,7 +34,7 @@ def ready_update(article, questions):
         quiz_status="ready",
         quiz_content_hash=digest,
         quiz_error=None,
-        quiz_question_count=5,
+        quiz_question_count=len(quiz),
         quiz_schema_version=edu.VERSION,
         quiz_generation_version=edu.VERSION,
         quiz_updated_at=datetime.now(timezone.utc),

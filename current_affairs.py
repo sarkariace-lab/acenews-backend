@@ -230,7 +230,9 @@ SOURCE_FINAL_CAPS = {
     "The Hindu": 14,
     "Indian Express": 12,
     "Science Daily": 10,
-    "Business Standard": 8,
+    "ThePrint": 10,
+    "Hindustan Times": 8,
+    "Mongabay India": 6,
     "Economic Times": 8,
     "NDTV": 7,
     "Times of India": 7,
@@ -362,7 +364,11 @@ SOURCE_PRIORITY = {
 
     "Times of India": 65,
 
-    "Business Standard": 65,
+    "ThePrint": 88,
+
+    "Hindustan Times": 70,
+
+    "Mongabay India": 85,
 
     "Google News - World": 55,
 
@@ -412,9 +418,21 @@ RSS_SOURCES = [
         "https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms"
     ),
 
+    # Business Standard answers 403 to crawlers for robots.txt itself, so it
+    # can never be read; open national sources replace it.
     (
-        "Business Standard",
-        "https://www.business-standard.com/rss/latest.rss"
+        "ThePrint",
+        "https://theprint.in/category/india/feed/"
+    ),
+
+    (
+        "Hindustan Times",
+        "https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml"
+    ),
+
+    (
+        "Mongabay India",
+        "https://india.mongabay.com/feed/"
     ),
 
 
@@ -533,7 +551,7 @@ def normalize_title(title):
     title = re.sub(
         r"\s*[-|]\s*"
         r"(NDTV|The Hindu|BBC|CNN|Reuters|ESPN|Science Daily|"
-        r"Indian Express|Times of India|Hindustan Times)"
+        r"Indian Express|Times of India|Hindustan Times|ThePrint|Mongabay India)"
         r".*?$",
         "",
         title,
@@ -1526,6 +1544,14 @@ EXAM_TERMS = [
     "census","wpi","cpi","disinvestment","wholesale price index","antiviral",
     "offer for sale","feo","entertainment sector","air ambulance"
 ]
+# Headlines naming these never fail the cheap relevance prefilter. Acronyms are
+# case-sensitive so "who"/"un" in ordinary words do not match.
+EXAM_INSTITUTIONS = re.compile(
+    r"\b(?:ICMR|CSIR|ISRO|DRDO|RBI|SEBI|UN|WHO|IMF|UNESCO|UNEP|UNICEF|WTO|NITI)\b"
+    r"|(?i:\b(?:niti aayog|supreme court|high court|parliament|lok sabha|rajya sabha"
+    r"|ministry|union cabinet|world bank|environment\w*|climate|species|biodiversity"
+    r"|reserve bank|election commission)\b)"
+)
 MARKET_NOISE = [
     "stocks to buy","top picks","technical analyst","Nifty stuck","Sensex today",
     "market wrap","price target","buy rating","Bitcoin trades at",
@@ -1639,7 +1665,7 @@ def source_type(
         "google news - india" in source_lower
         or source == "NDTV"
         or source == "Times of India"
-        or source == "Business Standard"
+        or source == "Hindustan Times"
     ):
         return "india_secondary"
 
@@ -1876,7 +1902,7 @@ def categorize_article(
     if "espn" in source_lower:
         scores["Sports"] += 20
 
-    if source_lower in {"science daily", "nasa"}:
+    if source_lower in {"science daily", "nasa", "mongabay india"}:
         scores["Science"] += 14
 
     if (
@@ -1884,6 +1910,8 @@ def categorize_article(
         or source == "Indian Express"
         or source == "NDTV"
         or source == "Times of India"
+        or source == "ThePrint"
+        or source == "Hindustan Times"
     ):
         scores["National"] += 2
 
@@ -2566,6 +2594,9 @@ def pre_reject_article(
 
     if any(has_term(title,t) for t in EXAM_TERMS):
         minimum=min(minimum,14)
+    if EXAM_INSTITUTIONS.search(title):
+        # Exam institutions and themes always reach the reader check.
+        minimum=0
     if score < minimum:
 
         return (

@@ -12,7 +12,7 @@ on:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
         default: "1"
-        options: ["1", "5", "50"]
+        options: ["1", "5", "15", "50"]
   push:
     branches: [main]
     paths: ["**.py", "requirements*.txt", "acenews/config/*.json", ".github/workflows/current_affairs.yml"]

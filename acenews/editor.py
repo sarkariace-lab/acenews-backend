@@ -136,6 +136,30 @@ class Guard:
         return self.conflict(s) is None
 
 
+SMALL_WORDS = frozenset(
+    "a an the and but or nor for so yet as at by in of on to up via vs per from into with over than".split()
+)
+
+
+def title_case(s):
+    """English headline in Title Case. Acronyms and mixed-case names (ISRO,
+    iPhone, McKinsey) stay as written; only a first letter is ever raised, so
+    apostrophes and hyphens survive (Malaysia's, Low-Cost)."""
+    words_ = s.split()
+
+    def word(w, edge):
+        if any(c.isupper() for c in w[1:]) or not w[:1].isalpha():
+            return w
+        if not edge and w.lower() in SMALL_WORDS:
+            return w.lower()
+        return "-".join(p[:1].upper() + p[1:] for p in w.split("-"))
+
+    return " ".join(
+        word(w, i == 0 or i == len(words_) - 1 or words_[i - 1].endswith(":"))
+        for i, w in enumerate(words_)
+    )
+
+
 def headline(s, guard, limit):
     return bool(
         safe(s)

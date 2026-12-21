@@ -587,7 +587,16 @@ INSTITUTION = re.compile(
     r"council|commission|committee|court|bank|agency|organi[sz]ation|party|army|navy|"
     r"force|board|authority|laborator(?:y|ies)|facility|division|center|centre|"
     r"mission|company|corporation|association|union|unity|national|international|"
-    r"federation|assembly|parliament|research|programme|program|office|bureau|fund)\b",
+    r"federation|assembly|parliament|research|programme|program|office|bureau|fund|"
+    # Places, offices, documents and programmes are translated in Hindi
+    # (Pacific Ocean -> प्रशांत महासागर, Prime Minister -> प्रधानमंत्री). Person
+    # names have none of these words and stay strict.
+    r"prime minister|minister|president|chief|governor|ocean|seas?|rivers?|lakes?|"
+    r"gulf|bay|strait|islands?|mountains?|hills|valley|desert|forest|basin|delta|"
+    r"plateau|peninsula|reserve|sanctuary|park|corridor|port|summit|conference|"
+    r"treaty|agreement|accord|pact|convention|act|bill|policy|scheme|yojana|index|"
+    r"report|survey|levels?|readiness|technology|coalition|alliance|front|award|prize|"
+    r"day|week|festival|games|cup|championship|league|telescope|satellite|spacecraft)\b",
     re.I,
 )
 

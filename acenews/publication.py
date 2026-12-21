@@ -268,14 +268,8 @@ class Run:
                 continue
             metrics = {}
             if history:
-                if history.streak[row["source"]] >= C.SUBSCRIPTION_STREAK:
-                    # Paywalls are per article. Probe every Nth row so one
-                    # accessible story reopens the source instead of losing the
-                    # rest of it for the whole run.
-                    history.deferred[row["source"]] += 1
-                    if history.deferred[row["source"]] % C.SUBSCRIPTION_PROBE:
-                        self.report.record(row, "deferred", ["subscription_streak"])
-                        continue
+                # Paywalls are per article: a paid story is skipped on its own
+                # (preflight "restricted") and the next one is always tried.
                 if H.skip(history.rejected.get(H.key(row))):
                     self.report.record(
                         row, "cached", [history.rejected[H.key(row)]["reason"]]
@@ -320,10 +314,42 @@ class Run:
                         True,
                     )
                 self.report.record(row, "preflight", [reason], **metrics)
+                if reason == "thin_source":
+                    rescued = self.rescue(row)
+                    if rescued:
+                        yield rescued
                 continue
             if history:
                 history.streak[row["source"]] = 0
             yield dict(candidate, _prepared_text=text)
+
+    def rescue(self, row):
+        """A thin report is replaced by a fuller report of the same event from
+        another outlet (a clustered sibling), which must pass the same access
+        and reader checks. The thin one is then cited as also reporting it."""
+        from .study import reader_score
+
+        siblings = row.get("_siblings") or []
+        for sib in siblings:
+            if sib.get("id") in self.seen:
+                continue
+            try:
+                text = evidence(self.crawl, sib, self.blocks)
+                candidate = dict(
+                    sib, category=sib.get("_predicted_category", ""), _metrics={}
+                )
+                reader_score(candidate, text)
+            except (ValueError, requests.RequestException):
+                continue
+            others = [s for s in siblings if s is not sib]
+            candidate["_cluster"] = [
+                dict(label=s["source"], url=s["link"], date=s.get("date", ""))
+                for s in [row, *others]
+            ]
+            candidate.pop("_siblings", None)
+            print("THIN SOURCE RESCUED", row["source"], "->", sib["source"])
+            return dict(candidate, _prepared_text=text)
+        return None
 
     def unavailable(self, row):
         self.report.record(

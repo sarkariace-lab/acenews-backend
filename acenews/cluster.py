@@ -56,7 +56,9 @@ def cluster(rows):
     for g in groups:
         row = g["row"]
         if g["siblings"]:
-            row = dict(row, _cluster=[_ref(s) for s in g["siblings"]])
+            # _siblings (full rows) let a thin primary fall back to a fuller
+            # report of the same event; _cluster is the public citation list.
+            row = dict(row, _cluster=[_ref(s) for s in g["siblings"]], _siblings=list(g["siblings"]))
             merged.extend(g["siblings"])
         primaries.append(row)
     return primaries, merged

@@ -57,8 +57,10 @@ problem in the requested fields together. Changes to other fields will be discar
 use one-based positions within the affected field. Give the entire corrected array when a list changes.
 Preserve dates, sample sizes, scope, attribution, uncertainty, and all units. No invented context, quotes,
 financial advice, stock tips, publisher prose, unsupported predictions or boilerplate. Do not imitate the source's
-sequence or copy sentences. Use natural complete sentences, no markdown or quotation marks.
-Use sentence case for both headlines. Title up to 85 characters and a different short story_title up to 65. Emphasize the finding, not the source headline.
+sequence or copy sentences. From the first draft, synthesize the facts into fresh analytical exam-note
+phrasing: never reuse 8 or more consecutive source words other than names, numbers and dates.
+Use natural complete sentences, no markdown or quotation marks.
+Use Title Case for both headlines. Title up to 85 characters and a different short story_title up to 65. Emphasize the finding, not the source headline.
 Brief: a standalone 40-50 word summary in 2-4 sentences. This is not the body.
 Paragraphs: 3–5 distinct paragraphs of at least 25 words each. Use at least min_body_words words and obey max_body_words. Give each paragraph 3–4 complete sentences. Open with a concrete example, explain
 the mechanism step by step, then the consequences and a limitation. Explain unfamiliar terms. No padding.
@@ -415,7 +417,8 @@ def validate_saved(a):
     need(
         a["has_quiz"]
         and a["quiz_status"] == "ready"
-        and a["quiz_question_count"] == 5
+        and edu.QUIZ_MIN <= a["quiz_question_count"] <= edu.QUIZ_SIZE
+        and a["quiz_question_count"] == len(a["quiz"])
         and a["quiz_content_hash"] == digest,
         "missing_quiz",
     )
@@ -619,7 +622,7 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
     faults = []
     last_signature = None
     brief_tried = False
-    for attempt in range(C.ATTEMPTS + 1):
+    for attempt in range(C.EDIT_ROUNDS):
         if gen.expired() or gen.remaining < 2:
             break
         # Keep calls for the repair itself, the audit and one transport retry.
@@ -723,7 +726,7 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
             print("STUDY STOP repeated section issues")
             break
         last_signature = signature
-        if attempt == C.ATTEMPTS:
+        if attempt == C.EDIT_ROUNDS - 1:
             break
         gen.stats["section_repairs"] += 1
         previous = edit
@@ -773,7 +776,7 @@ def build(row, edit, refs, score, topic):
         }.get(topic, "National"),
         exam_relevant=True,
         exam_relevance_score=score,
-        # 1-10 view of the 0-100 score; publishing requires >= C.HERO (70 -> 7).
+        # 1-10 view of the 0-100 score; publishing requires >= C.READER_MIN.
         exam_score=max(1, min(10, round(score / 10))),
         target_exams=list(C.TARGET_EXAMS.get(topic, C.DEFAULT_EXAMS)),
         hero_eligible=score >= C.HERO,
@@ -788,7 +791,7 @@ def build(row, edit, refs, score, topic):
         editor_model="Gemini",
         translation_model="IndicTrans2-en-hi-200M + Gemini review",
         **{
-            k: edit[k].strip()
+            k: E.title_case(edit[k].strip()) if k in ("title", "story_title") else edit[k].strip()
             for k in (*edu.TEXT_FIELDS, "story_title")
             if k != "content"
         },
@@ -807,7 +810,7 @@ def build(row, edit, refs, score, topic):
 def check_candidate(a, facts, prior):
     need(not E.duplicate(a["title"], facts, prior), "unique")
     need(
-        a["hero_eligible"] and a["exam_relevance_score"] >= C.HERO,
+        a["exam_relevance_score"] >= C.READER_MIN,
         "below_reader_threshold",
     )
 
@@ -832,7 +835,7 @@ def finalize(a, refs, hi, quiz, guard, prior, facts, resolve, plan=None):
         translation_error=None,
         has_quiz=True,
         quiz_status="ready",
-        quiz_question_count=5,
+        quiz_question_count=len(quiz or []),
         quiz_content_hash=digest,
         quiz_schema_version=edu.VERSION,
         quiz_generation_version=edu.VERSION,
@@ -1044,7 +1047,7 @@ def reader_score(row, raw):
         raise ValueError("thin_source")
     score, topic = E.score(row["title"] + " " + text[:2600], row.get("category", ""))
     metrics["score"] = score
-    if score < C.HERO:
+    if score < C.READER_MIN:
         raise ValueError("below_reader_threshold")
     return score, reader_topic(topic, row.get("category"))
 
@@ -1243,7 +1246,8 @@ def _prepare(row, raw, gen, prior, resolve, research):
             gen.stats["reviewed"] += 1
             a["protected_names"] = plan["names"]
             # Static GK is optional: keep calls in reserve for the quiz.
-            if not gen.expired() and gen.remaining >= 4 and budget.left() >= 4:
+            # Static GK takes 2 calls; keep 3 for the quiz, which matters more.
+            if not gen.expired() and gen.remaining >= 5 and budget.left() >= 5:
                 try:
                     gk = static_gk(gen, a)
                 except (
