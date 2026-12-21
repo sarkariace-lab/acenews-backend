@@ -1,12 +1,5 @@
-# Use the CPU-only PyTorch wheel on GitHub's Linux x64 runner.
--r requirements.txt
+# Local CPU inference. Kaggle supplies its own CUDA PyTorch and NumPy.
+-r requirements-models.txt
 torch @ https://download-r2.pytorch.org/whl/cpu/torch-2.6.0%2Bcpu-cp311-cp311-linux_x86_64.whl#sha256=5b6ae523bfb67088a17ca7734d131548a2e60346c622621e4248ed09dd0790cc ; sys_platform == "linux" and platform_machine == "x86_64"
 torch==2.6.0 ; sys_platform == "darwin"
-transformers==4.51.3
-accelerate==1.6.0
-huggingface-hub==0.36.2
-tokenizers==0.21.4
-sentencepiece==0.2.0
-indictranstoolkit==1.1.1
-indic-nlp-library-itt==0.1.1
 numpy==1.26.4

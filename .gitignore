@@ -33,3 +33,6 @@ image-repair-*.json
 # Private workflow diagnostics
 rejection-report.json
 rejection-report.tmp
+model_cache/
+kaggle.json
+.kaggle-build/

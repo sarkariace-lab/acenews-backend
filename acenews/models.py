@@ -8,6 +8,8 @@ import subprocess
 import time
 import requests
 import json
+import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -83,13 +85,28 @@ def cpu_writer():
     # One loopback-only model process per job. Do not pass API credentials.
     binary = Path(os.environ.get("ACENEWS_LLAMA_BIN", ".models/llama")) / "llama-server"
     endpoint = "http://127.0.0.1:18871"
+    cuda = os.getenv("ACENEWS_CUDA") == "1"
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
+    if cuda:
+        for name in ("LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+        libraries = os.getenv("ACENEWS_LLAMA_LIB")
+        if libraries:
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(
+                filter(None, (libraries, env.get("LD_LIBRARY_PATH")))
+            )
+    # b13494 can start even when GPU offload is unavailable. Check the actual
+    # layer count before accepting requests. Never send prompts to the job log.
+    log = tempfile.TemporaryFile() if cuda else None
     proc = subprocess.Popen(
         [
             str(binary.resolve()),
             "-m",
             str(Path(cpu_path()).resolve()),
             "-ngl",
-            "0",
+            "all" if cuda else "0",
+            *(["--device", "CUDA0", "--fit", "off"] if cuda else ["--log-disable"]),
             "-c",
             "4096",
             "-t",
@@ -101,12 +118,11 @@ def cpu_writer():
             "--port",
             "18871",
             "--no-webui",
-            "--log-disable",
         ],
-        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+        env=env,
         cwd=binary.resolve().parent,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=log if cuda else subprocess.DEVNULL,
     )
     atexit.register(proc.terminate)
     session = requests.Session()
@@ -116,10 +132,18 @@ def cpu_writer():
             raise RuntimeError("llama-server exited before loading Qwen")
         try:
             if session.get(endpoint + "/health", timeout=1).ok:
+                if cuda:
+                    startup = os.pread(log.fileno(), 1024 * 1024, 0)
+                    log.close()
+                    if not re.search(rb"offloaded ([1-9]\d*)/\1 layers to GPU", startup):
+                        proc.terminate()
+                        raise RuntimeError("Qwen did not fully offload to CUDA")
+                    print("Qwen Q8_0 fully offloaded to CUDA0")
                 return proc, session, endpoint
         except requests.ConnectionError:
             pass
         time.sleep(0.5)
+    proc.terminate()
     raise RuntimeError("Qwen startup timed out")
 
 

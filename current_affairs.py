@@ -268,6 +268,11 @@ def initialize_firebase():
     print("INITIALIZING FIREBASE")
     print("=" * 80)
 
+    if os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON"):
+        # The Kaggle runner keeps the service account out of notebook outputs.
+        from acenews.storage import database
+        return database()
+
     if not os.path.exists(
         FIREBASE_SERVICE_ACCOUNT_FILE
     ):

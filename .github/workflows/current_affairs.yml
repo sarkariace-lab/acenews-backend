@@ -4,23 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Preview, publish, verify models, validate or inspect existing records"
+        description: "Initialize private kernels, cache models, preview, publish or run checks"
         type: choice
         default: preview
-        options: [preview, publish, model-check, validate, backfill-plan, image-check, quiz-backfill]
+        options: [preview, publish, model-check, validate, backfill-plan, image-check, quiz-backfill, initialize, cache-models]
       article_limit:
-        description: "Maximum articles; use 1 for bounded live verification"
+        description: "Maximum articles, use 1 for bounded live verification"
         type: choice
         default: "1"
         options: ["1", "5", "15", "50"]
   push:
     branches: [main]
-    paths: ["**.py", "requirements*.txt", "acenews/config/*.json", ".github/workflows/current_affairs.yml"]
-
+    paths: ["**.py", "requirements*.txt", "acenews/config/*.json", "kaggle_*/kernel-metadata.json", ".github/workflows/current_affairs.yml"]
   schedule:
-    # Daily edition at midnight IST (18:30 UTC), up to 50 articles.
-    - cron: "0 0 * * *"
-      timezone: "Asia/Kolkata"
+    # Midnight in Asia/Kolkata, expressed in UTC.
+    - cron: "30 18 * * *"
 
 permissions:
   contents: read
@@ -31,10 +29,13 @@ concurrency:
 
 jobs:
   validate:
+    if: github.event_name == 'push' || inputs.mode == 'validate'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
@@ -47,202 +48,55 @@ jobs:
           python -c "import current_affairs, education, backfill"
           python -m pytest -q
 
-  publish:
-    needs: validate
+  trigger:
     if: github.event_name != 'push' && inputs.mode != 'validate'
-    name: Publish current affairs to Firebase
+    name: Submit private Kaggle kernel
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-
-    env:
-      CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
-      PYTHONUNBUFFERED: "1"
-      ACENEWS_PUBLISH: ${{ (github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'quiz-backfill') && '1' || '0' }}
-      ACENEWS_FAIL_ON_ZERO: ${{ github.event_name == 'schedule' && '1' || '0' }}
-      ACENEWS_REQUIRE_QUIZ: ${{ vars.ACENEWS_REQUIRE_QUIZ || '0' }}
-      ACENEWS_CPU_THREADS: "2"
-      TOKENIZERS_PARALLELISM: "false"
-      HF_HUB_DISABLE_TELEMETRY: "1"
-      HF_HUB_CACHE: ${{ github.workspace }}/.models/hub
-      HF_HUB_DOWNLOAD_TIMEOUT: "180"
-      ACENEWS_RUN_SECONDS: ${{ github.event_name == 'schedule' && (vars.ACENEWS_RUN_SECONDS || '8400') || (inputs.article_limit == '1' && '1500' || '8400') }}
-      ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
-      DEEP_AI_ENABLED: "true"
-      GEMINI_PRIMARY_MODEL: "gemini-3.5-flash-lite"
-      GEMINI_FALLBACK_MODEL_1: "gemini-3.5-flash"
-      GEMINI_FALLBACK_MODEL_2: "gemini-3.6-flash"
-      ACENEWS_EDUCATION_MAX_CALLS: "220"
-      IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
-
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        id: python
         with:
           python-version: "3.11"
-
-      - name: Restore installed CPU environment
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        id: packages
-        with:
-          path: .venv
-          key: ace-env-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements*.txt') }}
-      - name: Install on cold start
-        if: steps.packages.outputs.cache-hit != 'true'
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install -r requirements-ai.txt
-      - name: Check installed environment
-        run: |
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          .venv/bin/python -m pip check
-          .venv/bin/python -c "import torch, transformers, IndicTransToolkit, current_affairs, acenews.acebrain"
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: steps.packages.outputs.cache-hit != 'true'
-        with:
-          path: .venv
-          key: ${{ steps.packages.outputs.cache-primary-key }}
-
-      - name: Restore Qwen and IndicTrans2 weights
-        if: inputs.mode != 'image-check' && inputs.mode != 'quiz-backfill'
-        id: models
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .models
-          key: ace-models-b13494-91cad51170dc346986eccefdc2dd33a9da36ead9-2cfd0a20057756d756bf3e53528f492afc52f91a
-      - name: Verify weights and download missing snapshots
-        if: inputs.mode != 'image-check' && inputs.mode != 'quiz-backfill'
+      - name: Install Kaggle CLI
+        # This release imports six without declaring it as a dependency.
+        run: python -m pip install --disable-pip-version-check --no-compile -q kaggle==2.2.5 six==1.17.0
+      - name: Package this commit and run settings
         env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_CACHE_DATASET: ${{ vars.KAGGLE_CACHE_DATASET }}
+          ACENEWS_MODE: ${{ inputs.mode || 'publish' }}
+          ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
+          ACENEWS_RUN_SECONDS: ${{ vars.ACENEWS_RUN_SECONDS || '8400' }}
+          ACENEWS_REQUIRE_QUIZ: ${{ vars.ACENEWS_REQUIRE_QUIZ || '0' }}
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
+        run: python scripts/package_kaggle.py "$RUNNER_TEMP/acenews"
+      - name: Submit without waiting for inference
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          MODE: ${{ inputs.mode || 'publish' }}
+        shell: bash
         run: |
-          if ! test -x .models/llama/llama-server; then
-            mkdir -p .models/llama
-            curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tgz" https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-x64.tar.gz
-            echo "915b07b75f909bde5609a7632738b19c3beff3f802b0af9cf014d39669248cb1  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
-            tar xzf "$RUNNER_TEMP/llama.tgz" -C .models/llama --strip-components=1
-          fi
-          .models/llama/llama-server --version
-          python -m acenews.models
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: inputs.mode != 'image-check' && inputs.mode != 'quiz-backfill' && steps.models.outputs.cache-hit != 'true'
-        with:
-          path: .models
-          key: ${{ steps.models.outputs.cache-primary-key }}
-      - name: Test local English and Hindi inference
-        if: inputs.mode == 'model-check'
-        env:
-          HF_HUB_OFFLINE: "1"
-        run: python -m acenews.smoke
-
-      - name: Configure Firebase securely
-        if: inputs.mode != 'model-check'
-        env:
-          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: |
-          python - <<'PY'
-          import os
-          import json
-          from pathlib import Path
-
-          raw = os.environ.get(
-              "FIREBASE_SERVICE_ACCOUNT_JSON", ""
-          ).strip()
-
-          if not raw:
-              raise SystemExit("Firebase secret missing")
-
-          if not os.environ.get("ACENEWS_IMAGE_API_TOKEN"):
-              raise SystemExit("Image API token missing")
-
-          if not os.environ.get("GEMINI_API_KEY"):
-              raise SystemExit("Gemini API key missing")
-
-          data = json.loads(raw)
-
-          if data.get("project_id") != "acenews-a8c01":
-              raise SystemExit("Wrong Firebase project")
-
-          path = Path("firebase-service-account.json")
-          path.write_text(raw)
-          path.chmod(0o600)
-
-          print("Firebase verified: acenews-a8c01")
-          print("Image backend token configured")
-          PY
-
-      - name: Backfill pending quizzes
-        if: inputs.mode == 'quiz-backfill'
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python -u -m acenews.quiz_backfill
-
-      - name: Run AceBrain publisher
-        id: publisher
-        if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'preview'
-        env:
-          HF_HUB_OFFLINE: "1"
-          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          set -o pipefail
-          ACENEWS_REPORT=rejection-report.json python -u current_affairs.py 2>&1 | tee publisher.log
-          if grep -Eq '^TOTAL ARTICLES SAVED [1-9]' publisher.log; then
-            echo 'published=true' >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Retry missing article images and report coverage
-        if: steps.publisher.outputs.published == 'true' && (github.event_name == 'schedule' || inputs.article_limit == '50')
-        env:
-          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
-        run: |
-          set -o pipefail
-          python -u repair_images.py --limit 150 2>&1 | tee -a publisher.log
-
-      - name: Verify live image pipeline without publishing news
-        if: inputs.mode == 'image-check'
-        env:
-          ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
-        run: python -u verify_image_pipeline.py
-
-      - name: Test five rewrites without Firestore writes
-        if: inputs.mode == 'backfill-plan'
-        env:
-          HF_HUB_OFFLINE: "1"
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python -u current_affairs.py --backfill --limit 5
-
-      - name: Publish diagnostics
-        if: always()
-        run: |
-          {
-            if test -f rejection-report.json; then
-              jq -r '"## AceNews accepted \(.accepted // "unknown") stories · \(.outcome)"' rejection-report.json
-            fi
-            echo "Estimated publisher budget $(( (ACENEWS_RUN_SECONDS + 59) / 60 )) minutes"
-            echo "Environment cache hit: ${{ steps.packages.outputs.cache-hit || 'false' }}"
-            echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
-            if test -f publisher.log; then
-              echo '~~~'
-              grep -E '^(RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
-              grep '^QUALITY REJECTED:' publisher.log | cut -d'|' -f1 | sort | uniq -c || true
-              echo '~~~'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload article rejection report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: acenews-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: rejection-report.json
-          retention-days: 7
-          if-no-files-found: warn
-
-      - name: Delete Firebase credentials
-        if: always()
-        run: |
-          rm -f firebase-service-account.json
+          cd "$RUNNER_TEMP/acenews"
+          : "${KAGGLE_KEY:?Set the KAGGLE_KEY Actions secret}"
+          # The CLI can report a push error on stdout with exit code zero.
+          case "$MODE" in
+            initialize)
+              kaggle kernels push -p ./kaggle_setup --no-run | tee setup.log
+              grep -Fq 'successfully saved without running' setup.log
+              kaggle kernels push -p ./kaggle_runner --no-run | tee runner.log
+              grep -Fq 'successfully saved without running' runner.log
+              ;;
+            cache-models)
+              kaggle kernels push -p ./kaggle_setup | tee setup.log
+              grep -Fq 'successfully pushed' setup.log
+              ;;
+            *)
+              kaggle kernels push -p ./kaggle_runner | tee runner.log
+              grep -Fq 'successfully pushed' runner.log
+              ;;
+          esac
+          echo 'Kaggle accepted the submission. Check the private kernel logs and output for results.' >> "$GITHUB_STEP_SUMMARY"

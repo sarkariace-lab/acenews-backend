@@ -1,6 +1,6 @@
 # AceNews nightly publisher
 
-The scheduled and manual runs share `current_affairs.py`. The requested start time is 23:59 Asia/Kolkata. Check the actual run time in Actions. Pushes only run tests. The Mac can stay offline during a scheduled run.
+The scheduled and manual runs share `current_affairs.py`. GitHub Actions submits the private Kaggle GPU job at midnight IST (18:30 UTC). Pushes to main run validation only. See [Kaggle setup](KAGGLE.md) for credentials, the cache and first-run checks.
 
 ## From report to reader
 
@@ -10,7 +10,7 @@ The scheduled and manual runs share `current_affairs.py`. The requested start ti
 4. Qwen drafts from notes. The editor targets a 40–50 word Brief, 3–5 complete paragraphs, background, impact, an exam concept, three facts with sources and three revision cards. The cleaner removes filler sentences and handles protected name markers before checks. Copied passages remain blocked. Repairs target the failing field. A unique same-unit error with shared context can be corrected automatically, then rechecked. Ambiguous comparisons never use fuzzy name guesses. Two identical issue sets stop retries. A draft held for review stays inactive in the private _pending_review collection.
 5. IndicTrans2 translates the approved English sections. Hindi must preserve values, meaningful acronyms and protected identities. Natural Hindi equivalents are allowed. Both languages must pass editorial review before quiz work. The quiz writer proposes eight questions. Local checks compare evidence and answers including supported partial dates, reject equivalent answer options, enforce language rules and choose five distinct items for one audit. At most five individual repairs are allowed within the call budget.
 6. By default a fully approved story can publish with quiz_status=pending, a reason code and no questions. Set ACENEWS_REQUIRE_QUIZ=1 to require five approved questions immediately. Remaining time can fill pending quizzes. The quiz-backfill mode runs separately. Each update checks the active state, content hash, latest document version and source blocks before writing the questions and readiness fields together.
-7. A generation attempt has a 120-second deadline and six Qwen or Gemini calls including transport retries. Gemini requests use up to 100 seconds within the remaining time. In-flight CPU work can finish late. A service outage gets one retry at the queue tail when budget permits. No outage is recorded as a permanent rejection. Preview never writes. Scheduled zero yield raises an error. The job summary reports accepted stories and estimated minutes. Download the acenews-report artifact within seven days for details. Diagnostics contain bounded values and codes, never source bodies.
+7. The default article budget is 420 seconds and 20 logical calls. Gemini requests use up to 100 seconds within the remaining time. A service outage gets one retry at the queue tail when budget permits. Preview skips writes. Scheduled zero yield raises an error on Kaggle. See the private kernel output for `rejection-report.json`.
 
 ## Offline diagnosis
 
@@ -34,9 +34,9 @@ Choose **AceNews Daily Current Affairs** in Actions. The manual default is `prev
 | `quiz-backfill` | Fill pending quizzes on active study articles only |
 | `image-check` | Exercise the image service |
 
-The daily target is up to 50 articles. Actual volume depends on source access, review results and CPU time. `ACENEWS_RUN_SECONDS` limits when new model work can start. The scheduled default is 8,400 seconds. `ACENEWS_EDUCATION_MAX_CALLS` limits remote generation requests to 220 before transport retries. The summary records cache hits, rejection counts, accepted writes and read-back IDs. Check these counts before assuming an edition went live.
+The scheduled target remains 50 articles with an 8,400-second model budget and up to 220 remote generation requests before transport retries. Source access, review results, remote API latency and available compute affect actual volume. Check the Kaggle log and report for accepted stories and verified writes.
 
-The Linux runner restores a Python 3.11 environment and pinned Qwen Q8 GGUF and IndicTrans2 snapshots. A cache miss triggers installation or download. Verify the model hashes before saving the cache. When changing a model revision update the corresponding cache key and hashes. The CPU runtime is checksum-verified and stored alongside the weights. The dependency caches exclude credentials. Keep the existing `HF_TOKEN` with gated IndicTrans2 access, `GEMINI_API_KEY`, `ACENEWS_IMAGE_API_TOKEN` and `FIREBASE_SERVICE_ACCOUNT_JSON` in repository secrets. Model downloads use the HF token only during preparation.
+Use `initialize` once to create both private scripts without running them. Use `cache-models` to rebuild the private dataset when the model revisions, runtime or dependencies change. [Kaggle setup](KAGGLE.md) explains both steps.
 
 ## Mac checks
 

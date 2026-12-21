@@ -1,4 +1,4 @@
-"""Pinned, bounded CPU IndicTrans2 inference. No model import/download at import time."""
+"""Pinned, bounded IndicTrans2 inference. No model import/download at import time."""
 from __future__ import annotations
 
 import hashlib
@@ -336,14 +336,21 @@ class IndicTransEngine:
         if not 1 <= self.batch_size <= 8 or not 1 <= self.beams <= 5 or not 1 <= threads <= 8:
             raise ValueError('CPU inference settings exceed bounded limits')
         torch.set_num_threads(threads)
+        self.device = 'cpu'
+        if os.getenv('ACENEWS_CUDA') == '1':
+            if not torch.cuda.is_available():
+                raise RuntimeError('CUDA PyTorch is required for the Kaggle publisher')
+            # Keep Qwen on GPU 0. A single T4 can also fit both small models.
+            self.device = 'cuda:1' if torch.cuda.device_count() > 1 else 'cuda:0'
+            print('IndicTrans2 float16', self.device, torch.cuda.get_device_name(self.device))
         self.snapshot = model_snapshot()
         # Hash-verified pinned local snapshot: no code from a moving branch can run.
         self.tokenizer = AutoTokenizer.from_pretrained(self.snapshot, trust_remote_code=True,
             revision=REVISION, code_revision=REVISION, local_files_only=True)
         self.model = AutoModelForSeq2SeqLM.from_pretrained(self.snapshot, trust_remote_code=True,
             revision=REVISION, code_revision=REVISION, local_files_only=True,
-            use_safetensors=True, torch_dtype=torch.float32, low_cpu_mem_usage=True,
-            attn_implementation='eager').to('cpu').eval()
+            use_safetensors=True, torch_dtype=torch.float32 if self.device == 'cpu' else torch.float16,
+            low_cpu_mem_usage=True, attn_implementation='eager').to(self.device).eval()
         self.processor = IndicProcessor(inference=True)
         self.meter = IndicProcessor(inference=False)
         self.stats = Counter(model_load_seconds=time.perf_counter() - started)
@@ -354,6 +361,26 @@ class IndicTransEngine:
 
     def translate_batch(self, texts):
         if len(texts) > self.batch_size: raise ValueError('batch_limit')
+        try:
+            return self._translate_batch(texts)
+        except self.torch.cuda.OutOfMemoryError:
+            if self.device == 'cpu':
+                raise
+            # Discard the toolkit's pending FIFO along with the failed batch.
+            from IndicTransToolkit import IndicProcessor
+            self.processor = IndicProcessor(inference=True)
+        # Leave the except block first so the traceback releases GPU tensors.
+        import gc
+        gc.collect()
+        with self.torch.cuda.device(self.device):
+            self.torch.cuda.empty_cache()
+        if len(texts) <= 1:
+            raise TranslationError('cuda_out_of_memory')
+        mid = len(texts) // 2
+        self.stats['oom_splits'] += 1
+        return self.translate_batch(texts[:mid]) + self.translate_batch(texts[mid:])
+
+    def _translate_batch(self, texts):
         started = time.perf_counter()
         prepared = self.processor.preprocess_batch(texts, src_lang=SOURCE_LANGUAGE, tgt_lang=TARGET_LANGUAGE)
         inputs = self.tokenizer(prepared, truncation=False, padding='longest', return_tensors='pt', return_attention_mask=True)
@@ -363,8 +390,9 @@ class IndicTransEngine:
             self.processor = IndicProcessor(inference=True)
             raise TranslationError('source_token_limit')
         with self.torch.inference_mode():
+            inputs = {key: value.to(self.device) for key, value in inputs.items()}
             tokens = self.model.generate(**inputs, num_beams=self.beams, max_length=256,
-                do_sample=False, use_cache=True, early_stopping=self.beams > 1)
+                do_sample=False, use_cache=True, early_stopping=self.beams > 1).cpu()
         decoded = self.tokenizer.batch_decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=True)
         outputs = self.processor.postprocess_batch(decoded, lang=TARGET_LANGUAGE)
         for row in tokens.tolist():
