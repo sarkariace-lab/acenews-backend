@@ -2695,16 +2695,16 @@ def gemini_available():
 
 
 def daily_quota_used(response):
-    """A 429 for the day is final for this run. One for the minute passes."""
+    """The daily limit when a 429 is final for this run, else "". One for the minute
+    passes. Google names the limits of free models only in this answer."""
     try:
-        details = response.json()["error"]["details"]
-        return any(
-            "PerDay" in str(violation.get("quotaId"))
-            for detail in details
-            for violation in detail.get("violations") or []
-        )
+        for detail in response.json()["error"]["details"]:
+            for violation in detail.get("violations", []):
+                if "PerDay" in str(violation.get("quotaId")):
+                    return str(violation.get("quotaValue") or "unknown")
     except (ValueError, KeyError, TypeError, AttributeError):
-        return False
+        pass
+    return ""
 
 
 def get_enabled_gemini_models():
@@ -3066,11 +3066,14 @@ def ask_gemini_models(
                         "HTTP " + str(status_code)
                     )
 
-                    if status_code == 429 and daily_quota_used(response):
+                    limit = daily_quota_used(response) if status_code == 429 else ""
+                    if limit:
                         mark_gemini_model_unavailable(model)
                         print(
                             "Gemini daily requests used up:",
                             model,
+                            "| daily limit",
+                            limit,
                             "-> disabled for this run; trying fallback",
                         )
                         break

@@ -12,7 +12,8 @@ OK = {"candidates": []}
 
 
 def reply(status, quota=""):
-    body = OK if status == 200 else {"error": {"details": [{"violations": [{"quotaId": quota}]}]}}
+    violation = {"quotaId": quota, "quotaValue": "20"}
+    body = OK if status == 200 else {"error": {"details": [{"violations": [violation]}]}}
     return Mock(status_code=status, json=lambda: body)
 
 
@@ -57,13 +58,14 @@ def test_open_circuits_are_a_reason_to_wait_not_to_fail(gemini):
     assert waits == [news.GEMINI_BUSY_PAUSES[0]]
 
 
-def test_daily_quota_disables_the_model_without_retries(gemini):
+def test_daily_quota_disables_the_model_without_retries(gemini, capsys):
     answer, waits = gemini
     day = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
     asked = answer(lambda model, n: reply(429, day) if model == "first" else reply(200))
     assert news.request_gemini_with_fallback({}) == (OK, "second")
     assert news.request_gemini_with_fallback({}) == (OK, "second")
     assert asked == ["first", "second", "second"] and not waits
+    assert "first | daily limit 20" in capsys.readouterr().out
     assert news.gemini_available()
     answer(lambda model, n: reply(429, day))
     assert news.request_gemini_with_fallback({}) == (None, None)
