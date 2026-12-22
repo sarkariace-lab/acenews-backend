@@ -111,6 +111,16 @@ def test_reader_comments_and_later_stories_are_cut():
     assert text.endswith("(Edited by Asha Rao)") and "All leaders" not in text
 
 
+def test_source_and_citation_block_after_a_story_is_cut():
+    page = f"<main><p>{' '.join(STORY * 2)}</p>" + (
+        "<p><strong>Story Source:</strong></p><p>Materials provided by a university. "
+        "Note: Content may be edited for style and length.</p>"
+        "<p><strong>Cite This Page</strong>:</p></main>"
+    )
+    text = page_text(page)
+    assert text.endswith(STORY[-1]) and "Materials provided" not in text
+
+
 def test_headlines_after_the_story_are_dropped():
     page = "".join(f"<p>{p}</p>" for p in STORY) + "<p>Water Defies Expectations</p><p>A New Approach to Therapy</p>"
     assert page_text(f"<main>{page}</main>") == "\n".join(STORY)

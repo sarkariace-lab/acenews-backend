@@ -161,6 +161,7 @@ def choose_story(page, story):
 
 # The editor's credit closes a story. Reader comments and other stories follow it.
 CREDIT = re.compile(r"\(\s*(?:edited by|with inputs? from)\b[^()]{2,90}\)\s*$", re.I)
+REFERENCES = re.compile(r"\s*(?:story source|journal references?|cite this page)\s*:", re.I)
 
 
 def end_of_story(page):
@@ -171,6 +172,9 @@ def end_of_story(page):
         count += len(line.split())
         if count >= 100 and CREDIT.search(line):
             lines = lines[: i + 1]
+            break
+        if count >= 100 and REFERENCES.match(line):
+            lines = lines[:i]
             break
     # Headlines of other stories, which end without a full stop.
     while len(lines) > 3 and not re.search(r"[.!?।:;\"'”’)\]…]\s*$", lines[-1]):
