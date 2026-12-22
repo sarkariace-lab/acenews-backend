@@ -1,0 +1,87 @@
+name: AceNews account cleanup
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/account-cleanup.yml']
+
+permissions: {}
+concurrency:
+  group: acenews-account-cleanup
+  cancel-in-progress: false
+
+jobs:
+  process:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sarkariace-lab/acenews-backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.11'
+      - run: python -m pip install --disable-pip-version-check firebase-admin==7.1.0
+      - name: Process only confirmed, expired Google accounts
+        env:
+          SERVICE: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: python
+        run: |
+          import json, os
+          from datetime import timedelta
+          import firebase_admin
+          from firebase_admin import auth, credentials, firestore
+          from google.cloud.firestore_v1.base_query import FieldFilter
+          from google.cloud.firestore_v1 import LastUpdateOption
+
+          project = 'acenews-a8c01'
+          key = json.loads(os.environ.pop('SERVICE'))
+          if key.get('project_id') != project:
+              raise RuntimeError('Unexpected Firebase project')
+          firebase_admin.initialize_app(credentials.Certificate(key), {'projectId': project})
+          db = firestore.client()
+          marker = db.document('_account_jobs/cleanup')
+          now = marker.get().read_time
+          cutoff = now - timedelta(days=30)
+          queue = db.collection('account_deletions')
+
+          def remove_if_due(doc):
+              data = doc.to_dict()
+              if not data or set(data) != {'requestedAt', 'reason', 'feedback'}:
+                  raise ValueError('Invalid request shape')
+              stamp = data['requestedAt']
+              if abs(stamp - doc.create_time) > timedelta(seconds=1) or doc.update_time != doc.create_time:
+                  raise ValueError('Invalid server timestamp')
+              if stamp > cutoff or doc.create_time > cutoff:
+                  raise ValueError('Invalid server timestamp')
+              uid = doc.id
+              try:
+                  user = auth.get_user(uid)
+                  if user.uid != uid or not any(p.provider_id == 'google.com' for p in user.provider_data):
+                      raise ValueError('Invalid provider')
+                  if user.user_metadata.creation_timestamp > int(stamp.timestamp() * 1000):
+                      raise ValueError('Identity changed')
+                  # Rules forbid client cancellation past cutoff and any updates.
+                  latest = doc.reference.get()
+                  if not latest.exists or latest.update_time != doc.update_time:
+                      return
+                  auth.delete_user(uid)
+              except auth.UserNotFoundError:
+                  pass
+              doc.reference.delete(option=LastUpdateOption(doc.update_time))
+
+          # Check the service can read Auth before enabling new requests.
+          auth.list_users(max_results=1)
+          failed = 0
+          processed = 0
+          for doc in queue.where(filter=FieldFilter('requestedAt', '<=', cutoff)).limit(100).stream():
+              try:
+                  remove_if_due(doc)
+                  processed += 1
+              except Exception as error:
+                  print('Cleanup deferred:', type(error).__name__)
+                  failed += 1
+          print('Completed:', processed, 'Deferred:', failed)
+          if failed:
+              raise RuntimeError('Review deferred requests. They will retry.')
+          marker.set({'checkedAt': firestore.SERVER_TIMESTAMP})
