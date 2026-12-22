@@ -5019,8 +5019,8 @@ def main():
     if internal_errors:
         print("::warning::Some candidates encountered internal errors. See rejection report.")
     from acenews.study import counts, validate_edition, validate_saved
-    validate_edition(processed_articles)
     if os.getenv("ACENEWS_PUBLISH", "0") != "1":
+        validate_edition(processed_articles)
         for row in processed_articles:
             print("STUDY VERIFIED preview", counts(row))
         run.report.data["outcome"]="preview_verified"
@@ -5033,7 +5033,9 @@ def main():
     # SAVE TO FIRESTORE
     # ========================================================
 
-    commit_selected(db, processed_articles)
+    # Each article is checked and saved on its own.
+    processed_articles = commit_selected(db, processed_articles)
+    mismatched = []
     for row in processed_articles:
         snap = quota_read(db.collection(FIRESTORE_COLLECTION).document(row["id"]).get)
         actual = snap.to_dict() or {}
@@ -5041,7 +5043,9 @@ def main():
             "content_version", "title", "brief", "content", "localizations", "is_active",
             "status", "fact_source_ids", "evidence_sources", "quiz"
         )):
-            raise RuntimeError("Firestore read-back mismatch")
+            mismatched.append(row["id"])
+            print("::warning::FIRESTORE MISMATCH", row["id"])
+            continue
         validate_saved(actual)
         print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
@@ -5049,6 +5053,8 @@ def main():
     if generation.remaining>=2 and generation.deadline-time.monotonic()>15:
         from acenews.quiz_backfill import backfill
         backfill(db,generation)
+    if mismatched:
+        raise RuntimeError("Firestore read-back mismatch")
     run.report.data["outcome"]="published_verified"
     run.report.flush()
 

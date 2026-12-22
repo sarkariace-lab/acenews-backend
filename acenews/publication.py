@@ -1,6 +1,6 @@
 """Scheduled and backfill publisher. Source pages never enter public documents."""
 
-import os, hashlib, time, requests
+import os, hashlib, re, time, requests
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import feedparser
@@ -524,33 +524,45 @@ class Run:
 
 
 def commit_selected(db, articles):
+    """Save every article of the edition and return the saved ones. An article that
+    fails its last check, or was published meanwhile, does not cost the others."""
     if os.getenv("ACENEWS_PUBLISH") != "1":
-        return
-    saved = 0
+        return []
+    saved, failed = [], []
     for row in articles:
-        if not row.get("_quality_pass") or not row.get("quality_report", {}).get(
-            "passed"
-        ):
-            raise ValueError("missing_quality_report")
-        data = {
-            k: v for k, v in row.items() if not k.startswith("_") and k != "datetime"
-        }
-        if set(data) & {
-            "rss_summary",
-            "source_title",
-            "source_text",
-            "raw_text",
-            "facts",
-            "source_material",
-            "publisher_image",
-            "og_image",
-            "thumbnail",
-        }:
-            raise ValueError("public_source_material")
-        if data.get("explanation_mode") == "acebrain_study":
-            from .study import validate_edition
+        try:
+            commit_article(db, row)
+            saved.append(row)
+        except Exception as exc:
+            failed.append(exc)
+            reason = str(exc)
+            if not re.fullmatch("[a-z_]{3,45}", reason):
+                reason = type(exc).__name__
+            print("::warning::ARTICLE NOT SAVED", row.get("id"), reason)
+    print("TOTAL ARTICLES SAVED", len(saved))
+    if failed and not saved:
+        raise failed[0]
+    return saved
 
-            validate_edition([row])
-        S.save(db, row["id"], data, row["_private"])
-        saved += 1
-    print("TOTAL ARTICLES SAVED", saved)
+
+def commit_article(db, row):
+    if not row.get("_quality_pass") or not row.get("quality_report", {}).get("passed"):
+        raise ValueError("missing_quality_report")
+    data = {k: v for k, v in row.items() if not k.startswith("_") and k != "datetime"}
+    if set(data) & {
+        "rss_summary",
+        "source_title",
+        "source_text",
+        "raw_text",
+        "facts",
+        "source_material",
+        "publisher_image",
+        "og_image",
+        "thumbnail",
+    }:
+        raise ValueError("public_source_material")
+    if data.get("explanation_mode") == "acebrain_study":
+        from .study import validate_edition
+
+        validate_edition([row])
+    S.save(db, row["id"], data, row["_private"])

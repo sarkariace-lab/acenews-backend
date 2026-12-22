@@ -339,6 +339,23 @@ def test_reviewed_story_round_trips_through_firestore_transaction(monkeypatch):
     assert db.data["_article_sources/" + ROW["id"]]["source_title"] == p["source_title"]
 
 
+def test_one_failing_article_does_not_cost_the_rest_of_the_edition(monkeypatch, capsys):
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    _, a, p = run()
+    good = dict(a, _private=p, _quality_pass=True)
+    late = dict(good, id="late")
+    broken = dict(good, id="broken", rss_summary=SOURCE)
+    write = Mock(side_effect=lambda db, uid, *_: (_ for _ in ()).throw(RuntimeError("stale_write")) if uid == "late" else None)
+    monkeypatch.setattr(publication.S, "save", write)
+    assert publication.commit_selected(Mock(), [late, broken, good]) == [good]
+    out = capsys.readouterr().out
+    assert "ARTICLE NOT SAVED late stale_write" in out and "TOTAL ARTICLES SAVED 1" in out
+    assert "ARTICLE NOT SAVED broken public_source_material" in out and SOURCE not in out
+    # Nothing saved at all is an error the run must show.
+    with pytest.raises(RuntimeError, match="stale_write"):
+        publication.commit_selected(Mock(), [late])
+
+
 def test_no_phantom_success_on_empty_feeds(monkeypatch):
     import current_affairs as news
 
