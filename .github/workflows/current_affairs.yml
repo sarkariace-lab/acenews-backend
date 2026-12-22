@@ -66,7 +66,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          since=$(date -u -d '23 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          # The night starts at 00:00 in India. An edition started by hand earlier does not count.
+          midnight=$(TZ=Asia/Kolkata date -d 'today 00:00' +%s)
+          since=$(date -u -d "@$((midnight - 600))" +%Y-%m-%dT%H:%M:%SZ)
           count=$(gh run list -R "$GITHUB_REPOSITORY" --workflow current_affairs.yml \
             --event workflow_dispatch --created ">=$since" --limit 100 --json displayTitle \
             --jq '[.[] | select(.displayTitle == "Nightly edition")] | length')

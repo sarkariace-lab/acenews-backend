@@ -7,10 +7,12 @@
 - Each event has one queue row with its open reports. A report that is closed or too short is replaced by the next one before any model call. An important event whose first draft is rejected gets one more try from another outlet.
 - The page reader keeps the paragraphs that belong to the story the publisher declares in its page data. Share prices, login windows, reader comments and other stories no longer reach the writer.
 - Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the one step that compares the best events. gemini-4-hydrogen comes first there, because it judged exam news best in a test on 150 headlines.
-- Every article of the edition is checked and saved on its own. One that fails its last check no longer stops the ones after it.
-- The Hindi checks accept ordinary spellings of names, dates, amounts and units. A changed figure still blocks the article.
+- Every accepted article is saved right away and on its own. A machine that stops loses only the article it was writing, and one that fails its last check no longer stops the ones after it.
+- A sentence with a figure that no reference gives, such as an Article number from memory, is taken out if its section can do without it. Otherwise the editor gets the section back. A body above 75% of the report's length is shortened from the end, and required details stay.
+- The Hindi checks accept ordinary spellings of names, dates, amounts and units, and translated words inside a name (Ltd, Act, Ministry). The number in a name such as HTT-40 may be said again. A changed figure still blocks the article.
 - acenews/dates.py adds the calendar date behind a report's words such as today, Tuesday or in May. The editor writes that date, and the value check and the auditor accept it. A word that could mean two dates in one report gets none. Lists and ranges of days (November 5, 7 and 18) are read as dates in both languages.
 - The run summary shows the desk's counts. The log lists every chosen event with its value and the reports joined to it.
+- GitHub's late fallback only looks for an edition started since midnight in India. One started by hand during the day no longer cancels the next night's fallback.
 
 ## After run 118
 
