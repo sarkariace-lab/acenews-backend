@@ -148,6 +148,15 @@ def test_event_held_as_a_repeat_earlier_is_not_tried_from_another_outlet():
     assert [r["title"] for r in queue] == [STATE]
 
 
+def test_summaries_bring_differently_worded_reports_together():
+    a = row(1, "Top court now at full strength of 38 judges [90]")
+    b = row(2, "CJI administers oath to Justice Mishra and Justice Nataraj [80]", "Deccan Herald")
+    a["rss_summary"] = "Justices Ashwani Mishra and Nataraj took oath on Monday, sworn in by the Chief Justice."
+    b["rss_summary"] = "Ashwani Mishra and Nataraj took the oath on Monday before the Chief Justice of India."
+    queue, _ = plan(Gemini(groups=[[a["title"], b["title"]]]), [a, b, row(3, STATE)])
+    assert [r["title"] for r in queue] == [a["title"], STATE] and len(queue[0]["_cluster"]) == 1
+
+
 def test_groups_across_clusters_or_with_unknown_ids_are_ignored():
     rows = [row(1, BILL), row(2, SAME, "Deccan Herald"), row(3, STATE),
             row(4, "Coastal protection scheme for Kerala villages gets funds [70]", "The Hindu")]
