@@ -156,6 +156,18 @@ def usable(term):
     return len(t) >= MIN_TERM_CHARS and t not in PLACES
 
 
+# Titles and common nouns that are capitalised in headlines but name nothing specific.
+GENERIC_WORDS = set("""prime minister ministers ministry ministries president presidents vice chief
+government governments official officials international national border borders state states union
+central federal foreign interior home affairs department country countries leader leaders
+opposition party parties police army military security council the of and""".split())
+
+
+def generic(term):
+    """'Prime Minister', 'Ministers' or 'International Border': every word is generic."""
+    return all(w in GENERIC_WORDS for w in norm(term).replace("-", " ").split())
+
+
 def looks_like_name(term):
     """Article terms are names (schemes, laws, places, bodies): a capital letter or a digit.
     Plain words such as 'government' or 'relegation' are not terms."""
@@ -173,7 +185,7 @@ def clean_terms(raw, article):
         t = {"term": t, "aliases": []} if isinstance(t, str) else t
         term = " ".join(t["term"].split())
         if not usable(term) or norm(term) in seen or not in_text(term, article) \
-                or not looks_like_name(term):
+                or not looks_like_name(term) or generic(term):
             continue
         aliases = []
         for a in t.get("aliases") or []:
@@ -187,7 +199,7 @@ def clean_terms(raw, article):
     for c in raw["concepts"][:C.MAX_CONCEPTS]:
         c = " ".join(c.split())
         # A lone plain word ('singer', 'gharana') is too vague to stand for a concept.
-        if usable(c) and norm(c) not in seen and (looks_like_name(c) or len(c.split()) > 1):
+        if usable(c) and norm(c) not in seen and not generic(c) and (looks_like_name(c) or len(c.split()) > 1):
             seen.add(norm(c))
             concepts.append(c)
     return category, terms, concepts

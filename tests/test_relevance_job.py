@@ -469,3 +469,11 @@ def test_checked_match_term_becomes_a_chip():
     m = FakeModels(terms={"category": "art_culture", "terms": [], "concepts": []})
     r = RUN.analyse(ARTICLE, make_index(), m, TODAY)
     assert "Zorvan Stupa" in [t["term_en"] for t in r["terms"]]
+
+
+def test_generic_titles_are_not_terms():
+    article = "The Prime Minister met Ministers at the International Border near the Zorvan Stupa."
+    raw = {"category": "art_culture", "concepts": ["Home Affairs"],
+           "terms": [{"term": t, "aliases": []} for t in ["Prime Minister", "Ministers", "International Border", "Zorvan Stupa"]]}
+    _, terms, concepts = V.clean_terms(raw, article)
+    assert [t["term"] for t in terms] == ["Zorvan Stupa"] and concepts == []

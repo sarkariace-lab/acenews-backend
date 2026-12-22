@@ -145,7 +145,8 @@ def analyse(a, idx, m, today=None):
     named = {norm(t["term"]) for t in terms} | {norm(c) for c in concepts}
     for x in matches:
         term = " ".join(x["term"].split())
-        if norm(term) not in named and V.usable(term) and V.looks_like_name(term) and V.in_text(term, text):
+        if (norm(term) not in named and V.usable(term) and V.looks_like_name(term) and not V.generic(term)
+                and V.in_text(term, text)):
             pyq = V.pyq_hits(term, [], idx.clusters, idx.texts)
             if len(pyq) <= generic:
                 named.add(norm(term))
