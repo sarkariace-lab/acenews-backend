@@ -4475,11 +4475,14 @@ def main():
 
     for source_name in dict.fromkeys(name for name, _ in RSS_SOURCES):
 
-        articles = run.feeds(source_name)
-
-        all_articles.extend(
-            articles
-        )
+        try:
+            all_articles.extend(run.feeds(source_name))
+        except Exception as error:
+            # One outlet that cannot be read must not cost the edition.
+            print("::warning::SOURCE SKIPPED", source_name, type(error).__name__)
+            run.failed_feeds.append(
+                dict(source=source_name, reason=type(error).__name__, status=None)
+            )
 
         time.sleep(
             SOURCE_DELAY
@@ -4590,6 +4593,7 @@ def main():
                         "title"
                     ][:90]
                 )
+                run.save(processed)
 
             else:
 
@@ -5039,8 +5043,15 @@ def main():
     # SAVE TO FIRESTORE
     # ========================================================
 
-    # Each article is checked and saved on its own.
-    processed_articles = commit_selected(db, processed_articles, edition=True)
+    # Each article is checked and saved on its own, most of them right after they passed.
+    late = commit_selected(
+        db,
+        [row for row in processed_articles if row["id"] not in run.saved],
+        edition=True,
+        before=len(run.saved),
+    )
+    done = run.saved | {row["id"] for row in late}
+    processed_articles = [row for row in processed_articles if row["id"] in done]
     mismatched = []
     for row in processed_articles:
         snap = quota_read(db.collection(FIRESTORE_COLLECTION).document(row["id"]).get)
@@ -5052,7 +5063,12 @@ def main():
             mismatched.append(row["id"])
             print("::warning::FIRESTORE MISMATCH", row["id"])
             continue
-        validate_saved(actual)
+        try:
+            validate_saved(actual)
+        except ValueError:
+            mismatched.append(row["id"])
+            print("::warning::FIRESTORE MISMATCH", row["id"], "incomplete")
+            continue
         print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
     record_run(len(processed_articles))

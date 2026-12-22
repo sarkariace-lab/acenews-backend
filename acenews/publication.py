@@ -291,6 +291,20 @@ class Run:
         self.failed_feeds = []
         self.stop_reason = "queue_complete"
         self.position = 0
+        self.saved = set()
+
+    def save(self, row):
+        """Save an accepted article at once. A run takes hours, and what it has written
+        must not be lost with the machine. One that fails is tried again at the end."""
+        if not self.apply:
+            return
+        try:
+            commit_article(self.db, row, True)
+        except Exception as exc:
+            print("::warning::ARTICLE NOT SAVED YET", row["id"], failure(exc))
+            return
+        self.saved.add(row["id"])
+        print("ARTICLE SAVED", row["id"], "|", len(self.saved))
 
     def eligible(self, rows):
         # Lazy preflight keeps inaccessible pages out of the expensive writer queue.
@@ -328,7 +342,8 @@ class Run:
                     row, category=row.get("_predicted_category", ""), _metrics=metrics
                 )
                 reader_score(candidate, text)
-            except (ValueError, requests.RequestException) as exc:
+            except Exception as exc:
+                # One odd page must never end a run of several hours.
                 reason = (
                     str(exc)
                     if isinstance(exc, ValueError)
@@ -345,8 +360,14 @@ class Run:
                         "thin_source",
                         "below_reader_threshold",
                     }
-                    else "network"
+                    else (
+                        "network"
+                        if isinstance(exc, (ValueError, requests.RequestException))
+                        else "page_error"
+                    )
                 )
+                if reason == "page_error":
+                    print("PAGE ERROR", row["source"], type(exc).__name__)
                 if isinstance(exc, Restricted):
                     metrics["access"] = exc.reason
                 if history:
@@ -385,7 +406,7 @@ class Run:
                     sib, category=sib.get("_predicted_category", ""), _metrics={}
                 )
                 reader_score(candidate, text)
-            except (ValueError, requests.RequestException):
+            except Exception:
                 continue
             others = [s for s in siblings if s is not sib]
             candidate["_cluster"] = [
@@ -523,10 +544,25 @@ class Run:
         }
 
 
-def commit_selected(db, articles, edition=False):
+def failure(exc):
+    """A short reason for the public log. Never the text of a report."""
+    reason = str(exc)
+    return reason if re.fullmatch("[a-z_]{3,45}", reason) else type(exc).__name__
+
+
+def already_saved(db, row):
+    """An earlier try did save this article, only its answer was lost."""
+    try:
+        doc = db.collection(FIRESTORE_COLLECTION).document(row["id"]).get().to_dict() or {}
+    except Exception:
+        return False
+    return all(doc.get(k) == row.get(k) for k in ("title", "content", "content_version"))
+
+
+def commit_selected(db, articles, edition=False, before=0):
     """Save every article and return the saved ones. An article that fails its last
     check, or was published meanwhile, does not cost the others. An edition takes
-    only fully reviewed study articles."""
+    only fully reviewed study articles. before counts those the run saved already."""
     if os.getenv("ACENEWS_PUBLISH") != "1":
         return []
     saved, failed = [], []
@@ -535,13 +571,13 @@ def commit_selected(db, articles, edition=False):
             commit_article(db, row, edition)
             saved.append(row)
         except Exception as exc:
+            if str(exc) == "stale_write" and already_saved(db, row):
+                saved.append(row)
+                continue
             failed.append(exc)
-            reason = str(exc)
-            if not re.fullmatch("[a-z_]{3,45}", reason):
-                reason = type(exc).__name__
-            print("::warning::ARTICLE NOT SAVED", row.get("id"), reason)
-    print("TOTAL ARTICLES SAVED", len(saved))
-    if failed and not saved:
+            print("::warning::ARTICLE NOT SAVED", row.get("id"), failure(exc))
+    print("TOTAL ARTICLES SAVED", before + len(saved))
+    if failed and not saved and not before:
         raise failed[0]
     return saved
 

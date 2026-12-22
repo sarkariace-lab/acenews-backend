@@ -91,18 +91,22 @@ class History:
         uid = key(row)
         record = dict(hash=uid, reason=reason, code_version=VERSION)
         self.rejected[uid] = record
-        if self.apply:
-            self.db.collection("_rejected_urls").document(uid).set(record)
+        self.write("_rejected_urls", uid, record)
 
-    def flush(self):
+    def write(self, collection, name, data, **how):
+        """Bookkeeping for later runs. It must never stop the one that is publishing."""
         if not self.apply:
             return
+        try:
+            self.db.collection(collection).document(name).set(data, **how)
+        except Exception as exc:
+            print("::warning::", collection, "not written:", type(exc).__name__)
+
+    def flush(self):
         for source, stats in self.delta.items():
-            self.db.collection("_source_stats").document(source).set(
-                {
-                    k: firestore.Increment(stats[k])
-                    for k in ("attempts", "passes", "preflight_failures")
-                },
-                merge=True,
-            )
+            counts = {
+                k: firestore.Increment(stats[k])
+                for k in ("attempts", "passes", "preflight_failures")
+            }
+            self.write("_source_stats", source, counts, merge=True)
         self.delta.clear()
