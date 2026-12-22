@@ -94,6 +94,16 @@ def test_full_text_feed_supplies_the_report_without_opening_the_page():
     assert c.get.call_count == 1
 
 
+@pytest.mark.parametrize("html", [
+    '<div dir="auto">The cabinet cleared the <b>port</b> policy.</div>\n<div>\xa0</div><div>It covers 12 ports.</div>',
+    "<div><div>The cabinet cleared the <b>port</b> policy.</div>It covers 12 ports.</div>",
+    "The cabinet cleared the port policy.<br><br>It covers 12 ports.<script>x()</script>",
+    "<figure><figcaption>Photo</figcaption></figure><p>The cabinet cleared the port policy.</p><p>It covers 12 ports.</p>",
+])
+def test_feed_paragraphs_may_use_any_markup(html):
+    assert fetch.feed_text(html) == "The cabinet cleared the port policy.\nIt covers 12 ports."
+
+
 def test_one_dead_feed_does_not_lose_the_outlet_and_a_dead_outlet_ends_early():
     urls = [f"https://www.newsonair.gov.in/{i}" for i in range(5)]
     down = requests.ConnectTimeout("slow")

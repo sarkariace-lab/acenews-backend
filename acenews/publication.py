@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 import feedparser
 from bs4 import BeautifulSoup
 from acenews import config as C, editor as E, storage as S, pipeline as P
-from acenews.fetch import Crawler, Restricted, canonical, page_text
+from acenews.fetch import Crawler, Restricted, canonical, feed_text, page_text
 from education import Unavailable
 from .research import Research
 from . import history as H
@@ -187,22 +187,15 @@ def entry_row(crawl, s, blocks, e):
             datetime=datetime(*date[:6]) if date else datetime.now(),
             rss_summary=summary,
         )
-        story = full_text(e) if s.get("full_text_feed") else ""
+        story = feed_text(full_text(e)) if s.get("full_text_feed") else ""
         if story:
             row["source_text"] = story
-            row["_feed_words"] = len(
-                BeautifulSoup(story, "html.parser").get_text(" ").split()
-            )
+            row["_feed_words"] = len(story.split())
             # Some feeds repeat the whole story as the summary.
             row["rss_summary"] = " ".join(summary.split()[:60])
         return row
     except (ValueError, TypeError, AttributeError):
         return None
-
-
-def stored_text(row):
-    text = row["source_text"]
-    return page_text(text) if "<p" in text else text
 
 
 def evidence(crawl, row, blocks):
@@ -221,7 +214,11 @@ def evidence(crawl, row, blocks):
             "",
         )
     if row.get("source_text"):
-        return stored_text(row)
+        return (
+            page_text(row["source_text"])
+            if "<p" in row["source_text"]
+            else row["source_text"]
+        )
     return page_text(crawl.get(row["link"]).text, row.setdefault("_headings", []))
 
 

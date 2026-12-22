@@ -202,6 +202,24 @@ def page_text(html, headings=None):
     return choose_story(page, story)
 
 
+BLOCKS = ["p", "div", "li", "blockquote", "tr", "h1", "h2", "h3", "h4", "h5", "h6"]
+
+
+def feed_text(html):
+    """The story as a feed carries it. All of it is the story, and paragraphs may be
+    marked with div or br as well as p."""
+    soup = BeautifulSoup(html, "html.parser")
+    for el in soup.select("script,style,figure,iframe,form,button,noscript"):
+        el.decompose()
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    for el in soup.find_all(BLOCKS):
+        el.insert_before("\n")
+        el.append("\n")
+    lines = (" ".join(line.split()) for line in soup.get_text().split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
 def wait_seconds(value):
     try:
         return max(0, int(value))

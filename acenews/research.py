@@ -181,7 +181,7 @@ class Research:
         for _, ref, stored in sorted(ranked, key=lambda item: -item[0])[:3]:
             try:
                 if stored:
-                    text = page_text(stored) if "<p" in stored else stored
+                    text = stored
                 else:
                     resp = self.news_crawl.get(ref["url"])
                     # Avoid mistaking cross-site redirects for independent reporting.
