@@ -1,0 +1,21 @@
+# Premium check (no Blaze plan)
+
+1. The app buys the Play subscription `acenews_premium` and writes
+   `premium_requests/{uid}` = `{purchase_token, requested_at}` (Firestore rules allow only that).
+2. It POSTs to the Cloudflare Worker in `worker/`, which starts `.github/workflows/premium.yml`.
+   The workflow also runs every 5 minutes, so the Worker is optional.
+3. `job.py` checks the token with the Google Play Developer API, binds it to the account
+   (`_purchases`, admin-only), acknowledges it, sets the `premium_until` custom claim and
+   writes `premium_status/{uid}`. The app then refreshes its ID token; the rules read the claim.
+4. Every run also re-checks purchases that end within two days, so renewals need no app.
+
+## One-time setup
+
+- Google Cloud project `acenews-a8c01`: enable **Google Play Android Developer API**.
+- Play Console > Users and permissions: invite the service account in the
+  `FIREBASE_SERVICE_ACCOUNT_JSON` secret (its `client_email`) with
+  "View financial data" and "Manage orders and subscriptions".
+- Cloudflare (free): in `worker/`, run `npx wrangler login`, then
+  `npx wrangler secret put GITHUB_TOKEN` (fine-grained token, this repository only,
+  "Actions: Read and write"), then `npx wrangler deploy`. Put the printed workers.dev URL in the
+  app's `local.properties` as `PREMIUM_KICK_URL=...`.

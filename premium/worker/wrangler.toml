@@ -1,0 +1,10 @@
+name = "acenews-premium"
+main = "index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[vars]
+REPO = "sarkariace-lab/acenews-backend"
+
+# Secret (never in this file): GITHUB_TOKEN, a fine-grained token for sarkariace-lab/acenews-backend
+# only, with "Actions: Read and write". Set it with: npx wrangler secret put GITHUB_TOKEN

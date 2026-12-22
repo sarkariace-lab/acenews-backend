@@ -1,4 +1,4 @@
-"""Pure checks for the premium purchase callable (RELEVANCE_PLAN.md section 14, Option A).
+"""Pure checks for premium purchases (RELEVANCE_PLAN.md section 14, without the Blaze plan).
 
 No Firebase or Google imports here, so the rules are unit-tested in the main test suite.
 """
@@ -16,10 +16,10 @@ class Rejected(ValueError):
 
 
 def check_request(data):
-    """The app sends {"purchase_token": "..."} and nothing else."""
-    if not isinstance(data, dict) or set(data) != {"purchase_token"}:
+    """premium_requests/{uid} holds {"purchase_token", "requested_at"} (the rules allow nothing else)."""
+    if not isinstance(data, dict) or not set(data) <= {"purchase_token", "requested_at"}:
         raise Rejected("bad_request")
-    token = data["purchase_token"]
+    token = data.get("purchase_token")
     if not isinstance(token, str) or not TOKEN.match(token):
         raise Rejected("bad_token")
     return token
@@ -53,3 +53,22 @@ def premium_until(sub, products, now_ms):
     if until <= now_ms:
         raise Rejected("expired")
     return until
+
+
+def acknowledge_product(sub, products):
+    """The product to acknowledge, or None when Play already has the acknowledgement."""
+    if sub.get("acknowledgementState") != "ACKNOWLEDGEMENT_STATE_PENDING":
+        return None
+    return next((i["productId"] for i in sub.get("lineItems") or [] if i.get("productId") in products["ids"]), None)
+
+
+def merged_claims(existing, until):
+    """set_custom_user_claims replaces every claim, so keep the others."""
+    claims = dict(existing or {})
+    claims["premium_until"] = until
+    return claims
+
+
+def play_error(status):
+    """Play API HTTP status -> a final rejection code, or None to retry on the next run."""
+    return "invalid_token" if status in (400, 404, 410) else None
