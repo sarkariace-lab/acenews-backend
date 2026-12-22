@@ -29,7 +29,9 @@ def test_schedule_preserves_publisher(monkeypatch):
     assert env["ACENEWS_RUN_SECONDS"] == "7800"
     assert env["ACENEWS_FAIL_ON_ZERO"] == env["ACENEWS_PUBLISH"] == "1"
     assert env["ACENEWS_REQUIRE_QUIZ"] == env["ACENEWS_CUDA"] == "1"
-    assert env["GEMINI_PRIMARY_MODEL"] == "gemini-3.5-flash-lite"
+    assert env["ACENEWS_LLM"] == "local"
+    assert json.loads(env["ACENEWS_POLICY"])["article_seconds"] == 1500
+    assert not any(key.startswith("GEMINI") for key in env)
 
 
 @pytest.mark.parametrize("mode", sorted(runner.MODES))
@@ -43,7 +45,7 @@ def test_manual_permissions(monkeypatch, mode):
     )
     assert env["ACENEWS_MAX_ARTICLES"] == "1"
     assert env["ACENEWS_FAIL_ON_ZERO"] == "0"
-    assert env["ACENEWS_RUN_SECONDS"] == "1500"
+    assert env["ACENEWS_RUN_SECONDS"] == "3600"
 
 
 @pytest.mark.parametrize(
@@ -61,7 +63,7 @@ def test_only_repair_after_verified_publication(
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.setenv("ACENEWS_MODE", mode)
     monkeypatch.setenv("ACENEWS_MAX_ARTICLES", "50")
-    monkeypatch.setattr(runner, "credentials", lambda _: {"GEMINI_API_KEY": "fixture"})
+    monkeypatch.setattr(runner, "credentials", lambda _: {"FIREBASE_SERVICE_ACCOUNT_JSON": "fixture"})
     monkeypatch.setattr(cache, "install", lambda *args: "python")
     monkeypatch.setattr(cache, "prepare_models", Mock())
     monkeypatch.setattr(cache, "runtime", lambda *_: (tmp_path, tmp_path))
@@ -72,7 +74,8 @@ def test_only_repair_after_verified_publication(
         assert cwd == cache.ROOT and check
         if "repair_images.py" in command:
             return
-        assert env["GEMINI_API_KEY"] == "fixture" and "HF_TOKEN" not in env
+        assert env["FIREBASE_SERVICE_ACCOUNT_JSON"] == "fixture" and "HF_TOKEN" not in env
+        assert env["ACENEWS_LLM"] == "local" and "GEMINI_API_KEY" not in env
         outcome = "published_verified" if mode == "publish" else "preview_verified"
         Path(env["ACENEWS_REPORT"]).write_text(
             json.dumps(
@@ -129,7 +132,8 @@ def test_secrets_scoped_to_publisher(monkeypatch):
         runner.credentials("publish")["FIREBASE_SERVICE_ACCOUNT_JSON"]
         == secrets["FIREBASE_CREDENTIALS"]
     )
-    assert "GEMINI_API_KEY" not in runner.credentials("image-check")
+    # The open editor model replaces Gemini: no mode reads that secret.
+    assert not any("GEMINI_API_KEY" in runner.credentials(m) for m in ("publish", "preview", "image-check"))
     assert "ACENEWS_IMAGE_API_TOKEN" not in runner.credentials("preview")
     with pytest.raises(RuntimeError, match="HF_TOKEN"):
         cache.secret("HF_TOKEN")

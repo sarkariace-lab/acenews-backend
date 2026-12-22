@@ -37,7 +37,6 @@ asynchronously. GitHub and Kaggle queues can delay the actual start.
 | --- | --- | --- | --- |
 | `HF_TOKEN` | Yes | For cold starts | Hugging Face read token with access to [IndicTrans2](https://huggingface.co/ai4bharat/indictrans2-en-indic-dist-200M) |
 | `FIREBASE_CREDENTIALS` | No | Yes | Full service-account JSON for `acenews-a8c01`, the same value as `FIREBASE_SERVICE_ACCOUNT_JSON`. Paste the JSON directly, preserving escaped newlines. |
-| `GEMINI_API_KEY` | No | Yes | Existing source planning, editing, bilingual audit, static GK and quiz integration |
 | `ACENEWS_IMAGE_API_TOKEN` | No | Yes | Existing image resolver token |
 
 Use the original credential sources. GitHub secrets do not transfer automatically.
@@ -53,6 +52,17 @@ secrets in Kaggle, then run the second. Use the same command with
 gh workflow run current_affairs.yml -R sarkariace-lab/acenews-backend --ref codex/kaggle-t4-publisher -f mode=initialize
 gh workflow run current_affairs.yml -R sarkariace-lab/acenews-backend --ref codex/kaggle-t4-publisher -f mode=cache-models
 ```
+
+## Gemini-free editor
+
+The Kaggle runner sets `ACENEWS_LLM=local`. Source planning, editing, repairs,
+the bilingual audit, static GK and quizzes then use the pinned open model
+`unsloth/gemma-4-12b-it-GGUF` (`gemma-4-12b-it-Q5_K_M.gguf`, Apache-2.0,
+SHA-256 checked) on a loopback llama-server. It takes GPU 1 when Kaggle gives
+two T4s; Qwen and IndicTrans2 share GPU 0. No `GEMINI_API_KEY` is read and no
+request goes to Google, so there is no quota or bill. Each article gets 1,500
+seconds; a one-article manual run gets 3,600. The GitHub CPU workflow on `main`
+still uses Gemini.
 
 ## Operations
 

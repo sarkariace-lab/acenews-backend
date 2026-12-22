@@ -31,7 +31,8 @@ def settings():
     seconds = (
         os.getenv("ACENEWS_RUN_SECONDS", "8400")
         if scheduled
-        else ("1500" if limit == "1" else "8400")
+        # The open editor model on a T4 is slower per request than Gemini.
+        else ("3600" if limit == "1" else "8400")
     )
     return mode, {
         "ACENEWS_CUDA": "1",
@@ -44,9 +45,11 @@ def settings():
         "CONTACT_EMAIL": os.getenv("CONTACT_EMAIL", "sarkariace@gmail.com"),
         "DEEP_AI_ENABLED": "true",
         "ACENEWS_EDUCATION_MAX_CALLS": "220",
-        "GEMINI_PRIMARY_MODEL": "gemini-3.5-flash-lite",
-        "GEMINI_FALLBACK_MODEL_1": "gemini-3.5-flash",
-        "GEMINI_FALLBACK_MODEL_2": "gemini-3.6-flash",
+        # Every editorial request goes to the pinned open model on the GPU.
+        # No Gemini key, quota or billing is involved.
+        "ACENEWS_LLM": "local",
+        # One article makes up to 20 editor calls at T4 speed.
+        "ACENEWS_POLICY": json.dumps({"article_seconds": 1500}),
         "IMAGE_BACKEND_BASE_URL": "https://acenews-image-backend.onrender.com",
     }
 
@@ -64,8 +67,6 @@ def credentials(mode):
     if not isinstance(account, dict) or account.get("project_id") != "acenews-a8c01":
         raise RuntimeError("Wrong Firebase project")
     values = {"FIREBASE_SERVICE_ACCOUNT_JSON": raw, "ACENEWS_PROJECT": "acenews-a8c01"}
-    if mode != "image-check":
-        values["GEMINI_API_KEY"] = cache.secret("GEMINI_API_KEY")
     if mode in {"publish", "image-check"}:
         values["ACENEWS_IMAGE_API_TOKEN"] = cache.secret("ACENEWS_IMAGE_API_TOKEN")
     return values
@@ -92,14 +93,22 @@ def execute(mode):
     if mode not in {"quiz-backfill", "image-check"}:
         import torch
 
-        from acenews import indic, models
+        from acenews import indic, local_llm, models
 
         if not torch.cuda.is_available():
             raise RuntimeError(
                 "CUDA unavailable. Check the Kaggle T4 accelerator and quota."
             )
+        # With two T4s the editor model gets GPU 1 to itself. Qwen and
+        # IndicTrans2 are small and share GPU 0.
+        two = torch.cuda.device_count() > 1
+        os.environ["ACENEWS_LLM_DEVICE"] = "CUDA1" if two else "CUDA0"
+        os.environ["ACENEWS_INDIC_DEVICE"] = "cuda:0"
+        print("GPUs", torch.cuda.device_count())
         models.cpu_writer()
         indic.shared_engine()
+        if local_llm.enabled():
+            local_llm.server()
     if mode == "model-check":
         from acenews.smoke import main
 

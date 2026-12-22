@@ -122,11 +122,12 @@ def install(work, env, wheels=None, *, build=False):
 
 
 def hub_files():
-    from acenews import indic, models
+    from acenews import indic, local_llm, models
 
     for repo, revision, names in [
         (models.GGUF, models.GGUF_REV, [models.GGUF_NAME]),
         (indic.MODEL, indic.REVISION, indic.ASSETS),
+        (local_llm.REPO, local_llm.REVISION, [local_llm.NAME]),
     ]:
         snapshot = Path("models--" + repo.replace("/", "--")) / "snapshots" / revision
         for name in names:

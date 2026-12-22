@@ -341,7 +341,10 @@ class IndicTransEngine:
             if not torch.cuda.is_available():
                 raise RuntimeError('CUDA PyTorch is required for the Kaggle publisher')
             # Keep Qwen on GPU 0. A single T4 can also fit both small models.
-            self.device = 'cuda:1' if torch.cuda.device_count() > 1 else 'cuda:0'
+            # The Kaggle runner moves IndicTrans2 to GPU 0 when the open
+            # editor model needs GPU 1.
+            default = 'cuda:1' if torch.cuda.device_count() > 1 else 'cuda:0'
+            self.device = os.getenv('ACENEWS_INDIC_DEVICE', default)
             print('IndicTrans2 float16', self.device, torch.cuda.get_device_name(self.device))
         self.snapshot = model_snapshot()
         # Hash-verified pinned local snapshot: no code from a moving branch can run.
