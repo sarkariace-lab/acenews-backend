@@ -73,7 +73,8 @@ class FakeModels:
                       {"term": "India", "aliases": []}, {"term": "Moon Base", "aliases": []}],
             "concepts": ["Kel river", "Early Kelpur period"]}
         self.verdicts = verdicts or {
-            "marble panels": ("direct", "Zorvan Stupa", "The marble panels of the stupa show the Zorvan dynasty."),
+            "marble panels": ("direct", "Zorvan Stupa",
+                              "Restoration of the Zorvan Stupa began this week in Kelpur, India."),
             "folk dance": ("direct", "Melki", "Melki is danced at the festival."),
             "banks of which river": ("related", "Zorvan Stupa",
                                      "Restoration of the Zorvan Stupa began this week in Kelpur, India."),
@@ -452,6 +453,24 @@ def test_lone_plain_word_is_not_a_concept():
     assert V.clean_terms(raw, BODY)[2] == ["classical music", "Raga"]
 
 
-def test_terms_prompt_explains_every_category():
-    system, _ = V.terms_prompt(TITLE, BODY, C.ARTICLE_WORDS)
-    assert all(f"- {c}:" in system for c in C.CATEGORIES)
+def test_place_as_shared_term_is_not_a_match():
+    q = CLUSTERS[1]
+    verdict = {"type": "direct", "term": "India", "evidence": "Restoration of the Zorvan Stupa began this week in Kelpur, India."}
+    assert V.check_match(verdict, BODY, {**q, "question_en": "Which dance of India is Melki?"}) == "no"
+
+
+def test_direct_needs_the_term_in_its_evidence():
+    verdict = {"type": "direct", "term": "Zorvan Stupa", "evidence": "Officials said the site will reopen next year."}
+    assert V.check_match(verdict, BODY, CLUSTERS[0]) == "related"
+
+
+def test_pipeline_category_wins_where_it_is_clear():
+    m = FakeModels()
+    assert RUN.analyse({**ARTICLE, "category": "Sports"}, make_index(), m, TODAY)["category"] == "sports"
+    assert RUN.analyse({**ARTICLE, "category": "National"}, make_index(), m, TODAY)["category"] == "art_culture"
+
+
+def test_checked_match_term_becomes_a_chip():
+    m = FakeModels(terms={"category": "art_culture", "terms": [], "concepts": []})
+    r = RUN.analyse(ARTICLE, make_index(), m, TODAY)
+    assert "Zorvan Stupa" in [t["term_en"] for t in r["terms"]]

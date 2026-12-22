@@ -31,7 +31,11 @@ CATEGORY_LABELS = {
 }
 
 CATEGORIES = list(TYPE_POINTS)
-PROMPT_VERSION = "relevance-v2"
+# The news pipeline's own category, where it maps clearly, beats the small model's guess.
+PIPELINE_CATEGORY = {"sports": "sports", "economy": "economy", "business": "economy",
+                     "science": "science_tech", "technology": "science_tech",
+                     "international": "international", "world": "international"}
+PROMPT_VERSION = "relevance-v1"
 
 # Relevance job (section 7). Limits keep each Qwen prompt inside llama-server's 4096-token context.
 ARTICLE_WORDS = 700          # English article words shown to Qwen

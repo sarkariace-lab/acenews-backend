@@ -42,7 +42,8 @@ def article_text(doc):
     return {"id": doc["id"], "title": (en.get("title") or doc.get("title") or "").strip(),
             "body": body(en) or body(doc),
             "hindi": "\n".join(t for t in ((hi.get("title") or "").strip(), body(hi)) if t),
-            "content_hash": doc.get("translation_content_hash") or ""}
+            "content_hash": doc.get("translation_content_hash") or "",
+            "category": (doc.get("category") or "").strip()}
 
 
 def recent_articles(db, limit, ids=()):
@@ -86,6 +87,7 @@ def analyse(a, idx, m, today=None):
     system, user = V.terms_prompt(a["title"], a["body"], C.ARTICLE_WORDS)
     raw = Q.ask_json(system, user, V.terms_schema(), 600, V.check_terms, m.qwen)
     category, terms, concepts = V.clean_terms(raw, text)
+    category = C.PIPELINE_CATEGORY.get(a.get("category", "").lower(), category)
     # A name found in too many PYQs ('Parliament', 'Constitution') says nothing about the article.
     generic = max(C.GENERIC_MIN, C.GENERIC_SHARE * sum(c["is_pyq"] for c in idx.clusters))
     hits = {t["term"]: V.pyq_hits(t["term"], t["aliases"], idx.clusters, idx.texts) for t in terms}
@@ -129,7 +131,7 @@ def analyse(a, idx, m, today=None):
     for k, (i, s) in zip(keys, top):
         c, v = idx.clusters[i], verdicts[k]
         checked.append({"cluster": c, "rerank": round(s, 3), "model_type": v["type"],
-                        "type": V.guard(v, text, c), "term": v["term"], "evidence": v["evidence"]})
+                        "type": V.check_match(v, text, c), "term": v["term"], "evidence": v["evidence"]})
     shown = [x for x in checked if x["type"] != "no"]
     matches = sorted((x for x in shown if x["cluster"]["is_pyq"]),
                      key=lambda x: (x["type"] != "direct", -x["rerank"]))[:C.SHOW_MATCHES]
@@ -140,6 +142,15 @@ def analyse(a, idx, m, today=None):
     score_of = {idx.clusters[i]["cluster_id"]: s for i, s in ranked}
     near = {cid for cid, s in score_of.items() if s >= C.TOPIC_MIN_SCORE}
     rows = []
+    named = {norm(t["term"]) for t in terms} | {norm(c) for c in concepts}
+    for x in matches:
+        term = " ".join(x["term"].split())
+        if norm(term) not in named and V.usable(term) and V.looks_like_name(term) and V.in_text(term, text):
+            pyq = V.pyq_hits(term, [], idx.clusters, idx.texts)
+            if len(pyq) <= generic:
+                named.add(norm(term))
+                terms.append({"term": term, "aliases": []})
+                hits[term] = pyq
     sources = [("article", t["term"], t["aliases"], hits[t["term"]]) for t in terms]
     sources += [("concept", c, [], concept_hits[c]) for c in concepts]
     for kind, name, aliases, pyq in sources:
