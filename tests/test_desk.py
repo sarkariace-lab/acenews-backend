@@ -221,6 +221,15 @@ def test_missing_ratings_are_asked_again_and_then_estimated_by_rules(monkeypatch
     assert counts["read_by_gemini"] == 0 and [r["id"] for r in queue] == ["1"]
 
 
+def test_every_category_reaches_the_comparison(monkeypatch):
+    monkeypatch.setattr(desk, "FINAL_LIMIT", 4)
+    rows = [row(i, f"{name} Bill passed by Parliament today [9{i}]")
+            for i, name in enumerate(("Insurance", "Shipping", "Seeds", "Tribunal", "Lokpal"), 1)]
+    rows.append(row(9, "India beat Japan in hockey final [80]"))
+    queue, counts = plan(Gemini(), rows)
+    assert counts["compared"] == 4 and any("hockey" in r["title"] for r in queue)
+
+
 def test_comparison_corrects_a_generous_first_look():
     rows = [row(1, "Minister reviews progress of the port scheme with officials [90]"), row(2, BILL)]
     gen = Gemini(final={rows[0]["title"]: 20, BILL: 95})

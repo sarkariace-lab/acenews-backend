@@ -445,7 +445,7 @@ def arrange(rows):
     smallest = min(news.CATEGORY_TARGETS.values())
     turns = {c: max(1, round(news.CATEGORY_TARGETS[c] / smallest)) for c in CATEGORIES}
     queue = []
-    for low, high in ((80, 101), (C.HERO, 80), (MIN_VALUE, C.HERO)):
+    for low, high in ((80, 101), (C.HERO, 80), (0, C.HERO)):
         lanes = {
             c: sorted(
                 (
@@ -465,6 +465,12 @@ def arrange(rows):
     return queue
 
 
+def shortlist(events):
+    """The events for the comparison, in the order and proportions of the queue."""
+    heads = [dict(event(rows), _rows=rows) for rows in events]
+    return [head["_rows"] for head in arrange(heads)[:FINAL_LIMIT]]
+
+
 def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
     """The writer's queue for today, most useful events first."""
     import current_affairs as news
@@ -477,10 +483,8 @@ def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
     important = [r for r in stories if r["_desk_value"] >= MIN_VALUE - 10]
     with prefer(*news.GEMINI_SCARCE_MODELS):
         events, published = gather(gen, important, [t for t, _ in run.prior.values()])
-        events.sort(
-            key=lambda e: worth(e, max(r["_desk_value"] for r in e)), reverse=True
-        )
-        events = events[:FINAL_LIMIT]
+        # Every category sends its best events to the comparison.
+        events = shortlist(events)
         compared = compare(gen, events)
     ready = [r for r in map(event, events) if r["_desk_value"] >= MIN_VALUE]
     shut = [r for r in ready if closed(r)]
