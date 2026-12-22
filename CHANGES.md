@@ -6,9 +6,10 @@
 - acenews/desk.py replaces the keyword ranking. Gemini rates every headline for government exams, reports of one event are joined, the best events are compared with each other, and the chosen list is read once more as a whole for events that still appear twice. The keyword rules only order the day when Gemini is out of reach. A headline from a closed page still counts as a sign that the event matters.
 - Each event has one queue row with its open reports. A report that is closed or too short is replaced by the next one before any model call. An important event whose first draft is rejected gets one more try from another outlet.
 - The page reader keeps the paragraphs that belong to the story the publisher declares in its page data. Share prices, login windows, reader comments and other stories no longer reach the writer.
-- Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the exam desk. gemini-4-hydrogen comes first there, because it judged exam news best in a test on 150 headlines.
+- Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the one step that compares the best events. gemini-4-hydrogen comes first there, because it judged exam news best in a test on 150 headlines.
 - Every article of the edition is checked and saved on its own. One that fails its last check no longer stops the ones after it.
 - The Hindi checks accept ordinary spellings of names, dates, amounts and units. A changed figure still blocks the article.
+- acenews/dates.py adds the calendar date behind a report's words such as today, Tuesday or in May. The editor writes that date, and the value check and the auditor accept it. A word that could mean two dates in one report gets none. Lists and ranges of days (November 5, 7 and 18) are read as dates in both languages.
 - The run summary shows the desk's counts. The log lists every chosen event with its value and the reports joined to it.
 
 ## After run 118
