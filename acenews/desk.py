@@ -435,12 +435,17 @@ def event(rows):
     as second sources, as replacements and as the credit "also reported by"."""
     import current_affairs as news
 
+    top = max(r["_desk_value"] for r in rows)
+
     def readiness(row):
         return (
             not closed(row),
             row.get("_feed_words", Q.MIN_PRIMARY_WORDS) >= Q.MIN_PRIMARY_WORDS,
+            # Not the preview of the event or a side story on it.
+            row["_desk_value"] >= top - 10,
             news.SOURCE_PRIORITY.get(row["source"], 40),
             row["_desk_value"],
+            row["datetime"],
         )
 
     ranked = sorted(rows, key=readiness, reverse=True)

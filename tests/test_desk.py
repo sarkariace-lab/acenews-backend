@@ -161,6 +161,13 @@ def test_summaries_bring_differently_worded_reports_together():
     assert [r["title"] for r in queue] == [a["title"], STATE] and len(queue[0]["_cluster"]) == 1
 
 
+def test_article_is_written_from_the_event_not_from_its_preview():
+    side = row(1, "Trainer aircraft Ankur to join the Air Force tomorrow [70]", "The Hindu BusinessLine")
+    main = row(2, "Air Force inducts trainer aircraft Ankur at Tambaram [90]", "Deccan Herald")
+    [event], _ = plan(Gemini(groups=[[side["title"], main["title"]]]), [side, main])
+    assert event["source"] == "Deccan Herald" and event["_siblings"][0]["source"] == "The Hindu BusinessLine"
+
+
 def test_last_reading_of_the_list_joins_what_no_cluster_held():
     a = row(1, "Trainer aircraft Ankur joins the Air Force at Tambaram [90]")
     b = row(2, "HAL hands over its first HTT-40 [85]", "Deccan Herald")
