@@ -51,6 +51,8 @@ def test_words_become_dates(text, expected):
     "In April, the region enters its lean season.",
     "Registration is open from Monday to Friday every week.",
     "We must prepare for the droughts of tomorrow.",
+    "The booster was moved on Thursday, Dec. 3, 2026, at the centre.",
+    "The hearing is on December 8 (Tuesday).",
 ])
 def test_other_words_get_no_date(text):
     assert not dates.calendar_dates(text, TUESDAY)

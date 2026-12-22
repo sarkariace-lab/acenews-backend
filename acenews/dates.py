@@ -22,6 +22,9 @@ _DAY = re.compile(
     r"\b(?:(?P<which>last|next|coming)\s+)?(?P<day>" + "|".join(DAYS) + r")\b"
     r"(?!\s+(?:Times|Express|Guardian|Telegraph|Standard|League|last week|next week|to [A-Z]\w+)\b)"
 )
+# "Tuesday, Dec. 8" and "December 8 (Tuesday)" say themselves which day they mean.
+_DATED_AFTER = re.compile(r"\s*[,(]?\s*(?:the\s+)?(?:\d|(?:" + "|".join(m[:3] for m in MONTHS[1:]) + r"))")
+_DATED_BEFORE = re.compile(r"\d\s*\(\s*$")
 _MONTH = re.compile(
     r"\b(?P<lead>in|since|last|this|next|by|until|till|from|during|of|late|early|mid|In|Since|Last|By|From|During)"
     r"[\s-]+(?P<month>" + "|".join(MONTHS[1:]) + r")\b(?!\s*,?\s*\d|\s+Day\b)"
@@ -79,6 +82,8 @@ def _read(sentence, earlier, day):
         word = m.group().lower()
         yield word, full(day + timedelta(_NEAR[word]))
     for m in _DAY.finditer(sentence):
+        if _DATED_AFTER.match(sentence, m.end()) or _DATED_BEFORE.search(sentence[: m.start()]):
+            continue
         target = DAYS.index(m["day"])
         if m["which"] in ("next", "coming") or not m["which"] and _ahead(sentence, m.start(), m.end()):
             gap = (target - day.weekday()) % 7 or 7 * (m["which"] is not None)
