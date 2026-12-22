@@ -523,15 +523,16 @@ class Run:
         }
 
 
-def commit_selected(db, articles):
-    """Save every article of the edition and return the saved ones. An article that
-    fails its last check, or was published meanwhile, does not cost the others."""
+def commit_selected(db, articles, edition=False):
+    """Save every article and return the saved ones. An article that fails its last
+    check, or was published meanwhile, does not cost the others. An edition takes
+    only fully reviewed study articles."""
     if os.getenv("ACENEWS_PUBLISH") != "1":
         return []
     saved, failed = [], []
     for row in articles:
         try:
-            commit_article(db, row)
+            commit_article(db, row, edition)
             saved.append(row)
         except Exception as exc:
             failed.append(exc)
@@ -545,7 +546,7 @@ def commit_selected(db, articles):
     return saved
 
 
-def commit_article(db, row):
+def commit_article(db, row, edition=False):
     if not row.get("_quality_pass") or not row.get("quality_report", {}).get("passed"):
         raise ValueError("missing_quality_report")
     data = {k: v for k, v in row.items() if not k.startswith("_") and k != "datetime"}
@@ -561,7 +562,7 @@ def commit_article(db, row):
         "thumbnail",
     }:
         raise ValueError("public_source_material")
-    if data.get("explanation_mode") == "acebrain_study":
+    if edition or data.get("explanation_mode") == "acebrain_study":
         from .study import validate_edition
 
         validate_edition([row])

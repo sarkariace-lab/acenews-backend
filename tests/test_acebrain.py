@@ -356,6 +356,17 @@ def test_one_failing_article_does_not_cost_the_rest_of_the_edition(monkeypatch, 
         publication.commit_selected(Mock(), [late])
 
 
+def test_edition_never_saves_an_article_of_the_old_format(monkeypatch, capsys):
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    _, a, p = run()
+    good = dict(a, _private=p, _quality_pass=True)
+    old = dict(good, id="old", explanation_mode="facts", content_version="facts_v1")
+    write = Mock()
+    monkeypatch.setattr(publication.S, "save", write)
+    assert publication.commit_selected(Mock(), [old, good], edition=True) == [good]
+    assert write.call_count == 1 and "ARTICLE NOT SAVED old unreviewed_edition" in capsys.readouterr().out
+
+
 def test_no_phantom_success_on_empty_feeds(monkeypatch):
     import current_affairs as news
 

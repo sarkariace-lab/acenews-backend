@@ -5037,7 +5037,7 @@ def main():
     # ========================================================
 
     # Each article is checked and saved on its own.
-    processed_articles = commit_selected(db, processed_articles)
+    processed_articles = commit_selected(db, processed_articles, edition=True)
     mismatched = []
     for row in processed_articles:
         snap = quota_read(db.collection(FIRESTORE_COLLECTION).document(row["id"]).get)
