@@ -244,7 +244,7 @@ def peak_ram_mb():
             else:   # current, not peak, resident size of llama-server
                 import subprocess
                 total += int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True,
-                                            text=True, check=True).stdout.strip()) / 1024
+                                            text=True, check=False).stdout.strip()) / 1024
     except (OSError, StopIteration, ImportError, ValueError):
         pass
     return round(total)
