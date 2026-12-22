@@ -47,7 +47,6 @@ IMAGE_BACKEND_BASE_URL = os.getenv(
 ).rstrip("/")
 
 
-
 # ============================================================
 # DEEP EXPLANATION / QUALITY CONFIGURATION
 # ============================================================
@@ -510,8 +509,6 @@ def clean_text(text):
     )
 
     return text.strip()
-
-
 
 
 # ============================================================
@@ -1229,247 +1226,6 @@ def generate_fallback_brief(
 
 
 # ============================================================
-# SCIENCE KEYWORDS
-# ============================================================
-
-SCIENCE_KEYWORDS = [
-
-    "science",
-    "scientist",
-    "scientists",
-    "research",
-    "researcher",
-    "researchers",
-    "isro",
-    "nasa",
-    "space",
-    "satellite",
-    "rocket",
-    "launch",
-    "astronomy",
-    "astronomer",
-    "astronomers",
-    "galaxy",
-    "galaxies",
-    "universe",
-    "planet",
-    "mars",
-    "moon",
-    "solar",
-    "telescope",
-    "quantum",
-    "physics",
-    "chemistry",
-    "biology",
-    "biotechnology",
-    "genome",
-    "dna",
-    "gene",
-    "genetic",
-    "artificial intelligence",
-    "ai",
-    "machine learning",
-    "robot",
-    "robotics",
-    "fusion",
-    "climate",
-    "carbon",
-    "biodiversity",
-    "species",
-    "ecology",
-    "environment",
-    "vaccine",
-    "virus",
-    "bacteria",
-    "microbiome",
-    "cancer",
-    "neuroscience",
-    "brain",
-    "medical research",
-    "antivenom",
-    "dark matter",
-    "dark energy",
-    "black hole",
-]
-
-
-# ============================================================
-# SPORTS KEYWORDS
-# ============================================================
-
-SPORTS_KEYWORDS = [
-
-    "cricket",
-    "football",
-    "soccer",
-    "tennis",
-    "hockey",
-    "badminton",
-    "olympic",
-    "olympics",
-    "asia cup",
-    "world cup",
-    "ipl",
-    "fifa",
-    "icc",
-    "athlete",
-    "athletes",
-    "championship",
-    "tournament",
-    "medal",
-    "match",
-    "player",
-    "bowler",
-    "batsman",
-    "batter",
-    "nfl",
-    "nba",
-    "mlb",
-    "nhl",
-    "golf",
-    "premier league",
-    "champions league",
-    "nwsl",
-    "yankees",
-    "49ers",
-    "rams",
-    "cowboys",
-    "liverpool",
-    "manchester united",
-    "manchester city",
-    "barcelona",
-    "real madrid",
-]
-
-
-# ============================================================
-# ECONOMY KEYWORDS
-# ============================================================
-
-ECONOMY_KEYWORDS = [
-
-    "economy",
-    "economic",
-    "rbi",
-    "reserve bank",
-    "inflation",
-    "gdp",
-    "bank",
-    "banking",
-    "finance",
-    "financial",
-    "stock market",
-    "nse",
-    "bse",
-    "ipo",
-    "market",
-    "gst",
-    "tax",
-    "rupee",
-    "currency",
-    "trade",
-    "export",
-    "exports",
-    "import",
-    "imports",
-    "investment",
-    "interest rate",
-    "fiscal",
-    "budget",
-    "loan",
-    "deposit",
-    "business",
-    "commerce",
-    "sebi",
-    "monetary policy",
-    "repo rate",
-]
-
-
-# ============================================================
-# INTERNATIONAL KEYWORDS
-# ============================================================
-
-INTERNATIONAL_KEYWORDS = [
-
-    "united states",
-    "usa",
-    "america",
-    "china",
-    "russia",
-    "ukraine",
-    "israel",
-    "iran",
-    "pakistan",
-    "bangladesh",
-    "nepal",
-    "japan",
-    "europe",
-    "european union",
-    "united nations",
-    "brics",
-    "nato",
-    "foreign",
-    "international",
-    "diplomatic",
-    "diplomacy",
-    "summit",
-    "g20",
-    "g7",
-]
-
-
-# ============================================================
-# NATIONAL KEYWORDS
-# ============================================================
-
-NATIONAL_KEYWORDS = [
-
-    "india",
-    "indian",
-    "government",
-    "prime minister",
-    "chief minister",
-    "minister",
-    "ministry",
-    "parliament",
-    "lok sabha",
-    "rajya sabha",
-    "supreme court",
-    "high court",
-    "election",
-    "elections",
-    "assembly",
-    "state government",
-    "central government",
-    "cabinet",
-    "police",
-    "army",
-    "air force",
-    "navy",
-    "railway",
-    "railways",
-    "upsc",
-    "ssc",
-    "education",
-    "health ministry",
-    "defence ministry",
-    "home ministry",
-    "law ministry",
-    "judiciary",
-    "constitution",
-    "scheme",
-    "yojana",
-    "policy",
-    "bill",
-    "act",
-    "ordinance",
-    "reservation",
-    "court",
-]
-
-
-# ============================================================
 # WORD COUNT MATCHING
 # ============================================================
 
@@ -1540,47 +1296,6 @@ POLITICAL_EXCEPTIONS = [
     "supreme court","high court","parliament passes","lok sabha passes","rajya sabha passes",
     "president","governor","delimitation","census",
 ]
-
-
-def keyword_matches(
-    text,
-    keywords
-):
-
-    text = text.lower()
-
-    matches = []
-
-    for keyword in keywords:
-
-        keyword = keyword.lower()
-
-        if len(keyword) <= 3:
-
-            pattern = (
-                r"\b"
-                + re.escape(keyword)
-                + r"\b"
-            )
-
-            if re.search(
-                pattern,
-                text
-            ):
-
-                matches.append(
-                    keyword
-                )
-
-        else:
-
-            if has_term(text, keyword):
-
-                matches.append(
-                    keyword
-                )
-
-    return matches
 
 
 # ============================================================
@@ -2039,7 +1754,6 @@ def is_relevant_article(
             return False
 
     return True
-
 
 
 # ============================================================
@@ -2735,7 +2449,6 @@ def get_article_brief(
         )
 
 
-
 # ============================================================
 # SOURCE MATERIAL FOR DEEP EXPLANATION
 # ============================================================
@@ -2850,7 +2563,6 @@ def get_magazine_content(
 def get_magazine_image(article):
     from image_client import resolve_article_image
     return resolve_article_image({**article, "article_id": create_document_id(article)})
-
 
 
 # ============================================================
@@ -3717,7 +3429,6 @@ Return ONLY valid JSON with exactly these keys:
     return parsed
 
 
-
 def split_clean_sentences(
     text
 ):
@@ -4282,7 +3993,6 @@ def quality_gate(
     )
 
 
-
 # ============================================================
 # READING TIME
 # ============================================================
@@ -4299,7 +4009,6 @@ def get_reading_time_minutes(
         1,
         (words + 199) // 200
     )
-
 
 
 # ============================================================
@@ -4501,7 +4210,6 @@ def add_accepted_article(
         source,
         0
     ) + 1
-
 
 
 # ============================================================
@@ -5265,9 +4973,6 @@ def main():
     print_category_summary(
         processed_articles
     )
-
-
-
 
 
     print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
