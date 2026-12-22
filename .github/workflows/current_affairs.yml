@@ -73,7 +73,7 @@ jobs:
       # the draft and the edit; Qwen is not used and no API key or quota is
       # involved. It is slow on CPU, so each article gets up to 2.5 hours.
       ACENEWS_LLM: "local"
-      ACENEWS_LLM_MODEL: "gemma-4-12b"
+      ACENEWS_LLM_MODEL: "qwen3.5-9b"  # TEST BRANCH
       ACENEWS_WRITER: "editor"
       ACENEWS_LLM_TIMEOUT: "1500"
       ACENEWS_POLICY: '{"article_seconds": 9000}'
