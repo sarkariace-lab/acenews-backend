@@ -331,7 +331,7 @@ def test_thin_report_is_rescued_by_a_fuller_same_event_report(monkeypatch, capsy
     monkeypatch.setattr(study, "reader_score", score)
     [out] = list(r.eligible([thin]))
     assert out["link"] == sibling["link"] and out["_prepared_text"] == "full report"
-    assert [c["url"] for c in out["_cluster"]] == [ROW["link"]] and "_siblings" not in out
+    assert [c["url"] for c in out["_cluster"]] == [ROW["link"]] and not out["_siblings"]
     assert "THIN SOURCE RESCUED" in capsys.readouterr().out
     # Without a same-event sibling a thin report is still dropped.
     assert not list(eligible_run().eligible([dict(ROW, id="alone")]))
@@ -363,17 +363,6 @@ def test_fallback_quiz_uses_only_verified_facts():
     a = dict(ARTICLE, key_facts=["The council approved the scheme on Monday"],
              static_gk=dict(en=[P1["en"], P2["en"]], hi=[P1["hi"], P2["hi"]]))
     assert edu.focused(a) == ["The council approved the scheme on Monday", P1["en"], P2["en"]]
-
-
-def test_queue_gives_national_more_turns_than_sports(monkeypatch):
-    monkeypatch.setattr(news, "pre_reject_article", lambda a: (False, ""))
-    cats = {"n": "National", "s": "Sports", "e": "Economy"}
-    monkeypatch.setattr(news, "categorize_article", lambda t, s, src: cats[t[0]])
-    monkeypatch.setattr(news, "exam_relevance_score", lambda *a: 50)
-    rows = [dict(title=f"{k}{i}", source="X", link=f"https://x/{k}{i}") for k in "nse" for i in range(6)]
-    queue = news.build_balanced_processing_queue(rows)
-    first_round = [r["_predicted_category"] for r in queue[:6]]
-    assert first_round.count("National") == 3 and first_round.count("Sports") == 1
 
 
 def test_sports_feeds_are_categorized_as_sports():

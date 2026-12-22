@@ -385,22 +385,6 @@ def test_available_reviewer_is_reused_for_the_rest_of_the_run(monkeypatch):
     assert news.get_enabled_gemini_models() == ["third", "primary", "second"]
 
 
-def test_reader_ranking_preserves_candidates_and_prefers_high_relevance(monkeypatch):
-    import current_affairs as news
-
-    monkeypatch.setattr(news, "pre_reject_article", lambda a: (False, ""))
-    monkeypatch.setattr(news, "categorize_article", lambda *a: "Science")
-    monkeypatch.setattr(news, "exam_relevance_score", lambda *a: 60)
-    rows = [
-        {**ROW, "id": "later", "title": "New specimens found in museum collections"},
-        {**ROW, "id": "first", "title": "ISRO confirms a new lunar satellite mission"},
-    ]
-    assert [r["id"] for r in news.build_balanced_processing_queue(rows)] == [
-        "first",
-        "later",
-    ]
-
-
 def test_duplicate_reads_are_bounded_to_feed_and_recent_stories():
     from acenews import storage
 

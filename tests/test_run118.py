@@ -326,11 +326,13 @@ def test_history_and_subscription_streak(monkeypatch):
     )
     assert pub.evidence.call_count == 6
     assert not r.history.db.mock_calls
-    assert history.skip(dict(reason="thin_source", code_version="older"))
+    assert history.skip(dict(reason="subscription", code_version="older"))
+    # A better page reader or check may accept these after an update.
+    assert not history.skip(dict(reason="thin_source", code_version="older"))
     assert not history.skip(dict(reason="unsupported_value", code_version="older"))
-    assert history.rank({"attempts": 10, "passes": 6}) > history.rank(
-        {"attempts": 10, "passes": 1}
-    )
+    assert history.refuses({"attempts": 60, "preflight_failures": 60})
+    assert not history.refuses({"attempts": 60, "preflight_failures": 50})
+    assert not history.refuses({"attempts": 5, "preflight_failures": 5})
     assert not r.gen.ask.called
 
 

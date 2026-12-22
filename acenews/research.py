@@ -172,15 +172,22 @@ class Research:
                 continue
             ref["date"] = when.date().isoformat()
             ranked.append(
-                (len(matched) + len(title & set(terms)) + (100 if sibling else 0), ref)
+                (
+                    len(matched) + len(title & set(terms)) + (100 if sibling else 0),
+                    ref,
+                    row.get("source_text"),
+                )
             )
-        for _, ref in sorted(ranked, key=lambda pair: -pair[0])[:3]:
+        for _, ref, stored in sorted(ranked, key=lambda item: -item[0])[:3]:
             try:
-                resp = self.news_crawl.get(ref["url"])
-                # Avoid mistaking cross-site redirects for independent reporting.
-                if site(resp.url) != site(ref["url"]):
-                    continue
-                text = page_text(resp.text)
+                if stored:
+                    text = page_text(stored) if "<p" in stored else stored
+                else:
+                    resp = self.news_crawl.get(ref["url"])
+                    # Avoid mistaking cross-site redirects for independent reporting.
+                    if site(resp.url) != site(ref["url"]):
+                        continue
+                    text = page_text(resp.text)
             except (ValueError, requests.RequestException):
                 continue
             if len(text) > 3600:

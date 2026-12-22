@@ -13,7 +13,7 @@ from . import history as H
 from .reporting import Report
 from .acebrain import AceBrain
 
-from current_affairs import RSS_SOURCES
+from current_affairs import FULL_TEXT_FEEDS, RSS_SOURCES
 
 publish_gate = P.publish_gate
 FIRESTORE_COLLECTION = "current_affairs"
@@ -23,6 +23,9 @@ def registry():
     override = C.setting("sources", {})
     result = {}
     for name, feed in RSS_SOURCES:
+        if name in result:
+            result[name]["feeds"].append(feed)
+            continue
         base = {"NDTV": "https://www.ndtv.com", "BBC World": "https://www.bbc.com"}.get(
             name, "https://" + urlsplit(feed).hostname
         )
@@ -30,6 +33,8 @@ def registry():
             name=name,
             base_url=base,
             feed=feed,
+            feeds=[feed],
+            full_text_feed=name in FULL_TEXT_FEEDS,
             fetch_mode="rss_summary" if name.startswith("Google News") else "full_text",
             blocked=False,
         )
@@ -51,10 +56,14 @@ def active(s, blocks):
 
 def crawler(blocks):
     hosts = {
-        urlsplit(s[k]).hostname
+        urlsplit(url).hostname
         for s in registry().values()
         if active(s, blocks)
-        for k in ("base_url", "feed")
+        for url in (s["base_url"], *s["feeds"])
+    }
+    # A feed on www.newsonair.gov.in links to newsonair.gov.in, and the reverse.
+    hosts |= {
+        h.removeprefix("www.") if h.startswith("www.") else "www." + h for h in hosts
     }
     return Crawler(
         hosts | {"www.bbc.co.uk", "bbc.com", "bbc.co.uk"},
@@ -62,13 +71,12 @@ def crawler(blocks):
     )
 
 
-def entries(crawl, s, blocks, failures=None):
-    if not active(s, blocks):
-        return
+def read_feed(crawl, s, url, failures):
+    """Entries of one feed, or None when it stayed closed after the retries."""
     items = []
     for attempt in range(3):
         try:
-            response = crawl.get(s["feed"])
+            response = crawl.get(url)
             items = feedparser.parse(response.content).entries
             if not items:
                 print(
@@ -108,52 +116,93 @@ def entries(crawl, s, blocks, failures=None):
                 "restricted",
                 "host_backoff",
             }:
-                if failures is not None:
-                    failures.append(
-                        dict(
-                            source=s["name"],
-                            reason=reason or type(exc).__name__,
-                            status=getattr(exc, "status", None),
-                        )
-                    )
-                return
+                record = dict(
+                    source=s["name"],
+                    reason=reason or type(exc).__name__,
+                    status=getattr(exc, "status", None),
+                )
+                if failures is not None and record not in failures:
+                    failures.append(record)
+                return None
             time.sleep(2**attempt)
     if not items and failures is not None:
         failures.append(dict(source=s["name"], reason="empty_feed", status=None))
-    for e in items:
-        try:
-            url = canonical(e.link)
-            if S.blocked(blocks, url, s["name"]):
-                continue
-            if urlsplit(url).hostname not in crawl.hosts:
-                continue
-            summary = BeautifulSoup(e.get("summary", ""), "html.parser").get_text(
-                " ", strip=True
-            )
-            date = e.get("published_parsed") or e.get("updated_parsed")
-            if (
-                date
-                and (
-                    datetime.now(timezone.utc)
-                    - datetime(*date[:6], tzinfo=timezone.utc)
-                ).days
-                > 3
-            ):
-                continue
-            title = BeautifulSoup(e.title, "html.parser").get_text(" ", strip=True)
-            if not title or C.WALL.search(title + " " + summary):
-                continue
-            yield dict(
-                id=hashlib.sha256(url.encode()).hexdigest()[:40],
-                source=s["name"],
-                link=url,
-                title=title,
-                date=e.get("published") or e.get("updated") or "",
-                datetime=datetime(*date[:6]) if date else datetime.now(),
-                rss_summary=summary,
-            )
-        except (ValueError, TypeError, AttributeError):
+    return items
+
+
+def full_text(entry):
+    """The complete story from a feed that carries it, else ""."""
+    parts = [c.get("value") or "" for c in entry.get("content") or []]
+    return max(parts, key=len, default="")
+
+
+def entries(crawl, s, blocks, failures=None):
+    if not active(s, blocks):
+        return
+    found = {}
+    shut = 0
+    for url in s.get("feeds") or [s["feed"]]:
+        items = read_feed(crawl, s, url, failures)
+        if items is None:
+            # An outlet that stays closed must not hold up the night for each feed.
+            shut += 1
+            if shut == 3:
+                break
             continue
+        for e in items:
+            row = entry_row(crawl, s, blocks, e)
+            if row and row["id"] not in found:
+                found[row["id"]] = row
+    yield from found.values()
+
+
+def entry_row(crawl, s, blocks, e):
+    try:
+        url = canonical(e.link)
+        if S.blocked(blocks, url, s["name"]):
+            return None
+        if urlsplit(url).hostname not in crawl.hosts:
+            return None
+        summary = BeautifulSoup(e.get("summary", ""), "html.parser").get_text(
+            " ", strip=True
+        )
+        date = e.get("published_parsed") or e.get("updated_parsed")
+        if (
+            date
+            and (
+                datetime.now(timezone.utc) - datetime(*date[:6], tzinfo=timezone.utc)
+            ).days
+            > 3
+        ):
+            return None
+        title = BeautifulSoup(e.title, "html.parser").get_text(" ", strip=True)
+        if not title or C.WALL.search(title + " " + summary):
+            return None
+        row = dict(
+            id=hashlib.sha256(url.encode()).hexdigest()[:40],
+            source=s["name"],
+            link=url,
+            title=title,
+            date=e.get("published") or e.get("updated") or "",
+            datetime=datetime(*date[:6]) if date else datetime.now(),
+            rss_summary=summary,
+        )
+        story = full_text(e) if s.get("full_text_feed") else ""
+        if story:
+            row["source_text"] = story
+            row["_feed_words"] = len(
+                BeautifulSoup(story, "html.parser").get_text(" ").split()
+            )
+            # Some feeds repeat the whole story as the summary.
+            row["rss_summary"] = " ".join(summary.split()[:60])
+        return row
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def stored_text(row):
+    text = row["source_text"]
+    return page_text(text) if "<p" in text else text
 
 
 def evidence(crawl, row, blocks):
@@ -172,11 +221,7 @@ def evidence(crawl, row, blocks):
             "",
         )
     if row.get("source_text"):
-        return (
-            page_text(row["source_text"])
-            if "<p" in row["source_text"]
-            else row["source_text"]
-        )
+        return stored_text(row)
     return page_text(crawl.get(row["link"]).text, row.setdefault("_headings", []))
 
 
@@ -248,6 +293,7 @@ class Run:
         self.retry = []
         self.failed_feeds = []
         self.stop_reason = "queue_complete"
+        self.position = 0
 
     def eligible(self, rows):
         # Lazy preflight keeps inaccessible pages out of the expensive writer queue.
@@ -255,19 +301,12 @@ class Run:
         from .study import reader_score
 
         history = getattr(self, "history", None)
-        # Prefer accessible sources, but only within windows of 10 so the
-        # weighted category mix from the balanced queue survives.
-        queue = [
-            row
-            for start in range(0, len(rows), 10)
-            for row in sorted(
-                rows[start : start + 10],
-                key=lambda r: r.get("_access_score", 0.5),
-                reverse=True,
-            )
-        ]
-        self.retry = queue
-        for row in queue:
+        # The exam desk already put the most useful events first.
+        self.retry = queue = list(rows)
+        self.position = 0
+        while self.position < len(queue):
+            row = queue[self.position]
+            self.position += 1
             if self.gen.expired() or self.gen.remaining < 6:
                 self.stop_reason = (
                     "time_budget" if self.gen.expired() else "call_budget"
@@ -324,8 +363,8 @@ class Run:
                         True,
                     )
                 self.report.record(row, "preflight", [reason], **metrics)
-                if reason == "thin_source":
-                    rescued = self.rescue(row)
+                if reason not in {"blocked", "below_reader_threshold"}:
+                    rescued = self.rescue(row, reason)
                     if rescued:
                         yield rescued
                 continue
@@ -333,10 +372,10 @@ class Run:
                 history.streak[row["source"]] = 0
             yield dict(candidate, _prepared_text=text)
 
-    def rescue(self, row):
-        """A thin report is replaced by a fuller report of the same event from
-        another outlet (a clustered sibling), which must pass the same access
-        and reader checks. The thin one is then cited as also reporting it."""
+    def rescue(self, row, reason="thin_source"):
+        """A thin or closed report is replaced by an open one of the same event from
+        another outlet (a clustered sibling), which must pass the same access and
+        reader checks. The first one is then cited as also reporting it."""
         from .study import reader_score
 
         siblings = row.get("_siblings") or []
@@ -356,10 +395,41 @@ class Run:
                 dict(label=s["source"], url=s["link"], date=s.get("date", ""))
                 for s in [row, *others]
             ]
-            candidate.pop("_siblings", None)
-            print("THIN SOURCE RESCUED", row["source"], "->", sib["source"])
+            candidate["_siblings"] = others
+            print(
+                "THIN SOURCE RESCUED" if reason == "thin_source" else "CLOSED SOURCE RESCUED",
+                row["source"],
+                "->",
+                sib["source"],
+            )
             return dict(candidate, _prepared_text=text)
         return None
+
+    def second_report(self, row, reason):
+        """An important event gets one more try from another outlet's report when
+        the first draft was rejected. It waits a few places down the queue."""
+        siblings = [s for s in row.get("_siblings") or [] if s.get("id") not in self.seen]
+        if (
+            not siblings
+            or row.get("_second")
+            or row.get("_desk_value", 0) < C.HERO
+            or reason in {"unique", "below_reader_threshold", "blocked"}
+        ):
+            return
+        first, *rest = siblings
+        self.retry.insert(
+            self.position + 4,
+            dict(
+                first,
+                _second=True,
+                _siblings=rest,
+                _cluster=[
+                    dict(label=s["source"], url=s["link"], date=s.get("date", ""))
+                    for s in [row, *rest]
+                ],
+            ),
+        )
+        print("SECOND REPORT QUEUED", row["source"], "->", first["source"], "after", reason)
 
     def unavailable(self, row):
         self.report.record(
@@ -384,9 +454,12 @@ class Run:
         )
         fresh = [row for row in rows if row["id"] not in self.seen]
         self.history.load(fresh)
-        return [
-            row for row in fresh if not H.skip(self.history.rejected.get(H.key(row)))
-        ]
+        for row in fresh:
+            # A page that refused to be read still says that the event matters.
+            record = self.history.rejected.get(H.key(row))
+            if H.skip(record):
+                row["_closed"] = record["reason"]
+        return fresh
 
     def process(self, row):
         uid = row["id"]
@@ -423,6 +496,7 @@ class Run:
             self.report.record(
                 row, "pending_review" if pending else "held", issues, **metrics
             )
+            self.second_report(row, data["quality_report"]["reasons"][0])
             return {
                 "_quality_pass": False,
                 "_reject_reasons": data["quality_report"]["reasons"],
