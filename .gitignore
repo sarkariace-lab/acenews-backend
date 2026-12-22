@@ -42,3 +42,6 @@ rejection-report.tmp
 /data/
 /index/
 RELEVANCE_PLAN.md
+
+# Wrangler local cache (account id)
+.wrangler/
