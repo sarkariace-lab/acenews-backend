@@ -30,8 +30,8 @@ def row(i, title, source="DD News", **extra):
 class Gemini:
     """Rates by the number in brackets at the end of a title and groups as told."""
 
-    def __init__(self, groups=(), published=(), fail=()):
-        self.groups, self.published, self.fail = groups, published, list(fail)
+    def __init__(self, groups=(), fail=(), final=None):
+        self.groups, self.fail, self.final = groups, list(fail), final or {}
         self.calls = []
         self.remaining = 100
 
@@ -44,22 +44,22 @@ class Gemini:
             exc = self.fail.pop(0)
             if exc:
                 raise exc
-        if prompt == desk.RATE:
+        if prompt == desk.GROUP:
+            ids = {h["headline"]: h["id"] for c in data["clusters"] for h in c}
             return dict(
-                ratings=[
-                    dict(
-                        id=h["id"],
-                        value=int(h["headline"].rsplit("[", 1)[1][:-1]),
-                        category="Sports" if "final" in h["headline"] else "National",
-                    )
-                    for h in data["headlines"]
-                ]
+                groups=[[ids[t] for t in g] for g in self.groups if set(g) <= set(ids)]
             )
-        ids = {h["headline"]: h["id"] for h in data["headlines"]}
-        old = {p["title"]: p["id"] for p in data["published"]}
         return dict(
-            groups=[[ids[t] for t in g] for g in self.groups],
-            published=[dict(id=ids[a], published_id=old[b]) for a, b in self.published],
+            ratings=[
+                dict(
+                    id=h["id"],
+                    start=" ".join(h["headline"].split()[:3]),
+                    value=(prompt == desk.RANK and self.final.get(h["headline"]))
+                    or int(h["headline"].rsplit("[", 1)[1][:-1]),
+                    category="Sports" if "final" in h["headline"] else "National",
+                )
+                for h in data["headlines"]
+            ]
         )
 
 
@@ -96,7 +96,7 @@ def test_paywalled_report_raises_the_event_but_an_open_report_is_written():
     [event], _ = plan(Gemini(groups=[[BILL, SAME]]), rows)
     assert event["source"] == "The New Indian Express"
     # The best rating, one more outlet and The Hindu's coverage all count.
-    assert event["_desk_value"] == 92 + 4 + 3
+    assert event["_desk_value"] == 92 + 2 + 2
     assert [c["label"] for c in event["_cluster"]] == ["The Hindu"]
     # A closed report is credited but never tried as a replacement.
     assert event["_siblings"] == []
@@ -132,13 +132,14 @@ def test_event_reported_only_behind_paywalls_is_tried_in_a_small_number():
 def test_events_that_are_published_are_not_written_again():
     old = "Supreme Court strength raised to 38 judges by Parliament"
     rows = [row(1, BILL), row(2, SAME, "Deccan Herald"), row(3, STATE)]
-    queue, counts = plan(
-        Gemini(groups=[[BILL, SAME]], published=[(SAME, old)]), rows, prior=[old]
-    )
+    gen = Gemini(groups=[[BILL, SAME, old]])
+    queue, counts = plan(gen, rows, prior=[old])
     assert [r["title"] for r in queue] == [STATE] and counts["already_published"] == 2
-    # A claim without two shared words is a mistake of the model.
-    queue, _ = plan(Gemini(published=[(STATE, old)]), rows, prior=[old])
-    assert len(queue) == 3
+    [clusters] = [data["clusters"] for prompt, data in gen.calls if prompt == desk.GROUP]
+    assert [h["headline"] for c in clusters for h in c if h.get("published")] == [old]
+    # A next stage of the same matter stays when Gemini keeps it apart.
+    queue, _ = plan(Gemini(groups=[[BILL, SAME]]), rows, prior=[old])
+    assert [r["title"] for r in queue] == [BILL, STATE]
 
 
 def test_event_held_as_a_repeat_earlier_is_not_tried_from_another_outlet():
@@ -147,18 +148,19 @@ def test_event_held_as_a_repeat_earlier_is_not_tried_from_another_outlet():
     assert [r["title"] for r in queue] == [STATE]
 
 
-def test_groups_without_a_common_word_or_with_unknown_ids_are_ignored():
-    rows = [row(1, BILL), row(2, STATE, "Deccan Herald")]
+def test_groups_across_clusters_or_with_unknown_ids_are_ignored():
+    rows = [row(1, BILL), row(2, SAME, "Deccan Herald"), row(3, STATE),
+            row(4, "Coastal protection scheme for Kerala villages gets funds [70]", "The Hindu")]
 
     class Wrong(Gemini):
         def ask(self, prompt, data, schema):
-            answer = super().ask(prompt, data, schema)
             if prompt == desk.GROUP:
-                answer = dict(groups=[[1, 2], [7, 1], "x", [True]], published=[dict(id=9, published_id=1)])
-            return answer
+                a, b = [[h["id"] for h in c] for c in data["clusters"]]
+                return dict(groups=[[a[0], b[0]], [99, a[0]], "x", [True, None], b])
+            return super().ask(prompt, data, schema)
 
-    queue, _ = plan(Wrong(), rows)
-    assert len(queue) == 2 and not any(r["_cluster"] for r in queue)
+    queue, counts = plan(Wrong(), rows)
+    assert counts["events"] == 3 and sum(bool(r["_cluster"]) for r in queue) == 1
 
 
 def test_same_headline_in_two_outlets_is_kept_and_repeats_in_one_outlet_are_not():
@@ -172,14 +174,36 @@ def test_same_headline_in_two_outlets_is_kept_and_repeats_in_one_outlet_are_not(
     assert [r["id"] for r in desk.unique(rows)] == ["1", "2", "4"]
 
 
-def test_failed_batch_is_split_and_then_estimated_by_rules(monkeypatch):
-    monkeypatch.setattr(desk, "BATCH", 2)
-    rows = [row(1, BILL), row(2, STATE)]
-    gen = Gemini(fail=[edu.ValidationError("cut off")])
-    queue, counts = plan(gen, rows)
-    assert len(queue) == 2 and counts["read_by_gemini"] == 2
+def test_ratings_follow_the_copied_words_when_ids_shift():
+    class Shifted(Gemini):
+        def ask(self, prompt, data, schema):
+            answer = super().ask(prompt, data, schema)
+            if prompt == desk.RATE:
+                for item in answer["ratings"]:
+                    item["id"] += 1
+            return answer
+
+    rows = [row(1, DARTS), row(2, BILL), row(3, STATE)]
+    queue, counts = plan(Shifted(), rows)
+    assert [r["title"] for r in queue] == [BILL, STATE] and counts["read_by_gemini"] == 3
+
+
+def test_missing_ratings_are_asked_again_and_then_estimated_by_rules(monkeypatch):
+    class Lazy(Gemini):
+        """Leaves out everything but the first headline of a list."""
+
+        def ask(self, prompt, data, schema):
+            answer = super().ask(prompt, data, schema)
+            if prompt == desk.RATE:
+                del answer["ratings"][1:]
+            return answer
+
+    rows = [row(1, BILL), row(2, STATE), row(3, DARTS)]
+    monkeypatch.setattr(desk, "BATCH", 3)
+    queue, counts = plan(Lazy(), rows)
+    assert counts["read_by_gemini"] == 3 and len(queue) == 2
     # Without Gemini the keyword rules still order the day.
-    gen = Gemini(fail=[edu.Unavailable("down"), edu.Unavailable("down")])
+    gen = Gemini(fail=[edu.Unavailable("down")] * 9)
     queue, counts = plan(
         gen,
         [row(1, "Supreme Court strikes down electoral bonds scheme as unconstitutional"),
@@ -188,12 +212,19 @@ def test_failed_batch_is_split_and_then_estimated_by_rules(monkeypatch):
     assert counts["read_by_gemini"] == 0 and [r["id"] for r in queue] == ["1"]
 
 
+def test_comparison_corrects_a_generous_first_look():
+    rows = [row(1, "Minister reviews progress of the port scheme with officials [90]"), row(2, BILL)]
+    gen = Gemini(final={rows[0]["title"]: 20, BILL: 95})
+    queue, counts = plan(gen, rows)
+    assert [r["title"] for r in queue] == [BILL] and counts["compared"] == 2
+
+
 def test_rules_put_reports_of_one_event_together_when_grouping_fails():
     rows = [
         row(1, "ISRO launches Gaganyaan G1 mission from Sriharikota [95]", "DD News"),
         row(2, "Gaganyaan G1 mission launched by ISRO from Sriharikota [90]", "Deccan Herald"),
     ]
-    gen = Gemini(fail=[None, edu.Unavailable("down")])
+    gen = Gemini(fail=[None, edu.Unavailable("down"), None])
     [event], _ = plan(gen, rows)
     assert event["source"] == "DD News" and len(event["_siblings"]) == 1
 

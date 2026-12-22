@@ -9,7 +9,7 @@ import requests
 
 import current_affairs as news
 import education as edu
-from acenews import cluster as CL, publication as pub, reporting, study
+from acenews import publication as pub, reporting, study
 
 
 @pytest.mark.parametrize(
@@ -41,20 +41,6 @@ def test_noise_gate_keeps_exam_angles(title):
 
 def row(i, source, title):
     return dict(source=source, link=f"https://example.com/{i}", title=title, date="2026-12-20")
-
-
-def test_same_event_from_other_outlets_is_clustered_once():
-    rows = [
-        row(1, "BBC World", "Romania accuses Russia of attacking three cargo ships in Nato country's waters"),
-        row(2, "Al Jazeera", "Romania says Russian drones hit three cargo ships in its waters"),
-        row(3, "BBC World", "Romania says Russia attacked cargo ships again"),
-        row(4, "NDTV", "RBI keeps repo rate unchanged at 5.5%"),
-    ]
-    primaries, merged = CL.cluster(rows)
-    assert [r["link"] for r in primaries][0] == rows[0]["link"]
-    assert [s["label"] for s in primaries[0]["_cluster"]] == ["Al Jazeera"]
-    # A same-outlet follow-up is not corroboration.
-    assert rows[2] not in merged and len(merged) == 1
 
 
 def fake_gen(points, valid):
