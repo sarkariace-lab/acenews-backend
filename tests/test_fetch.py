@@ -111,6 +111,16 @@ def test_reader_comments_and_later_stories_are_cut():
     assert text.endswith("(Edited by Asha Rao)") and "All leaders" not in text
 
 
+def test_subscription_box_after_a_story_is_dropped_but_not_the_story():
+    story = "".join(f"<p>{p}</p>" for p in STORY * 2)
+    box = (
+        '<div class="tp-subscribe-box"><p class="tp-description">You read our articles closely. '
+        "Get weekly notes from the editor, the chance to write under your own byline, and more.</p></div>"
+    )
+    text = page_text(f'<main class="page"><div class="subscriber-story">{story}</div>{box}</main>')
+    assert text.endswith(STORY[-1]) and STORY[0] in text and "byline" not in text
+
+
 def test_source_and_citation_block_after_a_story_is_cut():
     page = f"<main><p>{' '.join(STORY * 2)}</p>" + (
         "<p><strong>Story Source:</strong></p><p>Materials provided by a university. "
