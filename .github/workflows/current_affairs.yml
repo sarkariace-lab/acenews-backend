@@ -55,12 +55,6 @@ jobs:
     # Public repository: standard runners are free. The open editor model on
     # CPU needs longer than Gemini did; GitHub allows 360 minutes per job.
     timeout-minutes: 350
-    # models: read lets the workflow's own token call GitHub Models (free tier
-    # of the editor chain). Job permissions replace the top-level ones.
-    permissions:
-      contents: read
-      models: read
-
     env:
       CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
       PYTHONUNBUFFERED: "1"
@@ -75,14 +69,16 @@ jobs:
       ACENEWS_RUN_SECONDS: ${{ github.event_name == 'schedule' && (vars.ACENEWS_RUN_SECONDS || '18000') || (inputs.article_limit == '1' && '3600' || '18000') }}
       ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
       DEEP_AI_ENABLED: "true"
-      # Editor chain, all free: Gemini free tier while it lasts, then GitHub
-      # Models with this workflow's token, then the pinned open model on this
-      # runner, which has no quota. No paid plan is needed.
+      # Editor chain, all free: Gemini free tier while it lasts, then an
+      # optional free OpenAI-compatible API (only if the FREE_API_KEY secret
+      # and FREE_API_URL / FREE_API_MODELS variables exist), then the pinned
+      # open model on this runner, which has no quota. No paid plan is needed.
       ACENEWS_LLM: "chain"
       GEMINI_PRIMARY_MODEL: "gemini-3.5-flash-lite"
       GEMINI_FALLBACK_MODEL_1: "gemini-3.5-flash"
       GEMINI_FALLBACK_MODEL_2: "gemini-3.6-flash"
-      ACENEWS_GITHUB_MODELS: ${{ vars.ACENEWS_GITHUB_MODELS || 'openai/gpt-4.1-mini,openai/gpt-4o-mini,openai/gpt-4.1-nano' }}
+      FREE_API_URL: ${{ vars.FREE_API_URL }}
+      FREE_API_MODELS: ${{ vars.FREE_API_MODELS }}
       ACENEWS_LLM_MODEL: "qwen3.5-4b"
       ACENEWS_POLICY: '{"article_seconds": 1800}'
       ACENEWS_EDUCATION_MAX_CALLS: "220"
@@ -189,7 +185,7 @@ jobs:
         env:
           HF_HUB_OFFLINE: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FREE_API_KEY: ${{ secrets.FREE_API_KEY }}
         run: python -u -m acenews.quiz_backfill
 
       - name: Run AceBrain publisher
@@ -199,7 +195,7 @@ jobs:
           HF_HUB_OFFLINE: "1"
           ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FREE_API_KEY: ${{ secrets.FREE_API_KEY }}
         run: |
           set -o pipefail
           ACENEWS_REPORT=rejection-report.json python -u current_affairs.py 2>&1 | tee publisher.log
@@ -226,7 +222,7 @@ jobs:
         env:
           HF_HUB_OFFLINE: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FREE_API_KEY: ${{ secrets.FREE_API_KEY }}
         run: python -u current_affairs.py --backfill --limit 5
 
       - name: Publish diagnostics

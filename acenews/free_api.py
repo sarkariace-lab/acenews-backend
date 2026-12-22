@@ -1,10 +1,12 @@
-"""GitHub Models: the free middle tier of the editor chain (ACENEWS_LLM=chain).
+"""Optional middle tier of the editor chain (ACENEWS_LLM=chain).
 
-Inside GitHub Actions the workflow's own GITHUB_TOKEN (permission models: read)
-authorises these calls, so no extra key or bill is needed. Each model has its
-own small daily allowance; when a model's day is spent it is skipped for the
-rest of the run and the next one is tried. The caller falls back to the local
-model when every one is spent. No network at import.
+Any OpenAI-compatible chat API with a free plan (for example Groq, Cerebras or
+OpenRouter's free models) can sit between Gemini and the local model. It is off
+unless FREE_API_URL and FREE_API_KEY are set, so the chain works without it.
+Each model's daily allowance is tracked; a spent model is skipped for the rest
+of the run and the caller falls back to the local model. No network at import.
+
+(GitHub Models filled this slot until GitHub retired it on 30 July 2026.)
 """
 
 import json
@@ -15,8 +17,6 @@ import requests
 
 from .local_llm import json_schema
 
-ENDPOINT = "https://models.github.ai/inference/chat/completions"
-DEFAULT_MODELS = "openai/gpt-4.1-mini,openai/gpt-4o-mini,openai/gpt-4.1-nano"
 MAX_OUTPUT = 4000
 # A 429 asking us to wait longer than this is a spent daily allowance, not a
 # per-minute limit worth sleeping through.
@@ -27,21 +27,31 @@ _spent = set()
 _plain_json = set()  # models that rejected json_schema; use json_object instead
 
 
+def endpoint():
+    """FREE_API_URL is the provider's base URL, e.g. https://api.groq.com/openai/v1"""
+    url = (os.getenv("FREE_API_URL") or "").strip().rstrip("/")
+    return url + "/chat/completions" if url else ""
+
+
 def token():
-    return (os.getenv("GITHUB_MODELS_TOKEN") or "").strip()
+    return (os.getenv("FREE_API_KEY") or "").strip()
 
 
 def models():
-    names = os.getenv("ACENEWS_GITHUB_MODELS", DEFAULT_MODELS)
+    names = os.getenv("FREE_API_MODELS", "")
     return [name.strip() for name in names.split(",") if name.strip()]
 
 
+def configured():
+    return bool(endpoint() and token() and models())
+
+
 def available():
-    return bool(token()) and any(name not in _spent for name in models())
+    return configured() and any(name not in _spent for name in models())
 
 
 def label(model):
-    return "github:" + model
+    return "api:" + model
 
 
 def _text(payload):
@@ -96,12 +106,12 @@ def _error(response):
 
 def probe():
     """One tiny request at startup so every run log says whether this tier works."""
+    if not configured():
+        return "not configured -> skipped"
     key, names = token(), models()
-    if not key or not names:
-        return "no token"
     try:
         response = requests.post(
-            ENDPOINT,
+            endpoint(),
             headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
             json={
                 "model": names[0],
@@ -113,6 +123,10 @@ def probe():
     except requests.RequestException as exc:
         return "network " + type(exc).__name__
     if 200 <= response.status_code < 300:
+        try:
+            response.json()["choices"][0]["message"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return "HTTP " + str(response.status_code) + " but no chat answer"
         return "ok (" + names[0] + ")"
     return "HTTP " + str(response.status_code) + " " + _error(response)
 
@@ -124,9 +138,9 @@ def request(payload):
     """
     from . import budget
 
-    key = token()
-    if not key:
+    if not configured():
         return None, None
+    key = token()
     for model in models():
         if model in _spent:
             continue
@@ -134,7 +148,7 @@ def request(payload):
             started = time.monotonic()
             try:
                 response = requests.post(
-                    ENDPOINT,
+                    endpoint(),
                     headers={
                         "Authorization": "Bearer " + key,
                         "Content-Type": "application/json",
@@ -146,15 +160,30 @@ def request(payload):
             except budget.Exhausted:
                 raise
             except requests.RequestException as exc:
-                print("GitHub Models network error:", model, type(exc).__name__)
+                print("Free API network error:", model, type(exc).__name__)
                 if attempt < ATTEMPTS - 1:
                     budget.wait(2 * (attempt + 1))
                     continue
                 break
             status = response.status_code
             if 200 <= status < 300:
-                data = response.json()
-                answer = data["choices"][0]
+                try:
+                    data = response.json()
+                    answer = data["choices"][0]
+                    answer["message"]
+                except (ValueError, KeyError, IndexError, TypeError):
+                    # A 2xx that is not a chat answer (a retired or wrong
+                    # endpoint) must not reach the article as a parse error.
+                    _spent.add(model)
+                    print(
+                        "Free API returned no chat answer:",
+                        model,
+                        "| HTTP",
+                        status,
+                        "|",
+                        response.headers.get("content-type", ""),
+                    )
+                    break
                 finish = {"stop": "STOP", "length": "MAX_TOKENS"}.get(
                     answer.get("finish_reason"), "OTHER"
                 )
@@ -186,32 +215,31 @@ def request(payload):
                 wait = _retry_after(response)
                 if wait > MAX_WAIT or "day" in message.lower():
                     _spent.add(model)
-                    print("GitHub Models daily limit reached:", model, "-> next model")
+                    print("Free API daily limit reached:", model, "-> next model")
                     break
                 if attempt < ATTEMPTS - 1:
-                    print("GitHub Models rate limit:", model, "| waiting", round(wait or 10), "s")
+                    print("Free API rate limit:", model, "| waiting", round(wait or 10), "s")
                     budget.wait(wait or 10)
                     continue
                 break
             if status in (401, 403):
-                # Token lacks models: read, or the account cannot use the
-                # service: no model will work for the rest of the run.
+                # Key refused: no model will work for the rest of the run.
                 _spent.update(models())
-                print("GitHub Models unavailable: HTTP", status, "|", message)
+                print("Free API unavailable: HTTP", status, "|", message)
                 return None, None
             if status == 400 and "response_format" in message and model not in _plain_json:
                 _plain_json.add(model)
-                print("GitHub Models: json_schema not accepted by", model, "-> plain JSON")
+                print("Free API: json_schema not accepted by", model, "-> plain JSON")
                 continue
             if status == 404 or "unknown_model" in message:
                 _spent.add(model)
-                print("GitHub Models model not found:", model)
+                print("Free API model not found:", model)
                 break
             if status in (500, 502, 503, 504, 408) and attempt < ATTEMPTS - 1:
                 budget.wait(2 * (attempt + 1))
                 continue
             # 413 / tokens_limit_reached and other request errors: this model
             # cannot answer this payload; a later tier may.
-            print("GitHub Models HTTP", status, "|", model, "|", message)
+            print("Free API HTTP", status, "|", model, "|", message)
             break
     return None, None

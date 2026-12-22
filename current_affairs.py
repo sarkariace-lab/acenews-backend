@@ -62,10 +62,10 @@ GEMINI_API_KEY = os.getenv(
 # - unset: Gemini only (the original behaviour).
 # - local: only the pinned open model on the runner (acenews/local_llm.py);
 #   Gemini is never called and no key is read.
-# - chain: Gemini free tier while it lasts, then GitHub Models with the
-#   workflow token (acenews/github_models.py), then the local model. Every
-#   tier is free, and the last one has no quota, so a spent allowance slows
-#   the edition down instead of stopping it.
+# - chain: Gemini free tier while it lasts, then an optional free
+#   OpenAI-compatible API (acenews/free_api.py, off without a key), then the
+#   local model. The last tier has no quota, so a spent or overloaded free
+#   tier slows the edition down instead of stopping it.
 LLM_MODE = os.getenv("ACENEWS_LLM", "").strip().lower()
 LOCAL_LLM = LLM_MODE == "local"
 CHAIN_LLM = LLM_MODE == "chain"
@@ -3511,7 +3511,7 @@ def request_gemini_with_fallback(
     if not CHAIN_LLM:
         return _request_gemini(payload)
 
-    from acenews import budget, github_models, local_llm
+    from acenews import budget, free_api, local_llm
 
     budget.reserve()
 
@@ -3520,8 +3520,8 @@ def request_gemini_with_fallback(
         if data is not None:
             return data, model
 
-    if github_models.available():
-        data, model = github_models.request(payload)
+    if free_api.available():
+        data, model = free_api.request(payload)
         if data is not None:
             return data, model
 
@@ -5639,19 +5639,20 @@ def main():
 
     elif CHAIN_LLM:
 
-        from acenews import github_models, local_llm
+        from acenews import free_api, local_llm
         print(
             "EDITOR CHAIN:",
             "gemini " + ("key present" if GEMINI_API_KEY else "no key -> skipped"),
             "->",
-            "github models " + (
-                ",".join(github_models.models()) if github_models.token()
-                else "no token -> skipped"
+            "free api " + (
+                ",".join(free_api.models()) if free_api.configured()
+                else "not configured -> skipped"
             ),
             "->",
             local_llm.label(),
         )
-        print("GITHUB MODELS CHECK:", github_models.probe())
+        if free_api.configured():
+            print("FREE API CHECK:", free_api.probe())
 
     elif (
         DEEP_AI_ENABLED
