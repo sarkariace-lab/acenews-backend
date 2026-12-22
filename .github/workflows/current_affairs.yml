@@ -1,4 +1,6 @@
 name: AceNews Daily Current Affairs
+# The fallback check in the edition job finds the night's run by this title.
+run-name: ${{ inputs.mode == 'nightly' && 'Nightly edition' || (github.event_name == 'schedule' && 'Nightly edition fallback' || '') }}
 
 on:
   workflow_dispatch:
@@ -7,7 +9,7 @@ on:
         description: "Preview, publish, verify models, validate or inspect existing records"
         type: choice
         default: preview
-        options: [preview, publish, model-check, validate, backfill-plan, image-check, quiz-backfill]
+        options: [preview, publish, nightly, model-check, validate, backfill-plan, image-check, quiz-backfill]
       article_limit:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
@@ -18,7 +20,9 @@ on:
     paths: ["**.py", "requirements*.txt", "acenews/config/*.json", ".github/workflows/current_affairs.yml"]
 
   schedule:
-    # Daily edition at midnight IST (18:30 UTC), up to 50 articles.
+    # Fallback only. The Cloudflare Worker (premium/worker) starts the edition at midnight IST
+    # with mode=nightly; GitHub starts this one hours late, and it publishes nothing when the
+    # Worker's edition already ran.
     - cron: "0 0 * * *"
       timezone: "Asia/Kolkata"
 
@@ -26,7 +30,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: acenews-daily-publisher
+  # Push checks have their own group, so a merge at night never delays or replaces the edition.
+  group: acenews-daily-publisher${{ github.event_name == 'push' && '-checks' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -47,31 +52,56 @@ jobs:
           python -c "import current_affairs, education, backfill"
           python -m pytest -q
 
+  edition:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      started: ${{ steps.check.outputs.started }}
+    steps:
+      - name: Look for tonight's edition
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '23 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          count=$(gh run list -R "$GITHUB_REPOSITORY" --workflow current_affairs.yml \
+            --event workflow_dispatch --created ">=$since" --limit 100 --json displayTitle \
+            --jq '[.[] | select(.displayTitle == "Nightly edition")] | length')
+          echo "Editions started since $since: $count"
+          if test "$count" -gt 0; then echo 'started=true' >> "$GITHUB_OUTPUT"; fi
+
   publish:
-    needs: validate
-    if: github.event_name != 'push' && inputs.mode != 'validate'
+    needs: [validate, edition]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' &&
+      github.event_name != 'push' && inputs.mode != 'validate' &&
+      needs.edition.outputs.started != 'true'
     name: Publish current affairs to Firebase
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 330
 
     env:
       CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
       PYTHONUNBUFFERED: "1"
-      ACENEWS_PUBLISH: ${{ (github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'quiz-backfill') && '1' || '0' }}
-      ACENEWS_FAIL_ON_ZERO: ${{ github.event_name == 'schedule' && '1' || '0' }}
+      ACENEWS_PUBLISH: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly' || inputs.mode == 'publish' || inputs.mode == 'quiz-backfill') && '1' || '0' }}
+      ACENEWS_FAIL_ON_ZERO: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '1' || '0' }}
       ACENEWS_REQUIRE_QUIZ: ${{ vars.ACENEWS_REQUIRE_QUIZ || '0' }}
       ACENEWS_CPU_THREADS: "2"
       TOKENIZERS_PARALLELISM: "false"
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_CACHE: ${{ github.workspace }}/.models/hub
       HF_HUB_DOWNLOAD_TIMEOUT: "180"
-      ACENEWS_RUN_SECONDS: ${{ github.event_name == 'schedule' && (vars.ACENEWS_RUN_SECONDS || '8400') || (inputs.article_limit == '1' && '1500' || '8400') }}
-      ACENEWS_MAX_ARTICLES: ${{ inputs.article_limit || '50' }}
+      ACENEWS_RUN_SECONDS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && (vars.ACENEWS_RUN_SECONDS || '16200') || (inputs.article_limit == '1' && '1500' || '8400') }}
+      ACENEWS_MAX_ARTICLES: ${{ inputs.mode == 'nightly' && '50' || inputs.article_limit || '50' }}
       DEEP_AI_ENABLED: "true"
       GEMINI_PRIMARY_MODEL: "gemini-3.5-flash-lite"
       GEMINI_FALLBACK_MODEL_1: "gemini-3.5-flash"
       GEMINI_FALLBACK_MODEL_2: "gemini-3.6-flash"
-      ACENEWS_EDUCATION_MAX_CALLS: "220"
+      # 220 calls gave 9 to 12 accepted articles, so the nightly edition gets more.
+      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '600' || '220' }}
       IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
 
     steps:
@@ -182,7 +212,7 @@ jobs:
 
       - name: Run AceBrain publisher
         id: publisher
-        if: github.event_name == 'schedule' || inputs.mode == 'publish' || inputs.mode == 'preview'
+        if: github.event_name == 'schedule' || inputs.mode == 'nightly' || inputs.mode == 'publish' || inputs.mode == 'preview'
         env:
           HF_HUB_OFFLINE: "1"
           ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
@@ -195,7 +225,7 @@ jobs:
           fi
 
       - name: Retry missing article images and report coverage
-        if: steps.publisher.outputs.published == 'true' && (github.event_name == 'schedule' || inputs.article_limit == '50')
+        if: steps.publisher.outputs.published == 'true' && (github.event_name == 'schedule' || inputs.mode == 'nightly' || inputs.article_limit == '50')
         env:
           ACENEWS_IMAGE_API_TOKEN: ${{ secrets.ACENEWS_IMAGE_API_TOKEN }}
         run: |

@@ -3,7 +3,8 @@
 1. The app buys the Play subscription `acenews_premium` and writes
    `premium_requests/{uid}` = `{purchase_token, requested_at}` (Firestore rules allow only that).
 2. It POSTs to the Cloudflare Worker in `worker/`, which starts `.github/workflows/premium.yml`.
-   The Worker's timer also starts it every 5 minutes (and the account cleanup once an hour),
+   The Worker's timer also starts it every 5 minutes (and the account cleanup once an hour, and
+   the nightly news edition and exam relevance at midnight IST),
    because GitHub skipped almost every scheduled run here. So the Worker is required; the
    GitHub schedule is only a fallback.
 3. `job.py` checks the token with the Google Play Developer API, binds it to the account
