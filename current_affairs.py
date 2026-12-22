@@ -85,6 +85,10 @@ GEMINI_MODELS = [
     ).strip(),
 ]
 
+# The free tier gives these about 20 requests a day. The exam desk uses them for its
+# few calls. An article takes one only while the smaller models do not answer.
+GEMINI_SCARCE_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
+
 
 # Same retry philosophy as GeminiHelper.java.
 GEMINI_MAX_ATTEMPTS_PER_MODEL = 3
@@ -3098,7 +3102,7 @@ def mark_gemini_success(
     model
 ):
     global _last_reviewer
-    if not _preferred_models:
+    if not _preferred_models and model not in GEMINI_SCARCE_MODELS:
         _last_reviewer = model
     state = get_gemini_circuit_state(
         model

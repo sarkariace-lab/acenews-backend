@@ -22,8 +22,6 @@ GROUP_LIMIT = C.setting("desk_events", 320)
 QUEUE_LIMIT = C.setting("desk_queue", 160)
 # Events that only closed outlets report are tried too, but only the best few.
 CLOSED_LIMIT = C.setting("desk_closed", 10)
-# Larger free models allow few requests a day. They suit these few requests.
-MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
 CATEGORIES = ("National", "Economy", "International", "Science", "Sports")
 # Outlets whose choice of a story is itself a sign of its weight.
 FLAGSHIP = frozenset({"The Hindu", "Indian Express", "PIB", "Akashvani News", "DD News"})
@@ -299,10 +297,12 @@ def arrange(rows):
 
 def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
     """The writer's queue for today, most useful events first."""
+    import current_affairs as news
+
     stories = sorted(
         (r for r in rows if readable(r)), key=lambda r: r["datetime"], reverse=True
     )[:READ_LIMIT]
-    with prefer(*MODELS):
+    with prefer(*news.GEMINI_SCARCE_MODELS):
         read = rate(gen, stories)
         # A few points below the bar still count: wide coverage can lift them over it.
         important = sorted(

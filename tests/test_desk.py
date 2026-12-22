@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+import current_affairs as news
 import education as edu
 from acenews import desk
 
@@ -221,7 +222,7 @@ def test_desk_uses_the_larger_models_for_its_few_calls():
 
     run = SimpleNamespace(prior={}, report=SimpleNamespace(data={}))
     desk.plan(Gemini(), run, [row(1, BILL)], prefer)
-    assert asked == [desk.MODELS, "restored"]
+    assert asked == [news.GEMINI_SCARCE_MODELS, "restored"]
 
 
 @pytest.mark.parametrize("title", [

@@ -93,6 +93,15 @@ def test_preferred_models_do_not_change_the_order_of_later_requests(gemini):
     assert asked == ["second", "first"]
 
 
+def test_scarce_model_helps_once_and_does_not_take_over(gemini, monkeypatch):
+    answer, _ = gemini
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["small", "gemini-3.5-flash"])
+    asked = answer(lambda model, n: reply(404 if n == 1 else 200))
+    news.request_gemini_with_fallback({})
+    assert asked == ["small", "gemini-3.5-flash"]
+    assert news.get_enabled_gemini_models()[0] == "small"
+
+
 def test_pause_extends_the_article_but_never_the_run(monkeypatch):
     monkeypatch.setattr(budget.time, "sleep", lambda s: None)
     with budget.article(time.monotonic() + 10_000):
