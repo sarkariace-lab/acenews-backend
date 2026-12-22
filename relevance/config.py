@@ -31,7 +31,7 @@ CATEGORY_LABELS = {
 }
 
 CATEGORIES = list(TYPE_POINTS)
-PROMPT_VERSION = "relevance-v1"
+PROMPT_VERSION = "relevance-v2"
 
 # Relevance job (section 7). Limits keep each Qwen prompt inside llama-server's 4096-token context.
 ARTICLE_WORDS = 700          # English article words shown to Qwen

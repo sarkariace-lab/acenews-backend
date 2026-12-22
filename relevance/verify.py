@@ -72,6 +72,22 @@ Mexico,Argentina,Singapore,Malaysia,Thailand,Vietnam,North Korea,South Korea,Tai
 Africa,Gaza,Palestine,Syria,Yemen""".split(",")}
 SMALL_WORDS = {"of", "and", "the", "for", "in", "on", "to", "a", "an"}
 
+CATEGORY_HINTS = {
+    "polity_law": "constitution, parliament, courts, laws, elections",
+    "government_scheme": "government schemes, missions, yojanas",
+    "report_index": "reports, indices, rankings, surveys",
+    "environment": "ecology, climate, species, protected areas, pollution",
+    "art_culture": "monuments, heritage, music, dance, painting, festivals, literature",
+    "economy": "RBI, banking, budget, inflation, trade, markets",
+    "defence": "armed forces, military exercises, weapons",
+    "award": "awards and honours", "appointment": "appointments to posts",
+    "science_tech": "space, health, technology, research",
+    "international": "foreign relations, global bodies, summits",
+    "sports": "sports events and players",
+    "local_crime_entertainment": "crime, accidents, films, celebrities, local events",
+    "other": "anything else",
+}
+
 TERMS_SYSTEM = """You tag news for Indian competitive exams. Return JSON only:
 {{"category": "<one of: {categories}>",
  "terms":    [{{"term": "...", "aliases": ["..."]}}],
@@ -81,7 +97,9 @@ terms: at most {max_terms}. Each term must be copied exactly from the article.
   institutions, reports, indices, art forms, species, missions, awards.
   Do not give bare country or state names.
 concepts: at most {max_concepts} standard textbook concepts that the article depends on
-  but may not name (for a repo rate article: "Monetary Policy Committee")."""
+  but may not name (for a repo rate article: "Monetary Policy Committee").
+Categories:
+{hints}"""
 
 VERIFY_SYSTEM = """For each question decide how it connects to the article.
 direct  = the question tests a specific thing the article is about
@@ -99,7 +117,8 @@ Return JSON only: [{"term": "<English term>", "hindi": "..."}]"""
 def terms_prompt(title, body, words):
     from . import config as C
 
-    system = TERMS_SYSTEM.format(categories=", ".join(C.CATEGORIES),
+    hints = "\n".join(f"- {c}: {CATEGORY_HINTS[c]}" for c in C.CATEGORIES)
+    system = TERMS_SYSTEM.format(categories=", ".join(C.CATEGORIES), hints=hints,
                                  max_terms=C.MAX_TERMS, max_concepts=C.MAX_CONCEPTS)
     article = " ".join(body.split()[:words])
     return system, f"ARTICLE:\n{title}\n{article}"
@@ -177,7 +196,8 @@ def clean_terms(raw, article):
     concepts = []
     for c in raw["concepts"][:C.MAX_CONCEPTS]:
         c = " ".join(c.split())
-        if usable(c) and norm(c) not in seen:
+        # A lone plain word ('singer', 'gharana') is too vague to stand for a concept.
+        if usable(c) and norm(c) not in seen and (looks_like_name(c) or len(c.split()) > 1):
             seen.add(norm(c))
             concepts.append(c)
     return category, terms, concepts

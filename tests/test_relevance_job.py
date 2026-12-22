@@ -445,3 +445,13 @@ def test_run_job_records_failures_and_stops_on_repeated_crashes(monkeypatch):
         P.run_job(None, make_index(), None, analyse, 10, 999, log=lambda line: None)
     assert saved == ["a0"]
     assert failed == [("a1", "QwenError: invalid_json"), ("a2", "KeyError"), ("a3", "KeyError")]
+
+
+def test_lone_plain_word_is_not_a_concept():
+    raw = {"category": "art_culture", "terms": [], "concepts": ["singer", "classical music", "Raga"]}
+    assert V.clean_terms(raw, BODY)[2] == ["classical music", "Raga"]
+
+
+def test_terms_prompt_explains_every_category():
+    system, _ = V.terms_prompt(TITLE, BODY, C.ARTICLE_WORDS)
+    assert all(f"- {c}:" in system for c in C.CATEGORIES)
