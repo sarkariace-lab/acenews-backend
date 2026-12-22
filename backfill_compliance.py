@@ -6,7 +6,7 @@ from pathlib import Path
 from acenews import publication as P, storage as S, media as M, editor as E
 from education import Unavailable
 from acenews.acebrain import AceBrain
-from current_affairs import request_gemini_with_fallback, GEMINI_API_KEY
+from current_affairs import request_gemini_with_fallback, ai_ready
 
 
 def run(db, gen, limit=None, apply=False, after="", backup=None, resume=False):
@@ -130,7 +130,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     run(
         S.database(),
-        AceBrain(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY)),
+        AceBrain(request_gemini_with_fallback, enabled=ai_ready()),
         a.limit,
         a.apply,
         a.after,

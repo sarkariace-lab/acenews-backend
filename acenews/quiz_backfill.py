@@ -108,10 +108,10 @@ def backfill(db, gen, limit=10):
 
 
 if __name__ == "__main__":
-    from current_affairs import GEMINI_API_KEY, request_gemini_with_fallback
+    from current_affairs import ai_ready, request_gemini_with_fallback
     from .acebrain import AceBrain
 
-    if not GEMINI_API_KEY or os.getenv("ACENEWS_PUBLISH") != "1":
+    if not ai_ready() or os.getenv("ACENEWS_PUBLISH") != "1":
         raise SystemExit(
             "Quiz backfill requires explicit publish mode and reviewer configuration."
         )

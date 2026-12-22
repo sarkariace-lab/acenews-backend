@@ -58,6 +58,18 @@ GEMINI_API_KEY = os.getenv(
     ""
 ).strip()
 
+# ACENEWS_LLM=local answers every editorial request from the pinned open model
+# on the runner (acenews/local_llm.py). Gemini is never called and no key is
+# read in that mode, so provider quotas and billing cannot stop the edition.
+LOCAL_LLM = os.getenv("ACENEWS_LLM", "").strip().lower() == "local"
+if LOCAL_LLM:
+    GEMINI_API_KEY = ""
+
+
+def ai_ready():
+    """Read at call time so tests and entry points see the current key."""
+    return LOCAL_LLM or bool(GEMINI_API_KEY)
+
 # Keep the same production fallback strategy used by GeminiHelper.java.
 #
 # Order:
@@ -3486,6 +3498,10 @@ def request_gemini_with_fallback(
     - after retry exhaustion: move to the next model.
     """
 
+    if LOCAL_LLM:
+        from acenews import local_llm
+        return local_llm.request(payload)
+
     if not GEMINI_API_KEY:
 
         print(
@@ -3839,7 +3855,7 @@ def call_gemini_grounded_explanation(
 
     if (
         not DEEP_AI_ENABLED
-        or not GEMINI_API_KEY
+        or not ai_ready()
     ):
         return None
 
@@ -4586,7 +4602,7 @@ def process_article(article, run=None):
     from education import Unavailable
     from acenews.acebrain import AceBrain
     if run is None:
-        if not GEMINI_API_KEY or not DEEP_AI_ENABLED:
+        if not ai_ready() or not DEEP_AI_ENABLED:
             return {**held("generation_unavailable"), "_quality_pass":False,
                     "_reject_reasons":["generation_unavailable"]}
         run = Run(initialize_firebase(),AceBrain(request_gemini_with_fallback))
@@ -5535,13 +5551,18 @@ def main():
             "AceBrain Qwen -> editorial check -> IndicTrans2 -> bilingual audit and quiz"
             if (
                 DEEP_AI_ENABLED
-                and GEMINI_API_KEY
+                and ai_ready()
             )
             else "generation unavailable"
         )
     )
 
-    if (
+    if LOCAL_LLM:
+
+        from acenews import local_llm
+        print("EDITOR MODEL:", local_llm.label(), "(Gemini disabled)")
+
+    elif (
         DEEP_AI_ENABLED
         and GEMINI_API_KEY
     ):
@@ -5564,7 +5585,7 @@ def main():
 
     if (
         DEEP_AI_ENABLED
-        and not GEMINI_API_KEY
+        and not ai_ready()
     ):
 
         print(
@@ -5595,8 +5616,8 @@ def main():
     from acenews.storage import quota_read
     from acenews.acebrain import AceBrain
     db = initialize_firebase()
-    generation = AceBrain(request_gemini_with_fallback, enabled=bool(GEMINI_API_KEY))
-    if not GEMINI_API_KEY or not DEEP_AI_ENABLED:
+    generation = AceBrain(request_gemini_with_fallback, enabled=ai_ready())
+    if not ai_ready() or not DEEP_AI_ENABLED:
         raise RuntimeError("AceBrain editorial review not configured")
     run = Run(db, generation)
 
@@ -6287,7 +6308,7 @@ if __name__ == "__main__":
     if args.backfill:
         from backfill_compliance import run
         from acenews.acebrain import AceBrain
-        run(initialize_firebase(), AceBrain(request_gemini_with_fallback, bool(GEMINI_API_KEY)),
+        run(initialize_firebase(), AceBrain(request_gemini_with_fallback, ai_ready()),
             args.limit, args.apply, args.after, "backfill-export.jsonl" if args.apply else None)
     else:
         main()

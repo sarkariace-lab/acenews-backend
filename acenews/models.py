@@ -76,6 +76,10 @@ def prepare():
             if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                 raise RuntimeError("model integrity failure")
         print("Verified model revision", path.parent.name)
+    from . import local_llm
+
+    if local_llm.enabled():
+        local_llm.verify()
 
 
 @lru_cache(maxsize=1)
