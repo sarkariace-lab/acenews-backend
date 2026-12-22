@@ -2699,7 +2699,7 @@ def daily_quota_used(response):
     passes. Google names the limits of free models only in this answer."""
     try:
         for detail in response.json()["error"]["details"]:
-            for violation in detail.get("violations", []):
+            for violation in detail.get("violations") or []:
                 if "PerDay" in str(violation.get("quotaId")):
                     return str(violation.get("quotaValue") or "unknown")
     except (ValueError, KeyError, TypeError, AttributeError):
