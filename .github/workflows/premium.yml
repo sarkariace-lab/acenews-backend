@@ -1,0 +1,40 @@
+name: AceNews premium check
+
+# Checks the Play purchases the app hands over in premium_requests, sets the premium_until
+# claim, and re-checks renewals (premium/job.py). Free alternative to a Cloud Function.
+# The Cloudflare Worker in premium/worker starts it right after a purchase; the schedule is
+# the fallback. Logs carry counts only, never tokens or account ids.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acenews-premium
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'sarkariace-lab/acenews-backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: premium
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: premium/requirements.txt
+      - run: python -m pip install --disable-pip-version-check -r premium/requirements.txt
+      - name: Check purchases
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          # Licence testers' test purchases count, so the owner can test on the live app.
+          PREMIUM_ALLOW_TEST: "1"
+        run: python -m premium.job

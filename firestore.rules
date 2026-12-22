@@ -66,6 +66,30 @@ service cloud.firestore {
       allow read: if isPremium();
       allow write: if false;
     }
+    // Premium purchase check without the Blaze plan (premium/job.py, run by premium.yml).
+    // The app hands over its Play purchase token; only the job (Admin SDK) writes the result
+    // and sets the premium_until claim.
+    match /premium_requests/{uid} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      function shape() {
+        return request.resource.data.keys().hasOnly(['purchase_token', 'requested_at'])
+          && request.resource.data.purchase_token is string
+          && request.resource.data.purchase_token.size() >= 20
+          && request.resource.data.purchase_token.size() <= 4096
+          && request.resource.data.requested_at == request.time;
+      }
+      allow create: if owner() && shape();
+      allow update: if owner() && shape()
+        && request.time > resource.data.requested_at + duration.value(20, 's');
+      allow get: if owner();
+      allow list, delete: if false;
+    }
+    match /premium_status/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, write: if false;
+    }
     match /match_reports/{id} {
       allow create: if request.auth != null
                     && request.resource.data.uid == request.auth.uid
