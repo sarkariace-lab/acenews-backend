@@ -10,9 +10,10 @@ from . import config as C
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 # UPSC_CSE_PRE_2025_GS1_B_Q050: UPSC Prelims 2025, GS1, Series B, Q50.
-UPSC_ID = re.compile(r"^UPSC_[A-Z]+_PRE_(\d{4})_([A-Z0-9]+)_([A-Z])_Q\d+$")
+# The short form UPSC_PRE_2025_GS1_B_Q50 also occurs.
+UPSC_ID = re.compile(r"^UPSC_(?:[A-Z]+_)?PRE_(\d{4})_([A-Z0-9]+)_([A-Z])_Q(\d+)$")
 # CHSL_T1_2025_11_14_S3_Q082: SSC CHSL Tier-I, 14 Nov 2025, Shift 3, Q82.
-SSC_ID = re.compile(r"^[A-Z]+_T\d_(\d{4})_(\d{2})_(\d{2})_S(\d+)_Q\d+$")
+SSC_ID = re.compile(r"^([A-Z]+_T\d)_(\d{4})_(\d{2})_(\d{2})_S(\d+)_Q(\d+)$")
 
 
 def norm(s):
@@ -35,15 +36,23 @@ def source_from_id(qid):
     """Year and display label encoded in the question_id, or None."""
     m = UPSC_ID.match(qid or "")
     if m:
-        year, paper, series = m.groups()
-        return {"year": year, "shift": f"{paper}, Series {series}"}
+        year, paper, series, number = m.groups()
+        return {"year": year, "shift": f"{paper}, Series {series}",
+                "slot": ("UPSC", year, paper, series, int(number))}
     m = SSC_ID.match(qid or "")
     if m:
-        year, month, day, shift = m.groups()
+        exam, year, month, day, shift, number = m.groups()
         if 1 <= int(month) <= 12:
             return {"year": year,
-                    "shift": f"{int(day)} {MONTHS[int(month) - 1]} {year}, Shift {int(shift)}"}
+                    "shift": f"{int(day)} {MONTHS[int(month) - 1]} {year}, Shift {int(shift)}",
+                    "slot": (exam, year, int(month), int(day), int(shift), int(number))}
     return None
+
+
+def paper_slot(qid):
+    """(paper, question number) encoded in the id, the same for every spelling of it, or None."""
+    src = source_from_id(qid)
+    return src["slot"] if src else None
 
 
 def shift_label(qid, shift=""):
