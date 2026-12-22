@@ -2,7 +2,20 @@
 
 import hashlib
 
-from .loader import norm, year_int
+from .loader import norm, paper_slot, year_int
+
+
+def slot_clashes(rows):
+    """Groups of different question_ids that name the same paper and question number.
+
+    Either one question saved under two id spellings (counted twice) or a wrong
+    question number. Both need a fix in the data, so they are reported, not merged."""
+    slots = {}
+    for r in rows:
+        slot = paper_slot(r["question_id"])
+        if slot:
+            slots.setdefault(slot, set()).add(r["question_id"])
+    return sorted(sorted(ids) for ids in slots.values() if len(ids) > 1)
 
 
 def cluster_key(r):
