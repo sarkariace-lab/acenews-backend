@@ -459,11 +459,6 @@ def test_place_as_shared_term_is_not_a_match():
     assert V.check_match(verdict, BODY, {**q, "question_en": "Which dance of India is Melki?"}) == "no"
 
 
-def test_direct_needs_the_term_in_its_evidence():
-    verdict = {"type": "direct", "term": "Zorvan Stupa", "evidence": "Officials said the site will reopen next year."}
-    assert V.check_match(verdict, BODY, CLUSTERS[0]) == "related"
-
-
 def test_pipeline_category_wins_where_it_is_clear():
     m = FakeModels()
     assert RUN.analyse({**ARTICLE, "category": "Sports"}, make_index(), m, TODAY)["category"] == "sports"

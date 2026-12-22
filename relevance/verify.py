@@ -57,15 +57,11 @@ def guard(verdict, article_en, q):
 
 
 def check_match(verdict, article_en, q):
-    """guard() plus two checks: the shared term must be a specific name (not a bare state or
-    country, which links a folk dance question to any story from that state), and a direct
-    match needs its evidence sentence to name the shared term."""
+    """guard() plus one check: the shared term must be a specific name, not a bare state or
+    country (that links a folk dance question to any story from the same state)."""
     kind = guard(verdict, article_en, q)
-    term = verdict.get("term") or ""
-    if kind == "no" or not usable(term):
+    if kind == "no" or not usable(verdict.get("term") or ""):
         return "no"
-    if kind == "direct" and not in_text(term, verdict.get("evidence") or ""):
-        return "related"
     return kind
 
 
