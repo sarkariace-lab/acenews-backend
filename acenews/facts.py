@@ -134,8 +134,27 @@ MONTHS.update(sept=9, फ़रवरी=2, सितम्बर=9, नवम�
 MONTH = rf"(?:{choices(MONTHS)})\.?"
 DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
 YEAR = r"(?:1[89]|20|21)\d{2}"
+# Indian offices also write 31.03.2026 for 31 March 2026.
+NUMERIC = rf"(?:0?[1-9]|[12]\d|3[01])(?P<mark>[./-])(?:0?[1-9]|1[0-2])(?P=mark){YEAR}"
 DATE = re.compile(
-    rf"(?<![\w.])(?:\d{{4}}-\d\d-\d\d|(?:{DAY}\s+{MONTH}|{MONTH}\s+{DAY})(?:,?\s+{YEAR})?|{MONTH}\s+{YEAR})(?!\w)",
+    rf"(?<![\w.])(?:\d{{4}}-\d\d-\d\d|{NUMERIC}|(?:{DAY}(?:\s+of)?\s+{MONTH}|{MONTH}\s+{DAY})(?:,?\s+{YEAR})?|{MONTH}\s+{YEAR})(?!\w)",
+    re.I,
+)
+# Several days of one month: "November 5, 7 and 18", "December 16-21, 2026", "16-21 दिसंबर".
+_AND = r"(?:,?\s+(?:and|or|और|या|व|एवं|तथा)\s+|\s*&\s*)"
+_TO = r"(?:\s+(?:to|से)\s+|\s*[-–—]\s*)"
+_NEXT_DAYS = re.compile(
+    rf"(?:"
+    # "December 21 and 22 people died" goes on with a noun, so it is no list.
+    rf"(?:\s*,\s*{DAY})*{_AND}{DAY}(?=\s*(?:$|[.,;:)\]\n।]|{YEAR}\b)|\s+(?:at|in|to|by|for|from|with|when|where|while|the|after"
+    rf"|before|during|this|last|and|or|as|under|on|of|respectively|को|के|की|का|से|तक|में|पर|और)(?!\w))"
+    rf"|{_TO}{DAY}(?!\s*(?:%|{choices('percent per hundred thousand lakh crore million billion trillion'.split())}))"
+    rf"|(?:\s*,\s*{DAY})+(?={_AND}(?:{MONTH}|{DAY}\s+{MONTH})(?!\w))"
+    rf")(?![\w%]|[.,:/]\d)(?P<year>,?\s+{YEAR}(?!\w))?",
+    re.I,
+)
+_DAYS_BEFORE = re.compile(
+    rf"(?<![\w.,/₹$€£-])(?<!Rs )(?<!Rs\. )(?:{DAY}(?:\s*,\s*{DAY})*(?:{_AND}|{_TO})|{DAY}(?:\s*,\s*{DAY})+\s*,\s*)$",
     re.I,
 )
 
@@ -143,6 +162,9 @@ DATE = re.compile(
 def date_value(raw):
     if re.fullmatch(r"\d{4}-\d\d-\d\d", raw):
         y, m, d = map(int, raw.split("-"))
+        return Date(d, m, y)
+    if re.fullmatch(NUMERIC, raw):
+        d, m, y = map(int, re.split(r"[./-]", raw))
         return Date(d, m, y)
     m = next(
         MONTHS[t] for t in re.findall(r"[^\d\s.,]+", raw.casefold()) if t in MONTHS
@@ -451,14 +473,54 @@ def number(text, m):
     )
 
 
+def _days(text, start, stop, month, first, year):
+    """The bare day numbers between two positions as dates of this month."""
+    for m in re.compile(r"\d+(?:st|nd|rd|th)?", re.I).finditer(text, start, stop):
+        number = int(re.match(r"\d+", m.group()).group())
+        # The month belongs to the name, or a saved "7" would be read as a count.
+        name = f"{month} {number}" if first else f"{number} {month}"
+        value = Date(number, date_value(name).month, year)
+        yield Span(m.start(), m.end(), name + (f" {year}" if year else ""), value)
+
+
+def _dates(text):
+    """Every date in the text as a Span. The days of a list each get its month and year."""
+    found = []
+    past = 0
+    for match in DATE.finditer(text):
+        raw = match.group()
+        value = date_value(raw)
+        group = [Span(match.start(), match.end(), raw, value)]
+        name = re.search(MONTH, raw, re.I)
+        if value.day and name:
+            first = not raw[0].isdigit()
+            if first and not value.year:
+                more = _NEXT_DAYS.match(text, match.end())
+                if more:
+                    year = int(more["year"].strip(" ,\t\n")) if more["year"] else None
+                    stop = more.start("year") if year else more.end()
+                    group[0] = replace(group[0], value=replace(value, year=year))
+                    group += _days(text, match.end(), stop, name.group(), True, year)
+                    group[-1] = replace(group[-1], end=more.end())
+            elif not first:
+                more = _DAYS_BEFORE.search(text, past, match.start())
+                if more:
+                    group = [
+                        *_days(text, more.start(), more.end(), name.group(), False, value.year),
+                        *group,
+                    ]
+        found += group
+        past = group[-1].end
+    return found
+
+
 @lru_cache(maxsize=384)
 def spans(raw):
     text = clean(raw)
-    dates = list(DATE.finditer(text))
     out = []
     start = 0
-    for match in [*dates, None]:
-        stop = match.start() if match else len(text)
+    for match in [*_dates(text), None]:
+        stop = match.start if match else len(text)
         while start < stop:
             m = TOKEN.search(text, start, stop)
             if not m:
@@ -469,12 +531,8 @@ def spans(raw):
                 out.append(item)
                 start = item.end
         if match:
-            out.append(
-                Span(
-                    match.start(), match.end(), match.group(), date_value(match.group())
-                )
-            )
-            start = match.end()
+            out.append(match)
+            start = match.end
     for i, (a, b) in enumerate(zip(out, out[1:])):
         if (
             isinstance(a.value, Quantity)

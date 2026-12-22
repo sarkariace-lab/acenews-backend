@@ -2,14 +2,14 @@
 
 import re
 import education as edu
-from . import facts as F
+from . import dates, facts as F
 
 
 def fields(edit, refs, plan):
     source = (
         plan.get("title", "")
         + "\n"
-        + "\n".join(refs[i]["text"] for i in sorted({0, plan["context_source"]}))
+        + "\n".join(dates.evidence(refs[i]) for i in sorted({0, plan["context_source"]}))
     )
     for field, value in edit.items():
         if isinstance(value, str):
@@ -25,7 +25,7 @@ def fields(edit, refs, plan):
                                 idx = item.get("source")
                                 if type(idx) is not int or not 0 <= idx < len(refs):
                                     continue
-                                yield field, item, k, refs[idx]["text"]
+                                yield field, item, k, dates.evidence(refs[idx])
                             else:
                                 yield field, item, k, source
 
