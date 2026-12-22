@@ -27,6 +27,12 @@ MODELS = {
         "Qwen3.5-4B-Q4_K_M.gguf",
         "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
     ),
+    "qwen3.5-9b": (
+        "unsloth/Qwen3.5-9B-GGUF",
+        "3885219b6810b007914f3a7950a8d1b469d598a5",
+        "Qwen3.5-9B-Q4_K_M.gguf",
+        "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+    ),
     "gemma-4-12b": (
         "unsloth/gemma-4-12b-it-GGUF",
         "fc034cfff751157913579611efad8462ac1be606",

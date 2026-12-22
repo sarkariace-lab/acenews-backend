@@ -167,6 +167,8 @@ def test_model_choice_is_pinned(monkeypatch):
     assert local_llm.label() == "local:Qwen3.5-4B-Q4_K_M"
     for repo, revision, name, digest in local_llm.MODELS.values():
         assert len(revision) == 40 and len(digest) == 64 and name.endswith(".gguf")
+    monkeypatch.setenv("ACENEWS_LLM_MODEL", "qwen3.5-9b")
+    assert local_llm.label() == "local:Qwen3.5-9B-Q4_K_M"
     monkeypatch.setenv("ACENEWS_LLM_MODEL", "something-else")
     with pytest.raises(ValueError):
         local_llm.choice()
