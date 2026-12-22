@@ -351,40 +351,6 @@ def restore(edit, plan, refs):
     return restore_value(edit)
 
 
-def protected_translation(en, locked):
-    """Prefer an immutable marker over having a translator guess how to spell a name."""
-    full = "\n".join(E.strings(en))
-    terms = sorted(
-        set(locked)
-        | set(values(full))
-        | set(ACRONYM.findall(full))
-        | set(CALENDAR.findall(full)),
-        key=lambda t: (-len(t), t),
-    )
-    keys = {value: f"[[K{i}]]" for i, value in enumerate(terms)}
-    if not keys:
-        return en, {}
-    regex = re.compile(
-        r"(?<!\w)(?:" + "|".join(re.escape(s) for s in keys) + r")(?!\w)"
-    )
-
-    def lock(s):
-        return regex.sub(lambda m: keys[m.group()], s)
-
-    return {
-        key: [lock(s) for s in val] if isinstance(val, list) else lock(val)
-        for key, val in en.items()
-    }, {k: v for v, k in keys.items()}
-
-
-def unprotect(value, markers):
-    if isinstance(value, list):
-        return [unprotect(s, markers) for s in value]
-    if not isinstance(value, str):
-        return value
-    return re.sub(r"\[\[K\d+\]\]", lambda m: markers.get(m.group(), m.group()), value)
-
-
 def protected_name(name, source):
     if ACRONYM.fullmatch(name):
         return True
@@ -622,14 +588,14 @@ def parallel(en, hi, locked, strict_names=True):
         soft = not strict_names or bool(INSTITUTION.search(token))
         problem = None
         if not F.translated_name(token, hi):
-            problem = "Preserve proper name "
+            problem = "missing or spelled differently"
         elif F.name(hi).count(F.name(token)) > F.name(en).count(F.name(token)):
-            problem = "Repeated proper name "
+            problem = "repeated"
         if problem and soft:
-            print("HINDI NAME soft", problem.strip(), repr(token))
+            print("HINDI NAME soft", problem, repr(token))
             unsure.append(token)
         elif problem:
-            raise edu.ValidationError(problem + token)
+            raise edu.ValidationError(f"The name {token} is {problem}. Write it in Devanagari as Hindi newspapers do.")
     return unsure
 
 

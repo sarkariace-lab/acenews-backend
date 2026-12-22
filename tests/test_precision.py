@@ -139,9 +139,7 @@ def test_hindi_retains_original_date_in_the_same_fact():
     bad["key_facts"][0] = bad["key_facts"][0].replace("March", "मार्च")
     g, article, _ = run(hi=[bad, {"key_facts": HI["key_facts"]}])
     assert g.stats["hindi_retry"] == 0 and article["status"] == "published"
-    # A direct translation comes first, without markers around names and dates.
-    first = g.ask.call_args_list[2]
-    assert first.args[0] == study.PLAIN_HINDI and "protected" not in first.args[1]
+    assert g.ask.call_args_list[2].args[0] == study.HINDI
 
 
 def test_source_ids_preserve_values_without_asking_a_model_to_retype_them():
@@ -239,19 +237,6 @@ def test_format_repair_never_changes_a_number_or_converts_units():
     ):
         assert L.substitute(text, options) == text
     assert L.substitute("1.50%", L.equivalents(["1.5%", "1.500%"])) == "1.50%"
-
-
-def test_hindi_marker_round_trip_preserves_names_and_dates_in_every_item():
-    en = {
-        "title": "Asha Rao in New Delhi",
-        "key_facts": [SOURCE, "Asha Rao met RBI officials."],
-    }
-    protected, keys = L.protected_translation(en, ["Asha Rao", "New Delhi", "RBI"])
-    for k, v in protected.items():
-        assert L.unprotect(v, keys) == en[k]
-    assert "1.50%" not in str(protected)
-    assert "Asha Rao" not in str(protected)
-    assert L.unprotect("[[K404]]", keys) == "[[K404]]"
 
 
 def test_quiz_repairs_a_local_rejection_before_only_one_audit():
