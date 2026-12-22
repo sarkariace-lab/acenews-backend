@@ -7,7 +7,8 @@ import hashlib
 import re
 from datetime import datetime
 
-ACTIVE = {"SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"}
+# CANCELED means auto-renew is off but the user has paid until the expiry time (checked below).
+ACTIVE = {"SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "SUBSCRIPTION_STATE_CANCELED"}
 TOKEN = re.compile(r"^[A-Za-z0-9._\-:]{20,4096}$")
 
 
@@ -67,6 +68,25 @@ def merged_claims(existing, until):
     claims = dict(existing or {})
     claims["premium_until"] = until
     return claims
+
+
+MINUTE_MS = 60_000
+HOUR_MS = 60 * MINUTE_MS
+RECHECK_MS = 6 * HOUR_MS     # far from the end date
+SOON_MS = 15 * MINUTE_MS     # around the end date
+JUST_ENDED_MS = 24 * HOUR_MS  # how long after the end date to keep looking every 15 minutes
+
+
+def next_check(until, now):
+    """When to look at a purchase again whose end date (until) has not moved, or which Play
+    did not show as active.
+
+    Play renews a subscription at its end date, so the new date shows only around then.
+    Looking every 6 hours would leave a paying user without premium for up to 6 hours at each
+    renewal. So: look at the end date itself, then every 15 minutes for a day after it."""
+    if until - now > RECHECK_MS or now - until > JUST_ENDED_MS:
+        return now + RECHECK_MS
+    return max(until, now + SOON_MS)
 
 
 def play_error(status):

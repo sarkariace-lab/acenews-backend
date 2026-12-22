@@ -17,11 +17,15 @@ def sub(state="SUBSCRIPTION_STATE_ACTIVE", product="premium_monthly", expiry="20
 def test_active_subscription_gives_its_expiry():
     assert P.premium_until(sub(), PRODUCTS, NOW) == P.millis("2027-01-22T10:00:00.123Z")
     assert P.premium_until(sub("SUBSCRIPTION_STATE_IN_GRACE_PERIOD"), PRODUCTS, NOW) > NOW
+    # Auto-renew turned off: the user has still paid until the expiry time.
+    assert P.premium_until(sub("SUBSCRIPTION_STATE_CANCELED"), PRODUCTS, NOW) == P.millis("2027-01-22T10:00:00.123Z")
 
 
 @pytest.mark.parametrize("s, code", [
     (sub("SUBSCRIPTION_STATE_EXPIRED"), "not_active"),
-    (sub("SUBSCRIPTION_STATE_CANCELED"), "not_active"),
+    (sub("SUBSCRIPTION_STATE_ON_HOLD"), "not_active"),
+    (sub("SUBSCRIPTION_STATE_PAUSED"), "not_active"),
+    (sub("SUBSCRIPTION_STATE_CANCELED", expiry="2026-12-01T00:00:00Z"), "expired"),
     (sub(product="other_app_product"), "wrong_product"),
     (sub(expiry="2026-12-01T00:00:00Z"), "expired"),
     (sub(testPurchase={}), "test_purchase"),
@@ -31,6 +35,35 @@ def test_rejected(s, code):
     with pytest.raises(P.Rejected) as e:
         P.premium_until(s, PRODUCTS, NOW)
     assert str(e.value) == code
+
+
+H, M = P.HOUR_MS, P.MINUTE_MS
+
+
+@pytest.mark.parametrize("until_from_now, wait", [
+    (48 * H, 6 * H),        # far from the end date: every 6 hours
+    (6 * H + M, 6 * H),
+    (6 * H, 6 * H),         # 6 hours before: wait for the end date itself
+    (3 * H, 3 * H),
+    (10 * M, 15 * M),       # at most every 15 minutes
+    (-1 * H, 15 * M),       # just after the end date: every 15 minutes
+    (-24 * H, 15 * M),
+    (-24 * H - M, 6 * H),   # a day after it: back to every 6 hours
+])
+def test_next_check(until_from_now, wait):
+    assert P.next_check(NOW + until_from_now, NOW) == NOW + wait
+
+
+def test_renewal_is_seen_within_15_minutes_of_the_end_date():
+    """The job looks first 2 days before the end date. If Play shows the new end date only
+    20 minutes after the old one, the job still sees it by 35 minutes after the end."""
+    until, renewed_at = NOW + 2 * 24 * H, NOW + 2 * 24 * H + 20 * M
+    t, checks = until - 2 * 24 * H, []
+    while t < renewed_at:
+        checks.append(t)
+        t = P.next_check(until, t)
+    assert len([c for c in checks if c < until]) <= 9      # few looks before the end
+    assert t <= until + 35 * M
 
 
 def test_test_purchases_only_when_allowed():

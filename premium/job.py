@@ -21,7 +21,6 @@ PACKAGE = os.getenv("PLAY_PACKAGE", "com.ultimateacenew.acenews")
 REQUESTS, STATUS, PURCHASES = "premium_requests", "premium_status", "_purchases"
 DAY_MS = 86_400_000
 RENEW_WINDOW_MS = 2 * DAY_MS
-RECHECK_MS = 6 * 3_600_000
 LIMIT = 50
 
 
@@ -153,14 +152,14 @@ def renew(db, accounts, play, prods, now, counts):
         try:
             sub, until = verify(play, data.get("token", ""), prods, now)
         except P.Rejected:
-            snap.reference.update({"next_check": now + RECHECK_MS})
+            snap.reference.update({"next_check": P.next_check(data.get("premium_until", 0), now)})
             counts["renew_lapsed"] += 1
             continue
         except Retry:
             counts["renew_retry"] += 1
             continue
         if until <= data.get("premium_until", 0):
-            snap.reference.update({"next_check": now + RECHECK_MS})
+            snap.reference.update({"next_check": P.next_check(data.get("premium_until", 0), now)})
             counts["renew_same"] += 1
             continue
         try:
