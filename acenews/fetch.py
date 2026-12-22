@@ -210,8 +210,15 @@ def page_text(html, headings=None):
         if not CARD.search(" ".join(el.get("class") or []))
     ]
 
+    def own(p):
+        """A page that never closes its <p> nests them. Each keeps only its own words."""
+        if not p.find("p"):
+            return p.get_text(" ", strip=True)
+        words = (s.strip() for s in p.strings if s.find_parent("p") is p)
+        return " ".join(s for s in words if s)
+
     def size(el):
-        return sum(len(p.get_text().split()) for p in el.select("p"))
+        return sum(len(own(p).split()) for p in el.select("p"))
 
     root = max(roots, key=size, default=None)
     if root is None or size(root) < 60:
@@ -229,7 +236,7 @@ def page_text(html, headings=None):
             br.replace_with("\n")
         page = body.get_text(" ", strip=False).strip()
     else:
-        page = "\n".join(p.get_text(" ", strip=True) for p in root.select("p"))
+        page = "\n".join(filter(None, map(own, root.select("p"))))
     return end_of_story(choose_story(page, story))
 
 

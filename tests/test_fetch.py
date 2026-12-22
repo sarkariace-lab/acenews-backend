@@ -122,6 +122,11 @@ def test_empty_article_wrapper_does_not_hide_the_story():
     assert STORY[0] in page_text(html) and STORY[2] in page_text(html)
 
 
+def test_unclosed_paragraphs_are_not_read_twice():
+    page = "<article><div>" + "".join(f"<p>{p}" for p in STORY) + "</div></article>"
+    assert page_text(page) == "\n".join(STORY)
+
+
 def test_free_page_may_advertise_the_paid_tier_in_its_menu():
     page = "<div>Premium Stories</div>" + "".join(f"<p>{p}</p>" for p in STORY)
     free = '<script>{"isAccessibleForFree": true}</script>'

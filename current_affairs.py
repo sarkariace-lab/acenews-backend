@@ -82,11 +82,23 @@ GEMINI_MODELS = [
         "GEMINI_FALLBACK_MODEL_3",
         "gemini-3.1-flash-lite"
     ).strip(),
+
+    os.getenv(
+        "GEMINI_FALLBACK_MODEL_4",
+        "gemini-4-hydrogen"
+    ).strip(),
 ]
 
-# The free tier gives these about 20 requests a day. The exam desk uses them for its
-# few calls. An article takes one only while the smaller models do not answer.
-GEMINI_SCARCE_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
+# The exam desk asks these for its few decisive calls, the best judge of exam news
+# first. On 150 headlines (December 2026) gemini-4-hydrogen put 18 of the 19 most
+# useful ones into its top 30, the flash-lite models 12 to 14. The free tier gives the
+# flash models 20 requests a day and names no number for hydrogen, so an article takes
+# one of these only while the smaller models do not answer.
+GEMINI_SCARCE_MODELS = ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash")
+
+# The first look at more than a thousand headlines needs many requests. This model
+# judged them better than gemini-3.5-flash-lite, which writes most articles.
+GEMINI_FIRST_LOOK = ("gemini-3.1-flash-lite",)
 
 
 # Same retry philosophy as GeminiHelper.java.
@@ -2971,7 +2983,8 @@ def ask_gemini_models(
                             GEMINI_API_KEY,
                     },
                     json=payload,
-                    timeout=budget.timeout(100)
+                    # The larger models think longer over a long list.
+                    timeout=budget.timeout(180 if _preferred_models else 100)
                 )
 
                 status_code = (

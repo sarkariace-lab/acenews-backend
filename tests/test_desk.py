@@ -47,7 +47,11 @@ class Gemini:
         if prompt == desk.GROUP:
             ids = {h["headline"]: h["id"] for c in data["clusters"] for h in c}
             return dict(
-                groups=[[ids[t] for t in g] for g in self.groups if set(g) <= set(ids)]
+                events=[
+                    dict(name="event", ids=[ids[t] for t in g])
+                    for g in self.groups
+                    if set(g) <= set(ids)
+                ]
             )
         return dict(
             ratings=[
@@ -157,15 +161,41 @@ def test_summaries_bring_differently_worded_reports_together():
     assert [r["title"] for r in queue] == [a["title"], STATE] and len(queue[0]["_cluster"]) == 1
 
 
+def test_last_reading_of_the_list_joins_what_no_cluster_held():
+    a = row(1, "Trainer aircraft Ankur joins the Air Force at Tambaram [90]")
+    b = row(2, "HAL hands over its first HTT-40 [85]", "Deccan Herald")
+    a["rss_summary"] = "The HTT-40 was inducted by the Air Chief."
+
+    class Late(Gemini):
+        """Finds the pair only in the full list, and calls two other events one."""
+
+        def ask(self, prompt, data, schema):
+            if prompt != desk.GROUP:
+                return super().ask(prompt, data, schema)
+            self.calls.append((prompt, data))
+            ids = {h["headline"]: h["id"] for c in data["clusters"] for h in c}
+            pairs = [(a["title"], b["title"]), (BILL, STATE)]
+            return dict(events=[dict(name="x", ids=[ids[t] for t in p]) for p in pairs if set(p) <= set(ids)])
+
+    queue, counts = plan(Late(), [a, b, row(3, BILL), row(4, STATE)])
+    # The second outlet counts for the joined event, which now leads.
+    assert [r["title"] for r in queue] == [a["title"], BILL, STATE] and counts["joined_late"] == 1
+    assert [c["label"] for c in queue[0]["_cluster"]] == ["Deccan Herald"]
+    # Without an answer the list stays as it is.
+    queue, counts = plan(Gemini(fail=[None, None, edu.Unavailable("down")]), [a, b])
+    assert len(queue) == 2 and counts["joined_late"] == 0
+
+
 def test_groups_across_clusters_or_with_unknown_ids_are_ignored():
     rows = [row(1, BILL), row(2, SAME, "Deccan Herald"), row(3, STATE),
             row(4, "Coastal protection scheme for Kerala villages gets funds [70]", "The Hindu")]
 
     class Wrong(Gemini):
         def ask(self, prompt, data, schema):
-            if prompt == desk.GROUP:
+            if prompt == desk.GROUP and len(data["clusters"]) == 2:
                 a, b = [[h["id"] for h in c] for c in data["clusters"]]
-                return dict(groups=[[a[0], b[0]], [99, a[0]], "x", [True, None], b])
+                wrong = [[a[0], b[0]], [99, a[0]], "x", [True, None], b]
+                return dict(events=[dict(name="", ids=ids) for ids in wrong])
             return super().ask(prompt, data, schema)
 
     queue, counts = plan(Wrong(), rows)
@@ -283,7 +313,7 @@ def test_desk_uses_the_larger_models_for_its_few_calls():
 
     run = SimpleNamespace(prior={}, report=SimpleNamespace(data={}))
     desk.plan(Gemini(), run, [row(1, BILL)], prefer)
-    assert asked == [news.GEMINI_SCARCE_MODELS, "restored"]
+    assert asked == [news.GEMINI_FIRST_LOOK, "restored", news.GEMINI_SCARCE_MODELS, "restored"]
 
 
 @pytest.mark.parametrize("title", [
