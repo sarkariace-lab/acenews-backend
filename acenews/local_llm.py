@@ -52,7 +52,8 @@ DROPPED = {"nullable", "propertyOrdering", "format", "description", "title"}
 
 
 def enabled():
-    return os.getenv("ACENEWS_LLM", "").strip().lower() == "local"
+    """The local model answers alone (local) or as the last tier (chain)."""
+    return os.getenv("ACENEWS_LLM", "").strip().lower() in {"local", "chain"}
 
 
 def choice():
@@ -223,11 +224,15 @@ def body(payload):
     return request
 
 
-def request(payload):
-    """Same contract as request_gemini_with_fallback: (response, model) or (None, None)."""
+def request(payload, reserve=True):
+    """Same contract as request_gemini_with_fallback: (response, model) or (None, None).
+
+    The chain reserves the article call once itself and passes reserve=False.
+    """
     from . import budget
 
-    budget.reserve()
+    if reserve:
+        budget.reserve()
     proc, session, endpoint = server()
     if proc.poll() is not None:
         print("Editor model stopped")

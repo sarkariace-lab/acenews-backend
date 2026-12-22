@@ -58,17 +58,27 @@ GEMINI_API_KEY = os.getenv(
     ""
 ).strip()
 
-# ACENEWS_LLM=local answers every editorial request from the pinned open model
-# on the runner (acenews/local_llm.py). Gemini is never called and no key is
-# read in that mode, so provider quotas and billing cannot stop the edition.
-LOCAL_LLM = os.getenv("ACENEWS_LLM", "").strip().lower() == "local"
+# ACENEWS_LLM picks who answers editorial requests:
+# - unset: Gemini only (the original behaviour).
+# - local: only the pinned open model on the runner (acenews/local_llm.py);
+#   Gemini is never called and no key is read.
+# - chain: Gemini free tier while it lasts, then GitHub Models with the
+#   workflow token (acenews/github_models.py), then the local model. Every
+#   tier is free, and the last one has no quota, so a spent allowance slows
+#   the edition down instead of stopping it.
+LLM_MODE = os.getenv("ACENEWS_LLM", "").strip().lower()
+LOCAL_LLM = LLM_MODE == "local"
+CHAIN_LLM = LLM_MODE == "chain"
 if LOCAL_LLM:
     GEMINI_API_KEY = ""
+
+# Set when Gemini refuses the key itself (401/403): skip it for the run.
+_gemini_refused = False
 
 
 def ai_ready():
     """Read at call time so tests and entry points see the current key."""
-    return LOCAL_LLM or bool(GEMINI_API_KEY)
+    return LOCAL_LLM or CHAIN_LLM or bool(GEMINI_API_KEY)
 
 # Keep the same production fallback strategy used by GeminiHelper.java.
 #
@@ -3488,6 +3498,48 @@ def mark_gemini_capacity_failure(
 def request_gemini_with_fallback(
     payload
 ):
+    """One editorial request, answered by the tier(s) ACENEWS_LLM selects.
+
+    Returns (response, model) or (None, None). In chain mode the request costs
+    one article call, whichever tier answers it.
+    """
+
+    if LOCAL_LLM:
+        from acenews import local_llm
+        return local_llm.request(payload)
+
+    if not CHAIN_LLM:
+        return _request_gemini(payload)
+
+    from acenews import budget, github_models, local_llm
+
+    budget.reserve()
+
+    if GEMINI_API_KEY and not _gemini_refused and not gemini_spent():
+        data, model = _request_gemini(payload, reserve=False)
+        if data is not None:
+            return data, model
+
+    if github_models.available():
+        data, model = github_models.request(payload)
+        if data is not None:
+            return data, model
+
+    return local_llm.request(payload, reserve=False)
+
+
+def gemini_spent():
+    """Every configured Gemini model is out for the run (daily quota or 404)."""
+    return all(
+        get_gemini_circuit_state(model).get("permanently_unavailable", False)
+        for model in get_enabled_gemini_models()
+    )
+
+
+def _request_gemini(
+    payload,
+    reserve=True
+):
     """
     Mirrors the fallback strategy used in GeminiHelper.java:
 
@@ -3498,9 +3550,7 @@ def request_gemini_with_fallback(
     - after retry exhaustion: move to the next model.
     """
 
-    if LOCAL_LLM:
-        from acenews import local_llm
-        return local_llm.request(payload)
+    global _gemini_refused
 
     if not GEMINI_API_KEY:
 
@@ -3526,7 +3576,8 @@ def request_gemini_with_fallback(
     # One logical request costs one per-article call, however many 503 retries
     # or fallback models it takes. The article deadline (budget.timeout/wait)
     # still bounds the retries, so an outage cannot crowd out static GK or quiz.
-    budget.reserve()
+    if reserve:
+        budget.reserve()
 
     for model in models:
 
@@ -3633,6 +3684,27 @@ def request_gemini_with_fallback(
                 # ------------------------------------------------
 
                 if (
+                    status_code == 429
+                    and "PerDay" in str(getattr(response, "text", ""))
+                ):
+
+                    # The free tier's daily allowance is spent: retrying
+                    # cannot help before tomorrow.
+                    last_error = "HTTP 429 daily quota"
+
+                    mark_gemini_model_unavailable(
+                        model
+                    )
+
+                    print(
+                        "Gemini daily quota reached:",
+                        model,
+                        "-> disabled for this run"
+                    )
+
+                    break
+
+                if (
                     status_code
                     in GEMINI_RETRYABLE_STATUS_CODES
                 ):
@@ -3697,6 +3769,9 @@ def request_gemini_with_fallback(
                 last_error = (
                     "HTTP " + str(status_code)
                 )
+
+                if status_code in (401, 403):
+                    _gemini_refused = True
 
                 print(
                     "Gemini non-retryable error:",
@@ -5561,6 +5636,22 @@ def main():
 
         from acenews import local_llm
         print("EDITOR MODEL:", local_llm.label(), "(Gemini disabled)")
+
+    elif CHAIN_LLM:
+
+        from acenews import github_models, local_llm
+        print(
+            "EDITOR CHAIN:",
+            "gemini " + ("key present" if GEMINI_API_KEY else "no key -> skipped"),
+            "->",
+            "github models " + (
+                ",".join(github_models.models()) if github_models.token()
+                else "no token -> skipped"
+            ),
+            "->",
+            local_llm.label(),
+        )
+        print("GITHUB MODELS CHECK:", github_models.probe())
 
     elif (
         DEEP_AI_ENABLED
