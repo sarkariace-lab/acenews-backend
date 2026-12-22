@@ -139,7 +139,9 @@ def test_hindi_retains_original_date_in_the_same_fact():
     bad["key_facts"][0] = bad["key_facts"][0].replace("March", "मार्च")
     g, article, _ = run(hi=[bad, {"key_facts": HI["key_facts"]}])
     assert g.stats["hindi_retry"] == 0 and article["status"] == "published"
-    assert "March" not in g.ask.call_args_list[2].args[1]["protected"]
+    # A direct translation comes first, without markers around names and dates.
+    first = g.ask.call_args_list[2]
+    assert first.args[0] == study.PLAIN_HINDI and "protected" not in first.args[1]
 
 
 def test_source_ids_preserve_values_without_asking_a_model_to_retype_them():

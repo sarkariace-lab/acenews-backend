@@ -602,7 +602,8 @@ INSTITUTION = re.compile(
 
 
 def parallel(en, hi, locked, strict_names=True):
-    """Compare each field or list item separately so swapped figures cannot cancel out."""
+    """Compare each field or list item separately so swapped figures cannot cancel out.
+    Returns the names that no spelling check could confirm, for the bilingual audit."""
     if not F.parallel(en, hi):
         raise edu.ValidationError("Preserve dates and quantities in this field.")
     # Hindi may keep an acronym in Latin, read it (नासा) or spell it (बीबीसी), and
@@ -614,6 +615,7 @@ def parallel(en, hi, locked, strict_names=True):
     # names are often translated (Government of National Unity -> राष्ट्रीय एकता
     # सरकार), which no spelling check can verify; the bilingual audit that always
     # follows translation checks their meaning, so those are only logged.
+    unsure = []
     for token in locked:
         if len(token.split()) < 2 or F.spans(token) or not F.named(token, en):
             continue
@@ -625,8 +627,10 @@ def parallel(en, hi, locked, strict_names=True):
             problem = "Repeated proper name "
         if problem and soft:
             print("HINDI NAME soft", problem.strip(), repr(token))
+            unsure.append(token)
         elif problem:
             raise edu.ValidationError(problem + token)
+    return unsure
 
 
 def plan_problems(en, ids, plan):

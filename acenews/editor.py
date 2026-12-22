@@ -128,7 +128,8 @@ class Guard:
                 if group in index:
                     return " ".join(group)
         matches = [g for g in runs(seq,4) if g in self.four]
-        if len(matches) > C.OVERLAP * max(0,len(seq)-3):
+        # From eight words on (a headline), one shared four-word run is ordinary English.
+        if len(matches) > max(len(seq) >= 8, C.OVERLAP * max(0,len(seq)-3)):
             return " ".join(matches[0])
         return None
 
@@ -229,8 +230,8 @@ def extract(gen, raw, title):
     raise ValueError("invalid_facts")
 
 
-def score(text, section=""):
-    if C.LOW.search(text):
+def score(text, section="", low=True):
+    if low and C.LOW.search(text):
         return 10, "regional"
     hits = {
         k: len(re.findall(r"\b(?:" + p + r")\b", text, re.I)) for k, p in C.THEMES.items()

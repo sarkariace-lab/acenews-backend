@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 from email.utils import parsedate_to_datetime
-import hashlib, os, re, time
+import hashlib, json, os, re, time
 from urllib.parse import urlsplit, urljoin, urlunsplit
 from urllib.robotparser import RobotFileParser
 import requests
@@ -90,6 +90,67 @@ class Restricted(ValueError):
         self.reason = reason
 
 
+FREE = re.compile(r'isAccessibleForFree["\s:]+["\s]*true', re.I)
+# Author boxes and related stories are often marked up as <article> too.
+CARD = re.compile(r"author|related|recommend|slider|teaser|widget|promo", re.I)
+
+
+def find_wall(text, free):
+    """A page that declares itself free can still advertise the outlet's
+    premium stories in its menu. Every other sign of a wall counts."""
+    return next(
+        (
+            m
+            for m in C.WALL.finditer(text)
+            if not (free and C.PROMOTION.fullmatch(m.group()))
+        ),
+        None,
+    )
+
+
+def declared_story(soup):
+    """The report as the publisher states it in the page's own NewsArticle data."""
+    best = ""
+    for tag in soup.select('script[type="application/ld+json"]'):
+        try:
+            queue = [json.loads(tag.string or "", strict=False)]
+        except ValueError:
+            continue
+        while queue:
+            item = queue.pop()
+            if isinstance(item, list):
+                queue.extend(item)
+            elif isinstance(item, dict):
+                queue.append(item.get("@graph") or [])
+                body = item.get("articleBody")
+                if isinstance(body, str) and len(body) > len(best):
+                    best = body
+    if re.search(r"<[a-z/]|&\w+;", best, re.I):
+        best = BeautifulSoup(best, "html.parser").get_text("\n")
+    return best.strip()
+
+
+def choose_story(page, story):
+    """Prefer the page's paragraphs, which keep line breaks. Take the declared
+    text when the markup held something else (an author's biography) or the
+    story buried in everything around it."""
+
+    def shingles(text):
+        words = re.findall(r"\w+", text.casefold())
+        return {tuple(words[i : i + 5]) for i in range(len(words) - 4)}
+
+    wanted = shingles(story)
+    if len(story.split()) < 60 or not wanted:
+        return page
+    if len(wanted & shingles(page)) < 0.6 * len(wanted):
+        return story
+    # A declared text that stops mid-sentence is only an excerpt.
+    complete = re.search(r"[.!?।\"'”’)\]]\s*$", story)
+    if complete and len(page.split()) > 1.6 * len(story.split()):
+        return story
+    return page
+
+
 def page_text(html, headings=None):
     soup = BeautifulSoup(html, "html.parser")
     if headings is not None:
@@ -98,7 +159,8 @@ def page_text(html, headings=None):
             if len(value.split()) >= 3:
                 headings.append(value)
     visible = soup.get_text(" ", strip=True)
-    wall = C.WALL.search(visible) or C.WALL.search(html)
+    free = bool(FREE.search(html))
+    wall = find_wall(visible, free) or find_wall(html, free)
     if soup.select_one(".g-recaptcha,#captcha") or (
         wall and re.search("captcha|human", wall.group(), re.I)
     ):
@@ -109,11 +171,21 @@ def page_text(html, headings=None):
         raise Restricted("login")
     if wall:
         raise Restricted("subscription")
+    story = declared_story(soup)
     for el in soup.select(
         "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button, .byline, .author-bio, .timeline, .sidebar, .related-links, .price-widget, .disclaimer, .related, [data-component=byline-block]"
     ):
         el.decompose()
-    root = soup.find("article") or soup.find("main") or soup
+    roots = [
+        el
+        for el in soup.select("article")
+        if not CARD.search(" ".join(el.get("class") or []))
+    ]
+    root = (
+        max(roots, key=lambda el: sum(len(p.get_text()) for p in el.select("p")))
+        if roots
+        else soup.find("main") or soup
+    )
     # Some feeds use bare text and <br> for the story but <p> for promotions.
     # Keep the access checks above on the entire page before scoping to the body.
     body = root.select_one('[itemprop="articleBody"], .articleBody, .article-body')
@@ -124,8 +196,10 @@ def page_text(html, headings=None):
             extra.decompose()
         for br in body.find_all("br"):
             br.replace_with("\n")
-        return body.get_text(" ", strip=False).strip()
-    return "\n".join(p.get_text(" ", strip=True) for p in root.select("p"))
+        page = body.get_text(" ", strip=False).strip()
+    else:
+        page = "\n".join(p.get_text(" ", strip=True) for p in root.select("p"))
+    return choose_story(page, story)
 
 
 def wait_seconds(value):
@@ -165,11 +239,14 @@ class Crawler:
             allow_redirects=False,
             stream=True,
         ) as r:
-            if r.status_code == 429 or "Retry-After" in r.headers:
-                self.next[host] = max(
-                    self.next[host],
-                    time.monotonic() + wait_seconds(r.headers.get("Retry-After")),
-                )
+            wait = (
+                wait_seconds(r.headers.get("Retry-After"))
+                if r.status_code == 429 or "Retry-After" in r.headers
+                else 0
+            )
+            # "Retry-After: 0" on an ordinary redirect asks for no wait at all.
+            if r.status_code == 429 or wait > 0:
+                self.next[host] = max(self.next[host], time.monotonic() + wait)
                 raise ValueError("host_backoff")
             chunks = bytearray()
             for chunk in r.iter_content(65536):
@@ -180,6 +257,22 @@ class Crawler:
             r._content_consumed = True
             return r
 
+    def robots_rules(self, origin):
+        url = origin + "/robots.txt"
+        # RFC 9309: follow redirects of robots.txt, here only to our own hosts.
+        for _ in range(5):
+            resp = self.raw(url, C.DELAY)
+            if resp.status_code not in (301, 302, 303, 307, 308):
+                break
+            url = canonical(urljoin(url, resp.headers["Location"]))
+            if urlsplit(url).hostname not in self.hosts:
+                break
+        if resp.status_code not in (200, 404, 410):
+            raise FetchFailure("robots_unavailable", resp.status_code)
+        rules = RobotFileParser()
+        rules.parse(resp.text.splitlines() if resp.status_code == 200 else [])
+        return rules
+
     def get(self, url, **kwargs):
         for _ in range(4):
             url = canonical(url)
@@ -188,12 +281,7 @@ class Crawler:
                 raise ValueError("blocked")
             origin = p.scheme + "://" + p.netloc
             if origin not in self.robots:
-                resp = self.raw(origin + "/robots.txt", C.DELAY)
-                if resp.status_code not in (200, 404, 410):
-                    raise FetchFailure("robots_unavailable", resp.status_code)
-                rules = RobotFileParser()
-                rules.parse(resp.text.splitlines() if resp.status_code == 200 else [])
-                self.robots[origin] = rules
+                self.robots[origin] = self.robots_rules(origin)
             rules = self.robots[origin]
             if not rules.can_fetch(self.agent, url):
                 raise ValueError("robots_denied")
