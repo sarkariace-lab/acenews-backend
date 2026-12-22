@@ -4943,10 +4943,10 @@ def main():
             48 - age_hours
         )
 
+        # What an aspirant needs most comes first. The rest only breaks ties.
         return (
-            source_score
-            + category_score
-            + recency_score
+            article.get("exam_relevance_score", 0),
+            source_score + category_score + recency_score,
         )
 
     processed_articles.sort(
