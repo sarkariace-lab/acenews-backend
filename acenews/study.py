@@ -71,7 +71,8 @@ the mechanism step by step, then the consequences and a limitation. Explain unfa
 What_happened: 25-45 words pinning down the precise change, who and when.
 Background: 35-65 words on relevant history, institutions or context. Why_it_matters: 30-55 words
 connecting the report to a practical consequence. Exam_relevance: 35-60 words teaching a specific testable
-concept and a plausible trap, not advice to memorise. Each section should answer a DIFFERENT question.
+concept and a plausible trap, not advice to memorise. Name no Article, Section, year or figure there that the
+references do not print, however well known. Each section should answer a DIFFERENT question.
 Evidence: exactly 3 distinct concrete facts. Identify the study or institution and date where applicable.
 Cite each with a zero-based integer source from references. At least one must cite 0 and at least
 one MUST cite a different document. State a useful independent finding from that document in the
@@ -95,7 +96,8 @@ Use a new sentence-case title under 85 characters and a distinct story_title und
 Write a 40–50 word brief, 3–5 body paragraphs of at least 25 words each (at least min_body_words words in total, obey max_body_words) explaining a concrete example,
 mechanism, significance and limits. Write separate sections for what_happened (25–45 words),
 background (35–60 words), why_it_matters (30–50 words) and exam_relevance (35–60 words).
-Explain a specific exam concept. Use exactly three evidence facts with source 0 for EACH.
+Explain a specific exam concept. Name no Article, Section, year or figure that reference 0 does not print,
+however well known. Use exactly three evidence facts with source 0 for EACH.
 Write three distinct revision questions ending with ? and concise explanatory answers.
 Give each answer at least five words. Test a concept, an application and a misconception.
 Avoid repeating any evidence sentence, other answer or paragraph. Use fresh wording throughout.
@@ -529,15 +531,7 @@ def english_problems(a, refs, guard, plan=None):
         )
         if set(indices) != {0, plan["context_source"]}:
             yield "key_facts", "references", "Cite only the original and the chosen context_source."
-    # Feed timestamps include a clock and time zone, neither establishes a claim.
-    cited = [
-        ref["label"]
-        + "\n"
-        + (ref["date"].split("T")[0] if i else "")
-        + "\n"
-        + dates.evidence(ref)
-        for i, ref in enumerate(refs)
-    ]
+    cited = repairs.cited(refs)
     combined = "\n".join(cited[i] for i in set(indices))
     warnings = []
     if plan and "required" in plan:
@@ -569,7 +563,7 @@ def english_problems(a, refs, guard, plan=None):
                 warnings.append(
                     "name_soft " + F.finding("name_soft", "article", name, found, False)
                 )
-        maximum = int(plan.get("primary_words", len(refs[0]["text"].split())) * 0.75)
+        maximum = repairs.longest_body(refs, plan)
         if len(en["content"].split()) > maximum:
             yield "content", "body_ratio", f"Body must be at most {maximum} words for this source."
     for key, value in [("story_title", a["story_title"]), *en.items()]:
@@ -589,7 +583,7 @@ def english_problems(a, refs, guard, plan=None):
                     detail = F.finding(
                         "unsupported_value", key, expected, item.raw, True
                     )
-                    yield key, "unsupported_value", f"Item {i+1} {detail}. Verify the relationship against the evidence."
+                    yield key, "unsupported_value", f"Item {i+1} {detail}. The cited references do not give {item.raw} here. Correct it from them or write the point without it."
                 elif (
                     isinstance(item.value, F.Quantity)
                     and not item.value.currency
@@ -659,10 +653,12 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
                 "sentences completely. Use plain sentence case. Put exact details in the right "
                 "places with the provided markers and avoid boilerplate and direct quotations."
             )
-        if faults and all(r == "unsupported_value" for _, r, _ in faults):
-            if not repairs.targeted(gen, edit, refs, plan, set(schema["properties"])):
-                break
-        else:
+        # One wrong figure with one possible original needs only its sentence rewritten.
+        if not (
+            faults
+            and all(r == "unsupported_value" for _, r, _ in faults)
+            and repairs.targeted(gen, edit, refs, plan, set(schema["properties"]))
+        ):
             options = {"title", "story_title"} & set(schema["properties"])
             asked = edu.obj({**schema["properties"], **HEADLINES}) if options else schema
             output = gen.ask(
@@ -676,7 +672,7 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
                     source_plan=plan,
                     omitted_by_draft=precision.omissions(plan, draft),
                     min_body_words=C.MIN_BODY_WORDS,
-                    max_body_words=min(260, int(plan["primary_words"] * 0.75)),
+                    max_body_words=min(260, repairs.longest_body(refs, plan)),
                     topic=row["title"],
                     previous=previous,
                     problems=problems,
@@ -691,6 +687,9 @@ def edit_article(gen, row, draft, refs, guard, score, topic, previous, feedback,
             alternatives = output.get("headline_options") or []
         edit = Q.clean_fields(precision.restore(edit, plan, refs))
         repairs.auto_fix(edit, refs, plan)
+        repairs.drop_inventions(edit, refs, plan)
+        # Leave a big cut to the editor first.
+        repairs.fit_body(edit, refs, plan, 1.0 if attempt else 0.25)
         choose_headlines(edit, alternatives, guard, row["title"] + "\n" + refs[0]["text"])
         row["_last_edit"] = edit
         article = build(row, edit, refs, score, topic)

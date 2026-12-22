@@ -224,7 +224,8 @@ def test_news_uses_only_notes_then_translation_then_audit():
     [
         dict(edit=dict(EDIT, paragraphs=[LEDE])),
         dict(edit=dict(EDIT, title=TITLE + " under budget scheme")),
-        dict(edit=dict(EDIT, brief="New figure 900. " + EDIT["brief"])),
+        # The only sentence of its section, so it cannot simply be left out.
+        dict(edit=dict(EDIT, what_happened=EDIT["what_happened"].replace("the council", "900 councils"))),
         dict(edit=dict(EDIT, brief="One very short sentence.")),
         dict(edit=dict(EDIT, background="")),
         dict(edit=dict(EDIT, why_it_matters="")),
@@ -512,7 +513,13 @@ def test_only_used_research_is_visible_and_indices_are_remapped():
     assert audit_call(g.ask).args[1]["references"][1] is None
     assert len(p["research"]) == 2
     assert all(r["text"] not in str(a) + str(p) for r in extra)
+    # A figure from research the article does not cite never appears in it.
+    background = edit["background"]
     edit["background"] += " The project included 315 laboratories."
+    _, a, _ = run(edit=edit, extra=extra)
+    assert a["status"] == "published" and a["background"] == background
+    assert "315" not in str(a)
+    edit["evidence"][2]["fact"] = "The project included 315 laboratories with monthly reports."
     gen, held, _ = run(edit=edit, extra=extra)
     assert held["status"] == "held" and gen.stats["unsupported_number"]
 

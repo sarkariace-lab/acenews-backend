@@ -2,14 +2,33 @@
 
 import re
 import education as edu
-from . import dates, facts as F
+from . import config as C, dates, editor as E, facts as F, quality as Q
+
+# The fewest words a section can have, as study.section_problems demands.
+SHORTEST = dict(
+    paragraphs=25, brief=36, what_happened=16, background=24, why_it_matters=18, exam_relevance=22
+)
+_ABBREVIATION = re.compile(
+    r"(?:^|[\s(])(?:Mr|Mrs|Ms|Dr|St|Lt|Gen|Col|Maj|Capt|Brig|Adm|Prof|Sr|Jr|Nos?|Art|Sec|Vol|Rs|Co|Ltd|Inc|Corp"
+    r"|vs|etc|e\.g|i\.e|a\.m|p\.m|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.$"
+)
+
+
+def cited(refs):
+    """What each reference can support. A second source also gives its own date, but
+    the feed timestamp of the report has a clock and time zone and proves nothing."""
+    return [
+        "\n".join(
+            [ref.get("label") or "", (ref.get("date") or "").split("T")[0] if i else "", dates.evidence(ref)]
+        )
+        for i, ref in enumerate(refs)
+    ]
 
 
 def fields(edit, refs, plan):
-    source = (
-        plan.get("title", "")
-        + "\n"
-        + "\n".join(dates.evidence(refs[i]) for i in sorted({0, plan["context_source"]}))
+    given = cited(refs)
+    source = "\n".join(
+        [plan.get("title", ""), *(given[i] for i in sorted({0, plan["context_source"]}))]
     )
     for field, value in edit.items():
         if isinstance(value, str):
@@ -25,7 +44,7 @@ def fields(edit, refs, plan):
                                 idx = item.get("source")
                                 if type(idx) is not int or not 0 <= idx < len(refs):
                                     continue
-                                yield field, item, k, dates.evidence(refs[idx])
+                                yield field, item, k, given[idx]
                             else:
                                 yield field, item, k, source
 
@@ -99,11 +118,99 @@ def auto_fix(edit, refs, plan):
         print("AUTO_FIX", field, "expected", expected.raw, "found", v.raw)
 
 
+def sentences(text):
+    """The sentences of a paragraph. "Lt. Gen. Rao met her on Dec. 5." is one."""
+    out = []
+    for part in Q.BOUNDARY.split(text.strip()):
+        if out and _ABBREVIATION.search(out[-1]):
+            out[-1] += " " + part
+        else:
+            out.append(part)
+    return out
+
+
+def _length(parts):
+    return len(" ".join(parts).split())
+
+
+def longest_body(refs, plan):
+    """A body of at most 75% of the report's words explains it instead of copying it."""
+    return int(plan.get("primary_words", len(refs[0]["text"].split())) * 0.75)
+
+
+def _gives(detail, text):
+    return F.contains(detail, text) or F.named(detail, text)
+
+
+def _correctable(text, value, options):
+    """A wrong amount with one possible original. Article 124 is no slip for the only
+    number of the report: correcting it would invent an Article."""
+    return len(options) == 1 and not F.in_name(text, value)
+
+
+def drop_inventions(edit, refs, plan):
+    """Take out a sentence whose figure is in no reference, if the section can do
+    without it. A figure with one possible original is left for a correction."""
+    found = [
+        (field, obj, k, v)
+        for field, obj, k, _, v, options, _ in repairs(edit, refs, plan)
+        if field in SHORTEST and not _correctable(obj[k], v, options)
+    ]
+    for field, obj, k, v in found:
+        parts = sentences(obj[k])
+        keep = [s for s in parts if all(span.value != v.value for span in F.spans(s))]
+        if len(keep) < len(parts) and _length(keep) >= SHORTEST[field]:
+            obj[k] = " ".join(keep)
+            print("DROPPED SENTENCE", field, "with", v.raw)
+
+
+def fit_body(edit, refs, plan, share=1.0):
+    """Shorten a body that is too long for its report, from the end and sentence by
+    sentence. Every paragraph keeps its opening and no required detail is lost. Does
+    nothing if that is not enough or more than this share of the body would go."""
+    body = edit.get("paragraphs")
+    if not isinstance(body, list) or not all(isinstance(p, str) for p in body):
+        return
+    limit = longest_body(refs, plan)
+    parts = [sentences(p) for p in body]
+    words = sum(map(_length, parts))
+    if words <= limit or words - limit > share * words:
+        return
+    context = plan.get("context_detail")
+    details = [v for v in [*plan.get("required", []), *plan["names"]] if v and v != context]
+    others = [v for key, value in edit.items() if key != "paragraphs" for v in E.strings(value)]
+    while words > limit:
+        choices = []
+        for i, paragraph in enumerate(parts):
+            for j in range(1, len(paragraph)):
+                rest = paragraph[:j] + paragraph[j + 1 :]
+                if _length(rest) < SHORTEST["paragraphs"]:
+                    continue
+                remaining = "\n".join(" ".join(rest if n == i else p) for n, p in enumerate(parts))
+                everywhere = "\n".join([*others, remaining])
+                lost = any(
+                    _gives(v, paragraph[j]) and not _gives(v, everywhere) for v in details
+                ) or (
+                    context
+                    and _gives(context, paragraph[j])
+                    and not _gives(context, f"{edit.get('background')}\n{remaining}")
+                )
+                if not lost:
+                    choices.append((_length(paragraph), j, i))
+        if not choices:
+            return
+        _, j, i = max(choices)
+        words -= len(parts[i].pop(j).split())
+    if words >= C.MIN_BODY_WORDS:
+        edit["paragraphs"] = [" ".join(p) for p in parts]
+        print("SHORTENED BODY to", words, "words, limit", limit)
+
+
 def targeted(gen, edit, refs, plan, failed):
     for field, obj, k, source, v, options, _ in repairs(edit, refs, plan):
         if field not in failed:
             continue
-        if len(options) != 1:
+        if not _correctable(obj[k], v, options):
             return False
         expected = options[0]
         current = F.clean(obj[k])

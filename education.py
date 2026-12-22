@@ -94,7 +94,9 @@ def validate_pair(en, hi, path, devanagari=True):
         return
     require(text(hi), f'{path}: missing Hindi')
     if devanagari: require(bool(re.search('[\u0900-\u097f]', hi)), f'{path}: no Devanagari')
-    require(F.parallel(en,hi), f'{path}: preserve numeric tokens and counts exactly: {dict(numbers(en))}')
+    lost, added = F.differences(en, hi)
+    require(not lost and not added, f'{path}: numbers and dates must match the English. Missing in Hindi: {", ".join(lost) or "none"}. '
+                                    f'Not in the English or said too often: {", ".join(added) or "none"}')
     missing = sorted(a for a in protected_acronyms(en) if not acronym_in(a, hi))
     require(not missing, f'{path}: preserve these acronyms verbatim: {missing}')
 

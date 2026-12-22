@@ -610,19 +610,59 @@ def _mentions(n, text):
     return re.search(rf"(?<!{edge})(?:{pattern})(?!{edge})", text, re.I) is not None
 
 
-def parallel(en, hi):
+# A number that only names something: HTT-40, Agni-5, चंद्रयान-3, Article 124.
+_NAME_NUMBER = re.compile(
+    r"(?:[^\W\d_][\u0900-\u0963]*[-‐‑–]"
+    r"|\b(?:articles?|sections?|schedule|rule|clause|chapter|resolution|highway|phase|stage|level|category|tier)\s+)$",
+    re.I,
+)
+
+
+def in_name(text, s):
+    """True for the 40 of HTT-40 and the 124 of Article 124, which count nothing."""
+    return (
+        isinstance(s.value, Quantity)
+        and not s.value.unit
+        and not s.value.currency
+        and bool(_NAME_NUMBER.search(clean(text)[max(0, s.start - 16) : s.start]))
+    )
+
+
+def differences(en, hi):
+    """The values Hindi lost and the values it added, both as printed.
+
+    A name may be said again or replaced by "it", so HTT-40 needs to be there
+    once and not equally often. Every other value must occur equally often."""
+    found = spans(hi)
+    named = [s.value for s in spans(en) if in_name(en, s)]
     # number() treats a bare small number *word* as a determiner but always parses
     # a digit, so "3 reasons" and "तीन कारण" yield different spans. Accept a bare
     # count when the other side states the same value as a digit or a word.
-    remaining = [s.value for s in spans(hi)]
+    remaining = list(found)
+    lost = []
     for item in sorted(spans(en), key=lambda s: len(s.raw), reverse=True):
-        match = next((v for v in remaining if same(item.value, v, False)), None)
-        if match is None:
-            if _small(item.value) and _mentions(int(item.value.value), hi):
-                continue
-            return False
-        remaining.remove(match)
-    return all(_small(v) and _mentions(int(v.value), en) for v in remaining)
+        match = next((s for s in remaining if same(item.value, s.value, False)), None)
+        if match is not None:
+            remaining.remove(match)
+        elif not (
+            (_small(item.value) and _mentions(int(item.value.value), hi))
+            or (
+                item.value in named
+                and any(same(item.value, s.value, False) for s in found)
+            )
+        ):
+            lost.append(item.raw)
+    added = [
+        s.raw
+        for s in remaining
+        if not (_small(s.value) and _mentions(int(s.value.value), en))
+        and not any(same(v, s.value, False) for v in named)
+    ]
+    return lost, added
+
+
+def parallel(en, hi):
+    return not any(differences(en, hi))
 
 
 def canon(text):
@@ -939,6 +979,31 @@ _WORDS = {
     "island": "द्वीप आइलैंड", "islands": "द्वीप आइलैंड", "lake": "झील", "valley": "घाटी वैली",
     "desert": "मरुस्थल रेगिस्तान", "peninsula": "प्रायद्वीप", "canal": "नहर", "forest": "वन जंगल",
     "national": "राष्ट्रीय नेशनल", "park": "उद्यान पार्क", "reserve": "अभयारण्य रिजर्व", "tiger": "बाघ टाइगर",
+    # Offices, laws, schemes and companies.
+    "ltd": "लिमिटेड", "limited": "लिमिटेड", "corp": "कॉर्प निगम", "corporation": "निगम कॉर्पोरेशन",
+    "company": "कंपनी", "authority": "प्राधिकरण अथॉरिटी", "commission": "आयोग", "committee": "समिति",
+    "council": "परिषद काउंसिल", "board": "बोर्ड मंडल", "agency": "एजेंसी", "organisation": "संगठन",
+    "organization": "संगठन", "institute": "संस्थान", "university": "विश्वविद्यालय यूनिवर्सिटी",
+    "department": "विभाग", "ministry": "मंत्रालय", "government": "सरकार", "parliament": "संसद सांसद",
+    "members": "सदस्य सांसद", "assembly": "सभा", "supreme": "सर्वोच्च उच्चतम सुप्रीम", "court": "न्यायालय अदालत कोर्ट",
+    "election": "निर्वाचन चुनाव", "electoral": "निर्वाचन चुनाव", "air": "वायु एयर", "force": "सेना बल फोर्स",
+    "army": "सेना आर्मी", "navy": "नौसेना", "naval": "नौसेना नौसैनिक", "police": "पुलिस", "border": "सीमा",
+    "security": "सुरक्षा", "act": "अधिनियम कानून एक्ट", "bill": "विधेयक बिल", "bills": "विधेयक", "code": "संहिता कोड",
+    "ordinance": "अध्यादेश", "order": "आदेश ऑर्डर", "amendment": "संशोधन", "constitution": "संविधान",
+    "constitutional": "संवैधानिक संविधान", "provision": "प्रावधान", "provisions": "प्रावधान", "special": "विशेष स्पेशल",
+    "treaty": "संधि", "agreement": "समझौत", "convention": "सम्मेलन अभिसमय कन्वेंशन", "conference": "सम्मेलन",
+    "summit": "शिखर", "scheme": "योजना", "plan": "योजना", "programme": "कार्यक्रम", "program": "कार्यक्रम",
+    "project": "परियोजना प्रोजेक्ट", "policy": "नीति", "fund": "कोष निधि फंड", "index": "सूचकांक इंडेक्स",
+    "survey": "सर्वेक्षण सर्वे", "census": "जनगणना", "award": "पुरस्कार", "awards": "पुरस्कार", "prize": "पुरस्कार",
+    "games": "खेल गेम्स", "sports": "खेल स्पोर्ट्स", "cup": "कप", "day": "दिवस", "overseas": "प्रवासी विदेशी ओवरसीज",
+    "citizen": "नागरिक सिटीजन", "citizens": "नागरिक सिटीजन", "citizenship": "नागरिकता", "foreigners": "विदेशी विदेशियों",
+    "immigration": "आव्रजन आप्रवास इमिग्रेशन", "goods": "वस्तु माल गुड्स", "tax": "कर टैक्स", "trade": "व्यापार ट्रेड",
+    "economic": "आर्थिक इकोनॉमिक", "development": "विकास डेवलपमेंट", "governance": "शासन गवर्नेंस", "education": "शिक्षा",
+    "health": "स्वास्थ्य हेल्थ", "research": "अनुसंधान शोध रिसर्च", "science": "विज्ञान साइंस", "energy": "ऊर्जा एनर्जी",
+    "atomic": "परमाणु", "water": "जल", "food": "खाद्य", "labour": "श्रम", "social": "सामाजिक", "human": "मानव",
+    "rights": "अधिकार", "rural": "ग्रामीण", "urban": "शहरी", "employment": "रोजगार", "insurance": "बीमा",
+    "party": "पार्टी दल", "republic": "गणराज्य गणतंत्र", "democratic": "लोकतांत्रिक डेमोक्रेटिक", "united": "संयुक्त यूनाइटेड",
+    "nations": "राष्ट्र", "international": "अंतर्राष्ट्रीय अंतरराष्ट्रीय अन्तर्राष्ट्रीय इंटरनेशनल", "monetary": "मुद्रा",
 }
 _WORDS = {k: tuple(v.split()) for k, v in _WORDS.items()}
 _HI = dict(
