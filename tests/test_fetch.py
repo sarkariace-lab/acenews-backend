@@ -77,7 +77,7 @@ def test_declared_text_replaces_a_page_without_paragraphs():
 def test_declared_text_wins_over_a_page_that_buries_the_story():
     noise = "".join(f"<p>Trending item number {i} with many words that say nothing about the ruling at all.</p>" for i in range(40))
     page = "".join(f"<p>{p}</p>" for p in STORY) + noise
-    assert page_text(declared(" ".join(STORY), page)) == " ".join(STORY)
+    assert page_text(declared(" ".join(STORY), page)) == "\n".join(STORY)
     # An excerpt that stops in the middle of a sentence never replaces the page.
     cut = " ".join(STORY)[:-30]
     assert "Trending item" in page_text(declared(cut, page))
@@ -86,6 +86,40 @@ def test_declared_text_wins_over_a_page_that_buries_the_story():
 def test_page_paragraphs_are_kept_when_they_hold_the_declared_text():
     page = "".join(f"<p>{p}</p>" for p in STORY)
     assert page_text(declared(" ".join(STORY), page)) == "\n".join(STORY)
+
+
+def test_share_prices_and_login_windows_are_not_the_story():
+    page = (
+        "<p>-446.26</p><p>+\xa0304.00</p>"
+        + "".join(f"<p>{p}</p>" for p in STORY)
+        + "<p>Published on December 22, 2026</p>"
+        + "<p>Oops! Looks like you have exceeded the limit to bookmark the image. Remove some.</p>"
+    )
+    assert page_text(declared(" ".join(STORY), page)) == "\n".join(STORY)
+    # Without a declared story the bare figures still go.
+    assert not page_text(f"<main>{page}</main>").startswith("-446")
+
+
+def test_reader_comments_and_later_stories_are_cut():
+    long = " ".join(STORY * 2)
+    page = (
+        f"<article><p>{long}</p><p>The hearing resumes in January. (Edited by Asha Rao)</p>"
+        "<p>Another report about something else follows here on the page.</p>"
+        '<div id="comments"><p>All leaders must read this, great news!</p></div></article>'
+    )
+    text = page_text(page)
+    assert text.endswith("(Edited by Asha Rao)") and "All leaders" not in text
+
+
+def test_headlines_after_the_story_are_dropped():
+    page = "".join(f"<p>{p}</p>" for p in STORY) + "<p>Water Defies Expectations</p><p>A New Approach to Therapy</p>"
+    assert page_text(f"<main>{page}</main>") == "\n".join(STORY)
+
+
+def test_empty_article_wrapper_does_not_hide_the_story():
+    body = "".join(f"<p>{p}</p>" for p in STORY)
+    html = f'<main><div><p>Share</p>{body}</div><article class="node"></article></main>'
+    assert STORY[0] in page_text(html) and STORY[2] in page_text(html)
 
 
 def test_free_page_may_advertise_the_paid_tier_in_its_menu():

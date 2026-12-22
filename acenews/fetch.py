@@ -130,25 +130,52 @@ def declared_story(soup):
     return best.strip()
 
 
+def _shingles(text):
+    words = re.findall(r"\w+", text.casefold())
+    return {tuple(words[i : i + 5]) for i in range(len(words) - 4)}
+
+
 def choose_story(page, story):
-    """Prefer the page's paragraphs, which keep line breaks. Take the declared
-    text when the markup held something else (an author's biography) or the
-    story buried in everything around it."""
-
-    def shingles(text):
-        words = re.findall(r"\w+", text.casefold())
-        return {tuple(words[i : i + 5]) for i in range(len(words) - 4)}
-
-    wanted = shingles(story)
+    """Keep the page's paragraphs, with their line breaks, that belong to the story the
+    publisher declares. What else the markup held (share prices, a login window, the
+    author's biography, other stories) goes. Without them the declared text itself is used."""
+    wanted = _shingles(story)
     if len(story.split()) < 60 or not wanted:
         return page
-    if len(wanted & shingles(page)) < 0.6 * len(wanted):
+    flat = " ".join(re.findall(r"\w+", story.casefold()))
+    own, found = [], set()
+    for line in page.split("\n"):
+        grams = _shingles(line)
+        if grams:
+            if len(grams & wanted) >= 0.5 * len(grams):
+                own.append(line)
+                found |= grams & wanted
+        elif (words := " ".join(re.findall(r"\w+", line.casefold()))) and words in flat:
+            own.append(line)
+    if len(found) < 0.6 * len(wanted):
         return story
     # A declared text that stops mid-sentence is only an excerpt.
     complete = re.search(r"[.!?।\"'”’)\]]\s*$", story)
-    if complete and len(page.split()) > 1.6 * len(story.split()):
-        return story
-    return page
+    return "\n".join(own) if complete or len(found) >= 0.9 * len(_shingles(page)) else page
+
+
+# The editor's credit closes a story. Reader comments and other stories follow it.
+CREDIT = re.compile(r"\(\s*(?:edited by|with inputs? from)\b[^()]{2,90}\)\s*$", re.I)
+
+
+def end_of_story(page):
+    """Cut what follows the story and lines without a word in them."""
+    lines = [line for line in page.split("\n") if re.search(r"[^\W\d_]", line)]
+    count = 0
+    for i, line in enumerate(lines):
+        count += len(line.split())
+        if count >= 100 and CREDIT.search(line):
+            lines = lines[: i + 1]
+            break
+    # Headlines of other stories, which end without a full stop.
+    while len(lines) > 3 and not re.search(r"[.!?।:;\"'”’)\]…]\s*$", lines[-1]):
+        lines.pop()
+    return "\n".join(lines)
 
 
 def page_text(html, headings=None):
@@ -173,7 +200,8 @@ def page_text(html, headings=None):
         raise Restricted("subscription")
     story = declared_story(soup)
     for el in soup.select(
-        "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button, .byline, .author-bio, .timeline, .sidebar, .related-links, .price-widget, .disclaimer, .related, [data-component=byline-block]"
+        "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button, .byline, .author-bio, .timeline, .sidebar, .related-links, .price-widget, .disclaimer, .related, [data-component=byline-block],"
+        "#comments, .comments, .comments-box, .comments-chat, .comment-list, .commentlist, .comment-respond, #disqus_thread"
     ):
         el.decompose()
     roots = [
@@ -181,11 +209,14 @@ def page_text(html, headings=None):
         for el in soup.select("article")
         if not CARD.search(" ".join(el.get("class") or []))
     ]
-    root = (
-        max(roots, key=lambda el: sum(len(p.get_text()) for p in el.select("p")))
-        if roots
-        else soup.find("main") or soup
-    )
+
+    def size(el):
+        return sum(len(p.get_text().split()) for p in el.select("p"))
+
+    root = max(roots, key=size, default=None)
+    if root is None or size(root) < 60:
+        # An empty or tiny <article> is a wrapper or a card. The story is around it.
+        root = max(filter(None, [root, soup.find("main"), soup]), key=size)
     # Some feeds use bare text and <br> for the story but <p> for promotions.
     # Keep the access checks above on the entire page before scoping to the body.
     body = root.select_one('[itemprop="articleBody"], .articleBody, .article-body')
@@ -199,7 +230,7 @@ def page_text(html, headings=None):
         page = body.get_text(" ", strip=False).strip()
     else:
         page = "\n".join(p.get_text(" ", strip=True) for p in root.select("p"))
-    return choose_story(page, story)
+    return end_of_story(choose_story(page, story))
 
 
 BLOCKS = ["p", "div", "li", "blockquote", "tr", "h1", "h2", "h3", "h4", "h5", "h6"]
