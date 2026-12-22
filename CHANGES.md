@@ -1,5 +1,15 @@
 # AceNews publishing and media changes
 
+## Exam-first selection
+
+- The feed list covers PIB, Akashvani News and DD News, more sections of The Hindu, Indian Express and BusinessLine, and further open outlets. One outlet may have several feeds. Akashvani and DD News carry the whole story in the feed, so their pages are not fetched. PIB refuses crawlers in robots.txt and The Hindu's reports are behind its subscription. Neither is worked around. Their events are written from open outlets.
+- acenews/desk.py replaces the keyword ranking. Gemini rates every headline for government exams, reports of one event are joined, and the best events are then compared with each other. The keyword rules only order the day when Gemini is out of reach. A headline from a closed page still counts as a sign that the event matters.
+- Each event has one queue row with its open reports. A report that is closed or too short is replaced by the next one before any model call. An important event whose first draft is rejected gets one more try from another outlet.
+- The page reader keeps the paragraphs that belong to the story the publisher declares in its page data. Share prices, login windows, reader comments and other stories no longer reach the writer.
+- Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the exam desk.
+- The Hindi checks accept ordinary spellings of names, dates, amounts and units. A changed figure still blocks the article.
+- The run summary shows the desk's counts. The log lists every chosen event with its value and the reports joined to it.
+
 ## After run 118
 
 - The newsroom now cleans both references before extracting facts. It removes bylines, disclosures, related links, calendars, market widgets and reading controls. The article plan keeps at most eight required values and names through every edit and replay. The shared English and Hindi parser handles equivalent monetary amounts, units, number words, ranges and partial dates. Unsupported values and coverage below 60% still block publication. Headline rewording, name case and absent currency labels receive separate treatment. See EDUCATION.md for the full policy.
