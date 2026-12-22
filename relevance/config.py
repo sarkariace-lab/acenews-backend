@@ -30,6 +30,29 @@ CATEGORY_LABELS = {
     "local_crime_entertainment": "Local / Crime / Entertainment",
 }
 
+CATEGORIES = list(TYPE_POINTS)
+PROMPT_VERSION = "relevance-v1"
+
+# Relevance job (section 7). Limits keep each Qwen prompt inside llama-server's 4096-token context.
+ARTICLE_WORDS = 700          # English article words shown to Qwen
+HINDI_WORDS = 450            # Hindi words shown to Qwen (more tokens per word)
+QUESTION_WORDS = 120         # per question in the verify prompt
+MAX_TERMS = 8                # asked from Qwen
+MAX_CONCEPTS = 4
+DENSE_TOP = 30               # article vector
+TERM_TOP = 10                # per term vector
+BM25_TOP = 20                # title + terms
+HIT_CAP = 60                 # clusters naming a term, alias or concept
+RERANK_POOL = 40             # candidates scored by the reranker (the slow step)
+RERANK_KEEP = 8              # sent to Qwen for verification
+RERANK_MIN = 0.05            # below this a candidate is not worth a verdict
+TOPIC_MIN_SCORE = 0.3        # candidates that vote for the article's topic
+GENERIC_SHARE = 0.05         # a name found in more PYQs than this share is too generic to show
+GENERIC_MIN = 5
+SHOW_TERMS = 6
+SHOW_MATCHES = 8
+SHOW_PRACTICE = 10
+
 # Score (section 8).
 EVIDENCE_MAX = 60
 EVIDENCE_SCALE = 22

@@ -1,0 +1,91 @@
+name: AceNews exam relevance
+
+# Runs after the news workflow and drains any backlog. It only reads articles and writes
+# the relevance collections, so news publishing never depends on it.
+on:
+  workflow_run:
+    workflows: ["AceNews Daily Current Affairs"]
+    types: [completed]
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      max_articles:
+        description: "Articles to analyse in this run"
+        type: choice
+        default: "10"
+        options: ["1", "5", "10", "20"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acenews-relevance
+  cancel-in-progress: false
+
+jobs:
+  relevance:
+    # Only after real news runs (schedule or manual), never after push or pull request runs.
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event))
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      PYTHONUNBUFFERED: "1"
+      ACENEWS_CPU_THREADS: "4"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HUB_CACHE: ${{ github.workspace }}/.models/hub
+      HF_HUB_DOWNLOAD_TIMEOUT: "180"
+      ACENEWS_LLAMA_BIN: .models/llama
+      RELEVANCE_RUN_SECONDS: "10800"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # Private PYQ data: read-only deploy key, never cached, never uploaded, never logged.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: sarkariace-lab/exam-data
+          ssh-key: ${{ secrets.DATA_DEPLOY_KEY }}
+          path: data
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            relevance/requirements.txt
+      - run: python -m pip install -r requirements.txt -r relevance/requirements.txt
+
+      # Models only (Qwen GGUF, BGE-M3, reranker, llama.cpp). The data checkout is not in this path.
+      - name: Restore models
+        id: models
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .models
+          key: relevance-models-b13494-91cad51170dc346986eccefdc2dd33a9da36ead9-5617a9f61b028005a4858fdac845db406aefb181-6f5ff65298512715a1e669753bc754d2bc8f367b
+      - name: Download and verify models
+        run: |
+          if ! test -x .models/llama/llama-server; then
+            mkdir -p .models/llama
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/llama.tgz" https://github.com/ggml-org/llama.cpp/releases/download/b13494/llama-b13494-bin-ubuntu-x64.tar.gz
+            echo "915b07b75f909bde5609a7632738b19c3beff3f802b0af9cf014d39669248cb1  $RUNNER_TEMP/llama.tgz" | sha256sum -c -
+            tar xzf "$RUNNER_TEMP/llama.tgz" -C .models/llama --strip-components=1
+          fi
+          .models/llama/llama-server --version
+          python -m relevance.run --prefetch
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: steps.models.outputs.cache-hit != 'true'
+        with:
+          path: .models
+          key: ${{ steps.models.outputs.cache-primary-key }}
+
+      - name: Analyse pending articles
+        env:
+          HF_HUB_OFFLINE: "1"
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: python -m relevance.run --index data/index --max-articles "${{ inputs.max_articles || '10' }}"

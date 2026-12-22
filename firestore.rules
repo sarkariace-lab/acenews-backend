@@ -15,6 +15,32 @@ service cloud.firestore {
         allow write: if false;
       }
     }
+    // Exam relevance (RELEVANCE_PLAN.md section 10). The relevance job writes with the
+    // Admin SDK, which bypasses these rules. premium_until is a custom claim (ms epoch).
+    function isPremium() {
+      return request.auth != null
+          && request.auth.token.premium_until is number
+          && request.time.toMillis() < request.auth.token.premium_until;
+    }
+    match /exam_analysis/{id} {
+      allow read: if isPremium();
+      allow write: if false;
+    }
+    match /concepts/{id} {
+      allow read: if isPremium();
+      allow write: if false;
+    }
+    match /match_reports/{id} {
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.keys().hasOnly(['article_id', 'cluster_id', 'uid', 'created_at'])
+                    && request.resource.data.article_id is string
+                    && request.resource.data.article_id.size() <= 64
+                    && request.resource.data.cluster_id is string
+                    && request.resource.data.cluster_id.size() <= 64
+                    && request.resource.data.created_at == request.time;
+      allow read, update, delete: if false;
+    }
     match /{document=**} {
       allow read, write: if false;
     }

@@ -146,20 +146,32 @@ def topic_stats(clusters, today=None):
 
 # ---------------------------------------------------------------- vectors
 
+def snapshot(repo, revision, files, weights, sha256):
+    """Download a pinned model revision once (then use the cache) and check its weights."""
+    from pathlib import Path
+    from huggingface_hub import snapshot_download
+
+    args = dict(repo_id=repo, revision=revision, allow_patterns=files, token=False)
+    try:
+        path = Path(snapshot_download(**args, local_files_only=True))
+        if not all((path / f).is_file() for f in files):
+            raise FileNotFoundError
+    except OSError:
+        path = Path(snapshot_download(**args, max_workers=2))
+    with (path / weights).open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != sha256:
+            raise RuntimeError(f"model integrity failure: {repo}")
+    return path
+
+
 class Embedder:
     """BGE-M3 dense vectors on CPU. Downloads the pinned revision once and checks its hash."""
 
     def __init__(self):
         import torch
-        from huggingface_hub import snapshot_download
-        from pathlib import Path
         from transformers import AutoModel, AutoTokenizer
 
-        path = Path(snapshot_download(repo_id=MODEL, revision=REVISION,
-                                      allow_patterns=MODEL_FILES, token=False))
-        with (path / "pytorch_model.bin").open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != WEIGHTS_SHA256:
-                raise RuntimeError("embedding model integrity failure")
+        path = snapshot(MODEL, REVISION, MODEL_FILES, "pytorch_model.bin", WEIGHTS_SHA256)
         self.torch = torch
         self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
         self.model = AutoModel.from_pretrained(path, local_files_only=True,

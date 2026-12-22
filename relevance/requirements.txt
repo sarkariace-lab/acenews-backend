@@ -7,3 +7,5 @@ huggingface-hub==0.36.2
 tokenizers==0.21.4
 sentencepiece==0.2.0
 numpy==1.26.4
+# Relevance job only: the int8 ONNX reranker.
+onnxruntime==1.32.0
