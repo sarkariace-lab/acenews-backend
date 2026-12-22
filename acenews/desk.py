@@ -226,6 +226,9 @@ def rate(gen, rows):
     return read
 
 
+YEAR = re.compile(r"(?:19|20)\d\d|fy\d\d")
+
+
 def _stem(word):
     for end in ("ing", "ed", "es", "s"):
         if word.endswith(end) and len(word) - len(end) >= 4:
@@ -235,10 +238,11 @@ def _stem(word):
 
 
 def _tokens(title):
-    """The words that carry the event: stems, acronyms and figures."""
+    """The words that carry the event: stems, acronyms and figures, but no years."""
     words = {_stem(w) for w in E.norm(title).split() if len(w) > 3 and w not in STOP}
     words |= {w.casefold() for w in E.words(title) if len(w) > 1 and w.isupper()}
-    return words | {n.replace(",", "") for n in re.findall(r"\d[\d,.]*\d", title)}
+    words |= {n.replace(",", "") for n in re.findall(r"\d[\d,.]*\d", title)}
+    return {w for w in words if not YEAR.fullmatch(w)}
 
 
 class Likeness:

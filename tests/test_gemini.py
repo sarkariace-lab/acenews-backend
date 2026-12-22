@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 import current_affairs as news
+import education as edu
 from acenews import budget
 
 OK = {"candidates": []}
@@ -113,3 +114,23 @@ def test_pause_extends_the_article_but_never_the_run(monkeypatch):
     with budget.article(time.monotonic() + 30):
         with pytest.raises(budget.Exhausted):
             budget.pause(45)
+
+
+def test_preferred_models_of_an_outer_block_come_back(gemini):
+    answer, _ = gemini
+    asked = answer(lambda model, n: reply(200))
+    with news.prefer_gemini_models("second"):
+        with news.prefer_gemini_models("first"):
+            news.request_gemini_with_fallback({})
+        news.request_gemini_with_fallback({})
+    news.request_gemini_with_fallback({})
+    assert asked == ["first", "second", "first"]
+
+
+def test_request_sets_the_answer_length_and_the_thinking_level():
+    sent = []
+    done = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "{}"}]}}]}
+    gen = edu.Generator(lambda payload: (sent.append(payload["generationConfig"]) or done, "first"), True, 5)
+    assert gen.ask("Sort", {}, {}, output=60000, thinking="medium") == {} == gen.ask("Write", {}, {})
+    assert sent[0]["maxOutputTokens"] == 60000 and sent[0]["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert sent[1]["maxOutputTokens"] == 12000 and "thinkingConfig" not in sent[1]

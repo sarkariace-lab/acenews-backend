@@ -2679,11 +2679,11 @@ def prefer_gemini_models(*names):
     """Ask these models first inside the block. The larger free models allow only
     a few requests a day, so they suit the few requests that shape the edition."""
     global _preferred_models
-    _preferred_models = names
+    before, _preferred_models = _preferred_models, names
     try:
         yield
     finally:
-        _preferred_models = ()
+        _preferred_models = before
 
 
 def gemini_available():
