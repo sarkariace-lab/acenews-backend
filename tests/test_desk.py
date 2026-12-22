@@ -221,6 +221,18 @@ def test_missing_ratings_are_asked_again_and_then_estimated_by_rules(monkeypatch
     assert counts["read_by_gemini"] == 0 and [r["id"] for r in queue] == ["1"]
 
 
+def test_the_hindu_is_credited_even_when_many_outlets_report_the_event():
+    titles = [f"Parliament passes insurance amendment Bill, version {i} [9{i}]" for i in range(7)]
+    outlets = ("DD News", "Mint", "Deccan Herald", "ThePrint", "LiveLaw", "Economic Times", "The Hindu")
+    rows = [row(i, t, o) for i, (t, o) in enumerate(zip(titles, outlets))]
+    rows[-1]["_outlet_closed"] = True
+    [event], _ = plan(Gemini(groups=[titles]), rows)
+    assert event["source"] != "The Hindu" and len(event["_cluster"]) == 5
+    assert event["_cluster"][0]["label"] in desk.FLAGSHIP
+    assert "The Hindu" in [c["label"] for c in event["_cluster"]]
+    assert all(s["source"] != "The Hindu" for s in event["_siblings"])
+
+
 def test_every_category_reaches_the_comparison(monkeypatch):
     monkeypatch.setattr(desk, "FINAL_LIMIT", 4)
     rows = [row(i, f"{name} Bill passed by Parliament today [9{i}]")

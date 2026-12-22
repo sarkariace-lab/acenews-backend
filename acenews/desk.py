@@ -429,8 +429,10 @@ def event(rows):
         if r["source"] != primary["source"]:
             others.setdefault(r["source"], r)
     others = list(others.values())
+    # The credit names the papers aspirants know first.
     primary["_cluster"] = [
-        dict(label=r["source"], url=r["link"], date=r.get("date", "")) for r in others[:4]
+        dict(label=r["source"], url=r["link"], date=r.get("date", ""))
+        for r in sorted(others, key=lambda r: r["source"] not in FLAGSHIP)[:5]
     ]
     primary["_siblings"] = [r for r in others if not closed(r)][:4]
     primary["_reports"] = [f"{r['source']} | {r['title']}" for r in ranked[1:]][:6]
