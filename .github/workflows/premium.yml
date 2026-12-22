@@ -2,8 +2,8 @@ name: AceNews premium check
 
 # Checks the Play purchases the app hands over in premium_requests, sets the premium_until
 # claim, and re-checks renewals (premium/job.py). Free alternative to a Cloud Function.
-# The Cloudflare Worker in premium/worker starts it right after a purchase; the schedule is
-# the fallback. Logs carry counts only, never tokens or account ids.
+# The Cloudflare Worker in premium/worker starts it right after a purchase and every 5 minutes
+# (GitHub skipped almost every scheduled run here); the schedule below is only a fallback. Logs carry counts only, never tokens or account ids.
 on:
   schedule:
     - cron: "*/5 * * * *"
