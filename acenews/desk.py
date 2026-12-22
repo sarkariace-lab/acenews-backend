@@ -147,9 +147,10 @@ def matched(answer, batch):
     starts = [_start(row["title"]) for row in batch]
     taken = set()
     for item in answer["ratings"]:
-        i, value, start = item["id"], item["value"], _start(str(item["start"]))
+        i, value, start = (item.get(k) for k in ("id", "value", "start"))
         if type(i) is not int or type(value) is not int:
             continue
+        start = _start(str(start))
         i -= 1
         if not (0 <= i < len(batch) and start and starts[i].startswith(start.split()[0])):
             same = [n for n, s in enumerate(starts) if s == start and n not in taken]
@@ -162,33 +163,29 @@ def matched(answer, batch):
 
 
 def judge(gen, prompt, schema, rows, size, describe, store):
-    """Ask about every row in batches. Returns how many got an answer. A failed or
-    incomplete batch is halved once or twice before its rows are left to the rules."""
-    done = 0
-    pending = [rows[i : i + size] for i in range(0, len(rows), size)]
-    while pending:
-        batch = pending.pop(0)
-        if gen.expired() or gen.remaining < 20:
-            break
-        try:
-            answer = gen.ask(
-                prompt,
-                {"headlines": [dict(id=i, **describe(r)) for i, r in enumerate(batch, 1)]},
-                schema,
-            )
-            rated = [row["link"] for row, value, item in matched(answer, batch) if store(row, value, item)]
-        except FAILURES as exc:
-            print("EXAM DESK batch failed", type(exc).__name__, len(batch))
-            if isinstance(exc, edu.Unavailable):
-                break
-            rated = []
-        done += len(rated)
-        rest = [row for row in batch if row["link"] not in rated]
-        if len(rest) > size // 5:
-            half = max(1, len(rest) // 2)
-            if len(rest) < len(batch) or len(batch) > size // 4:
-                pending[:0] = [rest[:half], rest[half:]]
-    return done
+    """Ask about every row in batches. What an answer left out is asked again, twice
+    at most, in shorter lists. Returns how many rows got an answer."""
+    answered = set()
+    for most in (size, (size + 1) // 2, (size + 3) // 4):
+        left = [row for row in rows if row["link"] not in answered]
+        for i in range(0, len(left), most):
+            batch = left[i : i + most]
+            if gen.expired() or gen.remaining < 20:
+                return len(answered)
+            try:
+                answer = gen.ask(
+                    prompt,
+                    {"headlines": [dict(id=n, **describe(r)) for n, r in enumerate(batch, 1)]},
+                    schema,
+                )
+                for row, value, item in matched(answer, batch):
+                    store(row, value, item)
+                    answered.add(row["link"])
+            except FAILURES as exc:
+                print("EXAM DESK batch failed", type(exc).__name__, len(batch))
+                if isinstance(exc, edu.Unavailable):
+                    return len(answered)
+    return len(answered)
 
 
 def rate(gen, rows):
@@ -196,10 +193,8 @@ def rate(gen, rows):
 
     def store(row, value, item):
         row["_desk_value"] = value
-        row["_predicted_category"] = (
-            item["category"] if item["category"] in CATEGORIES else "National"
-        )
-        return True
+        category = item.get("category")
+        row["_predicted_category"] = category if category in CATEGORIES else "National"
 
     read = judge(
         gen,
@@ -393,7 +388,7 @@ def compare(gen, events):
         lambda item: dict(
             headline=" ".join(item["title"].split()), also=item["also"], outlets=item["outlets"]
         ),
-        lambda item, value, _: final.setdefault(item["link"], value) is not None,
+        lambda item, value, _: final.setdefault(item["link"], value),
     )
     for n, rows in enumerate(events):
         first = max(r["_desk_value"] for r in rows)
