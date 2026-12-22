@@ -89,20 +89,25 @@ GEMINI_MODELS = [
     ).strip(),
 ]
 
-# The exam desk asks these for its few decisive calls, the best judge of exam news
-# first. On 150 headlines (December 2026) gemini-4-hydrogen put 18 of the 19 most
-# useful ones into its top 30, the flash-lite models 12 to 14. The free tier gives the
-# flash models 20 requests a day and names no number for hydrogen, so an article takes
-# one of these only while the smaller models do not answer.
+# The exam desk asks these to compare the best events of the day, the best judge of
+# exam news first. On 150 headlines (December 2026) gemini-4-hydrogen put 18 of the 19
+# most useful ones into its top 30, the flash-lite models 12 to 14. The free tier gives
+# the flash models 20 requests a day and names no number for hydrogen, so an article
+# takes one of these only while the smaller models do not answer.
 GEMINI_SCARCE_MODELS = ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash")
 
 # The first look at more than a thousand headlines needs many requests. This model
-# judged them better than gemini-3.5-flash-lite, which writes most articles.
+# judged them better than gemini-3.5-flash-lite, which writes most articles. With some
+# thinking it also sorts the reports into events as well as the larger models.
 GEMINI_FIRST_LOOK = ("gemini-3.1-flash-lite",)
 
 
 # Same retry philosophy as GeminiHelper.java.
 GEMINI_MAX_ATTEMPTS_PER_MODEL = 3
+
+# A busy scarce model gets more time inside a preferred block: its few answers shape
+# the whole edition. Seconds between the attempts.
+GEMINI_PATIENT_PAUSES = (8, 16, 32)
 
 GEMINI_INITIAL_RETRY_DELAY_SECONDS = 0.9
 
@@ -2966,8 +2971,14 @@ def ask_gemini_models(
             + ":generateContent"
         )
 
+        pauses = (
+            GEMINI_PATIENT_PAUSES
+            if model in _preferred_models and model in GEMINI_SCARCE_MODELS
+            else tuple(map(get_gemini_retry_delay, range(GEMINI_MAX_ATTEMPTS_PER_MODEL - 1)))
+        )
+
         for attempt in range(
-            GEMINI_MAX_ATTEMPTS_PER_MODEL
+            len(pauses) + 1
         ):
 
             try:
@@ -3081,14 +3092,10 @@ def ask_gemini_models(
                     if (
                         attempt
                         <
-                        GEMINI_MAX_ATTEMPTS_PER_MODEL - 1
+                        len(pauses)
                     ):
 
-                        delay = (
-                            get_gemini_retry_delay(
-                                attempt
-                            )
-                        )
+                        delay = pauses[attempt]
 
                         print(
                             "Gemini temporary error:",
@@ -3098,7 +3105,7 @@ def ask_gemini_models(
                             "| attempt:",
                             attempt + 1,
                             "/",
-                            GEMINI_MAX_ATTEMPTS_PER_MODEL,
+                            len(pauses) + 1,
                             "| retrying in",
                             round(
                                 delay,
@@ -3155,14 +3162,10 @@ def ask_gemini_models(
                 if (
                     attempt
                     <
-                    GEMINI_MAX_ATTEMPTS_PER_MODEL - 1
+                    len(pauses)
                 ):
 
-                    delay = (
-                        get_gemini_retry_delay(
-                            attempt
-                        )
-                    )
+                    delay = pauses[attempt]
 
                     print(
                         "Gemini network error:",
@@ -3170,7 +3173,7 @@ def ask_gemini_models(
                         "| attempt:",
                         attempt + 1,
                         "/",
-                        GEMINI_MAX_ATTEMPTS_PER_MODEL,
+                        len(pauses) + 1,
                         "| retrying in",
                         round(
                             delay,

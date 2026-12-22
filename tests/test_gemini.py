@@ -116,6 +116,22 @@ def test_pause_extends_the_article_but_never_the_run(monkeypatch):
             budget.pause(45)
 
 
+def test_busy_judge_of_the_exam_desk_gets_more_time(gemini, monkeypatch):
+    answer, waits = gemini
+    judge = news.GEMINI_SCARCE_MODELS[0]
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["first", judge])
+    asked = answer(lambda model, n: reply(503 if model == judge and n <= 3 else 200))
+    with news.prefer_gemini_models(judge):
+        assert news.request_gemini_with_fallback({}) == (OK, judge)
+    assert asked == [judge] * 4 and waits == [8, 16, 32]
+    # An article does not wait that long for it.
+    monkeypatch.setattr(news, "GEMINI_MODELS", [judge, "second"])
+    asked = answer(lambda model, n: reply(503 if model == judge else 200))
+    waits.clear()
+    assert news.request_gemini_with_fallback({}) == (OK, "second")
+    assert asked == [judge] * 3 + ["second"] and sum(waits) < 5
+
+
 def test_preferred_models_of_an_outer_block_come_back(gemini):
     answer, _ = gemini
     asked = answer(lambda model, n: reply(200))

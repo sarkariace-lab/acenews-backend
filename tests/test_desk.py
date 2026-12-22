@@ -32,14 +32,15 @@ class Gemini:
 
     def __init__(self, groups=(), fail=(), final=None):
         self.groups, self.fail, self.final = groups, list(fail), final or {}
-        self.calls = []
+        self.calls, self.how = [], {}
         self.remaining = 100
 
     def expired(self):
         return False
 
-    def ask(self, prompt, data, schema):
+    def ask(self, prompt, data, schema, **how):
         self.calls.append((prompt, data))
+        self.how[prompt] = how
         if self.fail:
             exc = self.fail.pop(0)
             if exc:
@@ -176,9 +177,9 @@ def test_last_reading_of_the_list_joins_what_no_cluster_held():
     class Late(Gemini):
         """Finds the pair only in the full list, and calls two other events one."""
 
-        def ask(self, prompt, data, schema):
+        def ask(self, prompt, data, schema, **how):
             if prompt != desk.GROUP:
-                return super().ask(prompt, data, schema)
+                return super().ask(prompt, data, schema, **how)
             self.calls.append((prompt, data))
             ids = {h["headline"]: h["id"] for c in data["clusters"] for h in c}
             pairs = [(a["title"], b["title"]), (BILL, STATE)]
@@ -198,12 +199,12 @@ def test_groups_across_clusters_or_with_unknown_ids_are_ignored():
             row(4, "Coastal protection scheme for Kerala villages gets funds [70]", "The Hindu")]
 
     class Wrong(Gemini):
-        def ask(self, prompt, data, schema):
+        def ask(self, prompt, data, schema, **how):
             if prompt == desk.GROUP and len(data["clusters"]) == 2:
                 a, b = [[h["id"] for h in c] for c in data["clusters"]]
                 wrong = [[a[0], b[0]], [99, a[0]], "x", [True, None], b]
                 return dict(events=[dict(name="", ids=ids) for ids in wrong])
-            return super().ask(prompt, data, schema)
+            return super().ask(prompt, data, schema, **how)
 
     queue, counts = plan(Wrong(), rows)
     assert counts["events"] == 3 and sum(bool(r["_cluster"]) for r in queue) == 1
@@ -222,8 +223,8 @@ def test_same_headline_in_two_outlets_is_kept_and_repeats_in_one_outlet_are_not(
 
 def test_ratings_follow_the_copied_words_when_ids_shift():
     class Shifted(Gemini):
-        def ask(self, prompt, data, schema):
-            answer = super().ask(prompt, data, schema)
+        def ask(self, prompt, data, schema, **how):
+            answer = super().ask(prompt, data, schema, **how)
             if prompt == desk.RATE:
                 for item in answer["ratings"]:
                     item["id"] += 1
@@ -238,8 +239,8 @@ def test_missing_ratings_are_asked_again_and_then_estimated_by_rules(monkeypatch
     class Lazy(Gemini):
         """Leaves out everything but the first headline of a list."""
 
-        def ask(self, prompt, data, schema):
-            answer = super().ask(prompt, data, schema)
+        def ask(self, prompt, data, schema, **how):
+            answer = super().ask(prompt, data, schema, **how)
             if prompt == desk.RATE:
                 del answer["ratings"][1:]
             return answer
@@ -294,6 +295,25 @@ def test_rules_put_reports_of_one_event_together_when_grouping_fails():
     gen = Gemini(fail=[None, edu.Unavailable("down"), None])
     [event], _ = plan(gen, rows)
     assert event["source"] == "DD News" and len(event["_siblings"]) == 1
+
+
+def test_unreadable_grouping_is_asked_again_from_the_usual_models():
+    pair = [row(1, BILL), row(2, SAME, "Deccan Herald")]
+    gen = Gemini(groups=[[BILL, SAME]], fail=[None, edu.ValidationError("malformed_model_response")])
+    asked = []
+
+    @contextmanager
+    def prefer(*names):
+        asked.append(names)
+        yield
+
+    run = SimpleNamespace(prior={}, report=SimpleNamespace(data={}))
+    [event] = desk.plan(gen, run, pair, prefer)
+    assert len(event["_cluster"]) == 1
+    assert asked == [news.GEMINI_FIRST_LOOK, news.GEMINI_FIRST_LOOK, (), news.GEMINI_SCARCE_MODELS]
+    # Thinking counts as output, so these answers need room for both.
+    assert gen.how[desk.GROUP] == dict(output=60000, thinking="medium")
+    assert gen.how[desk.RANK] == dict(output=60000, thinking="high") and gen.how[desk.RATE] == {}
 
 
 def test_strong_events_come_first_and_categories_take_turns():

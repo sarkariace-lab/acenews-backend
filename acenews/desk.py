@@ -99,6 +99,10 @@ GROUPS = edu.obj(
     {"events": edu.arr(edu.obj({"name": edu.STR, "ids": edu.arr({"type": "INTEGER"})}))}
 )
 FAILURES = (edu.ValidationError, edu.Unavailable, KeyError, TypeError, AttributeError)
+# Sorting and comparing need thought, and the thinking counts as part of the answer.
+# With the usual room for an answer the best model was cut off before it wrote a line.
+SORTING = dict(output=60000, thinking="medium")
+COMPARING = dict(output=60000, thinking="high")
 
 
 def unique(rows):
@@ -174,7 +178,7 @@ def matched(answer, batch):
             yield batch[i], max(0, min(100, value)), item
 
 
-def judge(gen, prompt, schema, rows, size, describe, store):
+def judge(gen, prompt, schema, rows, size, describe, store, **how):
     """Ask about every row in batches. What an answer left out is asked again, twice
     at most, in shorter lists. Returns how many rows got an answer."""
     answered = set()
@@ -189,6 +193,7 @@ def judge(gen, prompt, schema, rows, size, describe, store):
                     prompt,
                     {"headlines": [dict(id=n, **describe(r)) for n, r in enumerate(batch, 1)]},
                     schema,
+                    **how,
                 )
                 for row, value, item in matched(answer, batch):
                     store(row, value, item)
@@ -289,9 +294,11 @@ def join(count, pairs, most):
     return [sorted(m) for m in members.values()]
 
 
-def separate(gen, clusters, rows):
+def separate(gen, clusters, rows, prefer):
     """Ask Gemini which rows of a cluster report one event. clusters holds lists of
     positions in rows. Returns the groups of two or more, or None without an answer."""
+    import current_affairs as news
+
     home = {i: n for n, c in enumerate(clusters) for i in c}
 
     def label(i):
@@ -303,12 +310,20 @@ def separate(gen, clusters, rows):
             **({"published": True} if row.get("_published") else {}),
         )
 
-    try:
-        edu.require(not gen.expired() and gen.remaining >= 20, "desk_budget")
-        answer = gen.ask(GROUP, {"clusters": [list(map(label, c)) for c in clusters]}, GROUPS)
-        found = [event["ids"] for event in answer["events"]]
-    except FAILURES as exc:
-        print("EXAM DESK grouping failed", type(exc).__name__, len(home))
+    data = {"clusters": [list(map(label, c)) for c in clusters]}
+    # An answer that cannot be read is asked for once more, from the usual models.
+    for models in (news.GEMINI_FIRST_LOOK, ()):
+        try:
+            edu.require(not gen.expired() and gen.remaining >= 20, "desk_budget")
+            with prefer(*models):
+                answer = gen.ask(GROUP, data, GROUPS, **SORTING)
+            found = [event["ids"] for event in answer["events"]]
+            break
+        except FAILURES as exc:
+            print("EXAM DESK grouping failed", type(exc).__name__, len(home))
+            if isinstance(exc, edu.Unavailable):
+                return None
+    else:
         return None
     groups, used = [], set()
     for ids in found:
@@ -325,7 +340,7 @@ def separate(gen, clusters, rows):
     return groups
 
 
-def gather(gen, rows, published):
+def gather(gen, rows, published, prefer):
     """Split the rows into events. Returns (events, rows whose event is published)."""
     old = [dict(title=t, _published=True) for t in dict.fromkeys(published) if t]
     every = rows + old
@@ -348,7 +363,7 @@ def gather(gen, rows, published):
     sure = like.pairs(0.6, shared=3)
     groups = []
     for batch in batches:
-        found = separate(gen, batch, every)
+        found = separate(gen, batch, every, prefer)
         if found is None:
             inside = {i: n for n, c in enumerate(batch) for i in c}
             found = _named([p for p in sure if inside.get(p[0], -1) == inside.get(p[1], -2)])
@@ -365,14 +380,14 @@ def gather(gen, rows, published):
     return fresh, done
 
 
-def settle(gen, events):
+def settle(gen, events, prefer):
     """Read the chosen list once as a whole. Reports of one event that ended up in
     different clusters become one story here."""
     heads = [event(rows) for rows in events]
     if len(heads) < 2:
         return events
     bags = [_tokens(f"{h['title']} {_about(h, 30)}") for h in heads]
-    groups = separate(gen, [list(range(len(heads)))], heads) or []
+    groups = separate(gen, [list(range(len(heads)))], heads, prefer) or []
     merged = {}
     for first, *others in groups:
         for i in others:
@@ -426,6 +441,7 @@ def compare(gen, events):
             headline=" ".join(item["title"].split()), also=item["also"], outlets=item["outlets"]
         ),
         lambda item, value, _: final.setdefault(item["link"], value),
+        **COMPARING,
     )
     for n, rows in enumerate(events):
         first = max(r["_desk_value"] for r in rows)
@@ -518,13 +534,13 @@ def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
         read = rate(gen, stories)
     # Wide coverage and the comparison can still lift a story that is just below the bar.
     important = [r for r in stories if r["_desk_value"] >= MIN_VALUE - 10]
+    events, published = gather(gen, important, [t for t, _ in run.prior.values()], prefer)
+    # Every category sends its best events to the comparison.
+    events = shortlist(events, FINAL_LIMIT)
     with prefer(*news.GEMINI_SCARCE_MODELS):
-        events, published = gather(gen, important, [t for t, _ in run.prior.values()])
-        # Every category sends its best events to the comparison.
-        events = shortlist(events, FINAL_LIMIT)
         compared = compare(gen, events)
-        chosen = shortlist(events, QUEUE_LIMIT + 40, MIN_VALUE)
-        events = settle(gen, chosen)
+    chosen = shortlist(events, QUEUE_LIMIT + 40, MIN_VALUE)
+    events = settle(gen, chosen, prefer)
     ready = list(map(event, events))
     shut = [r for r in ready if closed(r)]
     # A page already known to refuse is not tried again. Others of closed outlets may be free.
