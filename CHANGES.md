@@ -3,10 +3,11 @@
 ## Exam-first selection
 
 - The feed list covers PIB, Akashvani News and DD News, more sections of The Hindu, Indian Express and BusinessLine, and further open outlets. One outlet may have several feeds. Akashvani and DD News carry the whole story in the feed, so their pages are not fetched. PIB refuses crawlers in robots.txt and The Hindu's reports are behind its subscription. Neither is worked around. Their events are written from open outlets.
-- acenews/desk.py replaces the keyword ranking. Gemini rates every headline for government exams, reports of one event are joined, and the best events are then compared with each other. The keyword rules only order the day when Gemini is out of reach. A headline from a closed page still counts as a sign that the event matters.
+- acenews/desk.py replaces the keyword ranking. Gemini rates every headline for government exams, reports of one event are joined, the best events are compared with each other, and the chosen list is read once more as a whole for events that still appear twice. The keyword rules only order the day when Gemini is out of reach. A headline from a closed page still counts as a sign that the event matters.
 - Each event has one queue row with its open reports. A report that is closed or too short is replaced by the next one before any model call. An important event whose first draft is rejected gets one more try from another outlet.
 - The page reader keeps the paragraphs that belong to the story the publisher declares in its page data. Share prices, login windows, reader comments and other stories no longer reach the writer.
-- Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the exam desk.
+- Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the exam desk. gemini-4-hydrogen comes first there, because it judged exam news best in a test on 150 headlines.
+- Every article of the edition is checked and saved on its own. One that fails its last check no longer stops the ones after it.
 - The Hindi checks accept ordinary spellings of names, dates, amounts and units. A changed figure still blocks the article.
 - The run summary shows the desk's counts. The log lists every chosen event with its value and the reports joined to it.
 
