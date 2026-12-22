@@ -1,4 +1,5 @@
 rules_version = '2';
+// The one rules file for project acenews-a8c01: deploy only from this repo.
 service cloud.firestore {
   match /databases/{database}/documents {
     match /current_affairs/{articleId} {
@@ -16,6 +17,39 @@ service cloud.firestore {
         allow read: if readyArticle();
         allow write: if false;
       }
+    }
+    match /science_facts/{day} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /_publication_state/science_nightly {
+      allow read, write: if false;
+    }
+    // Account deletion requests from the app (account-cleanup.yml processes them).
+    match /account_deletions/{uid} {
+      function owner() {
+        return request.auth != null && request.auth.uid == uid
+          && request.auth.token.firebase.sign_in_provider == 'google.com';
+      }
+      function fresh() {
+        return owner() && request.auth.token.auth_time > request.time.toMillis() / 1000 - 300;
+      }
+      function workerReady() {
+        return get(/databases/$(database)/documents/_account_jobs/cleanup).data.checkedAt
+          > request.time - duration.value(2, 'd');
+      }
+      allow get: if owner();
+      allow create: if fresh()
+        && request.resource.data.keys().hasOnly(['requestedAt', 'reason', 'feedback'])
+        && request.resource.data.requestedAt == request.time
+        && request.resource.data.reason in ['skip','usage','news','matching','privacy','technical','price','other']
+        && request.resource.data.feedback is string
+        && request.resource.data.feedback.size() <= 300
+        && (request.resource.data.reason == 'other' || request.resource.data.feedback == '')
+        && workerReady();
+      allow delete: if fresh()
+        && request.time < resource.data.requestedAt + duration.value(30, 'd');
+      allow list, update: if false;
     }
     // Exam relevance (RELEVANCE_PLAN.md section 10). The relevance job writes with the
     // Admin SDK, which bypasses these rules. premium_until is a custom claim (ms epoch).
