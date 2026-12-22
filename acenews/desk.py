@@ -180,7 +180,7 @@ def _tokens(title):
 
 def gather(gen, rows, published):
     """Split the rows into events. Returns (events, rows whose event is published)."""
-    titles = [t for t in published if t][:160]
+    titles = [t for t in published if t]
     repeats = {i for i, r in enumerate(rows, 1) if r.get("_closed") == "unique"}
     try:
         edu.require(rows and not gen.expired() and gen.remaining >= 20, "desk_budget")
