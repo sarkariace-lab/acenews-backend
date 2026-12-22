@@ -1,0 +1,55 @@
+"""Pure checks for the premium purchase callable (RELEVANCE_PLAN.md section 14, Option A).
+
+No Firebase or Google imports here, so the rules are unit-tested in the main test suite.
+"""
+
+import hashlib
+import re
+from datetime import datetime
+
+ACTIVE = {"SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"}
+TOKEN = re.compile(r"^[A-Za-z0-9._\-:]{20,4096}$")
+
+
+class Rejected(ValueError):
+    """A purchase that must not unlock premium. The message is a short code, safe to return."""
+
+
+def check_request(data):
+    """The app sends {"purchase_token": "..."} and nothing else."""
+    if not isinstance(data, dict) or set(data) != {"purchase_token"}:
+        raise Rejected("bad_request")
+    token = data["purchase_token"]
+    if not isinstance(token, str) or not TOKEN.match(token):
+        raise Rejected("bad_token")
+    return token
+
+
+def token_key(token):
+    """Firestore id for binding one purchase token to one account (the token is never stored)."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def millis(rfc3339):
+    """Google's RFC 3339 time ('2027-01-22T10:00:00.123Z') as epoch milliseconds."""
+    text = re.sub(r"\.(\d{1,6})\d*Z$", lambda m: "." + m.group(1).ljust(6, "0") + "+00:00", rfc3339)
+    text = text.replace("Z", "+00:00")
+    return int(datetime.fromisoformat(text).timestamp() * 1000)
+
+
+def premium_until(sub, products, now_ms):
+    """Expiry (ms) of an active subscription to one of our products, else Rejected.
+
+    sub: purchases.subscriptionsv2.get response. products: allowed subscription ids."""
+    if sub.get("subscriptionState") not in ACTIVE:
+        raise Rejected("not_active")
+    if sub.get("testPurchase") is not None and not products.get("allow_test", False):
+        raise Rejected("test_purchase")
+    expiries = [millis(item["expiryTime"]) for item in sub.get("lineItems") or []
+                if item.get("productId") in products["ids"] and item.get("expiryTime")]
+    if not expiries:
+        raise Rejected("wrong_product")
+    until = max(expiries)
+    if until <= now_ms:
+        raise Rejected("expired")
+    return until
