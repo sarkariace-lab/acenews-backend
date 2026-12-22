@@ -40,3 +40,109 @@ def test_explicit_story_body_prevents_sidebar_only_evidence():
     assert not any(s in text for s in ("Stale", "Promotional", "Hidden", "Last year"))
     with pytest.raises(ValueError, match="restricted"):
         page_text("<p>Subscribe to continue</p>" + html)
+
+
+STORY = [
+    "The Supreme Court on Tuesday upheld the law on tribunal appointments, saying the selection panel keeps the power of the judges intact.",
+    "The bench of five judges said the four year term of members does not breach the independence of the tribunals in any way.",
+    "It asked the government to fill the vacant posts within three months and to file a report on the steps taken by then.",
+]
+
+
+def test_author_card_is_not_the_story():
+    html = (
+        '<article class="author-card"><p>Senior reporter who has covered courts, law and policy for twenty years at the paper.</p></article>'
+        '<article class="story">' + "".join(f"<p>{p}</p>" for p in STORY) + "</article>"
+        '<article class="related-teaser"><p>Another headline from the paper that belongs to a different report altogether.</p></article>'
+    )
+    text = page_text(html)
+    assert all(p in text for p in STORY) and "Senior reporter" not in text and "Another headline" not in text
+
+
+def declared(body, page, extra=""):
+    import json
+
+    data = json.dumps({"@type": "NewsArticle", "articleBody": body})
+    return f'<script type="application/ld+json">{data}</script>{extra}<main>{page}</main>'
+
+
+def test_declared_text_replaces_a_page_without_paragraphs():
+    text = page_text(declared(" ".join(STORY), "<div>Loading</div>"))
+    assert text == " ".join(STORY)
+    # HTML inside the declared text is removed.
+    text = page_text(declared("".join(f"<p>{p}</p>" for p in STORY), "<div>Loading</div>"))
+    assert "<p>" not in text and STORY[2] in text
+
+
+def test_declared_text_wins_over_a_page_that_buries_the_story():
+    noise = "".join(f"<p>Trending item number {i} with many words that say nothing about the ruling at all.</p>" for i in range(40))
+    page = "".join(f"<p>{p}</p>" for p in STORY) + noise
+    assert page_text(declared(" ".join(STORY), page)) == " ".join(STORY)
+    # An excerpt that stops in the middle of a sentence never replaces the page.
+    cut = " ".join(STORY)[:-30]
+    assert "Trending item" in page_text(declared(cut, page))
+
+
+def test_page_paragraphs_are_kept_when_they_hold_the_declared_text():
+    page = "".join(f"<p>{p}</p>" for p in STORY)
+    assert page_text(declared(" ".join(STORY), page)) == "\n".join(STORY)
+
+
+def test_free_page_may_advertise_the_paid_tier_in_its_menu():
+    page = "<div>Premium Stories</div>" + "".join(f"<p>{p}</p>" for p in STORY)
+    free = '<script>{"isAccessibleForFree": true}</script>'
+    assert STORY[0] in page_text(free + page)
+    for html in (page, free + page + "<p>Subscribe to continue</p>",
+                 '<script>{"isAccessibleForFree": false}</script>' + page):
+        with pytest.raises(ValueError, match="restricted"):
+            page_text(html)
+
+
+class Reply:
+    def __init__(self, status=200, body=b"", **headers):
+        self.status_code, self.body = status, body
+        self.headers = {k.replace("_", "-"): v for k, v in headers.items()}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def iter_content(self, _):
+        return [self.body]
+
+
+def test_zero_retry_after_on_an_ordinary_reply_is_not_a_back_off(monkeypatch):
+    from acenews import fetch
+
+    monkeypatch.setenv("CONTACT_EMAIL", "test@example.org")
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    c = Crawler(["example.org"])
+    monkeypatch.setattr(fetch.requests, "get", lambda *a, **k: Reply(301, Retry_After="0"))
+    assert c.raw("https://example.org/a", 0).status_code == 301
+    for reply in (Reply(429), Reply(503, Retry_After="120")):
+        monkeypatch.setattr(fetch.requests, "get", lambda *a, **k: reply)
+        with pytest.raises(ValueError, match="host_backoff"):
+            Crawler(["example.org"]).raw("https://example.org/a", 0)
+
+
+def test_redirected_robots_file_is_followed_only_to_our_hosts(monkeypatch):
+    monkeypatch.setenv("CONTACT_EMAIL", "test@example.org")
+
+    def crawler(target):
+        c = Crawler(["example.org", "www.example.org"])
+        pages = {
+            "https://example.org/robots.txt": Mock(status_code=301, headers={"Location": target}),
+            "https://www.example.org/robots.txt": Mock(status_code=200, text="User-agent: *\nDisallow: /paid"),
+            "https://example.org/a": Mock(status_code=200, is_redirect=False, encoding="utf-8"),
+        }
+        c.raw = Mock(side_effect=lambda url, delay: pages[url])
+        return c
+
+    c = crawler("https://www.example.org/robots.txt")
+    assert c.get("https://example.org/a").status_code == 200
+    with pytest.raises(ValueError, match="robots_denied"):
+        c.get("https://example.org/paid")
+    with pytest.raises(ValueError, match="robots_unavailable"):
+        crawler("https://elsewhere.example/robots.txt").get("https://example.org/a")

@@ -863,7 +863,7 @@ _WORDS = {
     "service": "सेवा सर्विस", "women": "महिला वीमेन", "women's": "महिला वीमेन",
     "empowerment": "सशक्तिकरण", "youth": "युवा यूथ", "green": "हरित ग्रीन", "red": "लाल रेड",
     "white": "श्वेत व्हाइट", "black": "काला ब्लैक", "blue": "नीली ब्लू", "world": "विश्व वर्ल्ड",
-    "global": "वैश्विक ग्लोबल", "indian": "भारतीय इंडियन", "american": "अमेरिकी",
+    "global": "वैश्विक ग्लोबल", "indian": "भारतीय इंडियन हिंद", "american": "अमेरिकी",
     "olympic": "ओलंपिक", "olympics": "ओलंपिक", "paralympics": "पैरालंपिक", "asian": "एशियाई एशियन",
     "india": "भारत इंडिया", "china": "चीन", "russia": "रूस", "japan": "जापान", "egypt": "मिस्र",
     "greece": "यूनान ग्रीस", "turkey": "तुर्की तुर्किये", "turkiye": "तुर्की तुर्किये", "israel": "इजराइल इजरायल",
@@ -876,6 +876,11 @@ _WORDS = {
     "fort": "किला किले फोर्ट", "nuclear": "परमाणु", "space": "अंतरिक्ष स्पेस", "power": "विद्युत बिजली ऊर्जा पावर",
     "strip": "पट्टी", "railway": "रेलवे", "railways": "रेलवे", "high": "उच्च हाई", "sea": "सागर",
     "kashmir": "कश्मीर", "ganges": "गंगा", "ganga": "गंगा", "himalayas": "हिमालय", "arctic": "आर्कटिक",
+    "ocean": "महासागर सागर", "pacific": "प्रशांत पैसिफिक", "atlantic": "अटलांटिक", "arabian": "अरब",
+    "mediterranean": "भूमध्य", "bay": "खाड़ी", "gulf": "खाड़ी", "strait": "जलडमरूमध्य जलसंधि",
+    "island": "द्वीप आइलैंड", "islands": "द्वीप आइलैंड", "lake": "झील", "valley": "घाटी वैली",
+    "desert": "मरुस्थल रेगिस्तान", "peninsula": "प्रायद्वीप", "canal": "नहर", "forest": "वन जंगल",
+    "national": "राष्ट्रीय नेशनल", "park": "उद्यान पार्क", "reserve": "अभयारण्य रिजर्व", "tiger": "बाघ टाइगर",
 }
 _WORDS = {k: tuple(v.split()) for k, v in _WORDS.items()}
 _HI = dict(

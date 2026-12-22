@@ -16,9 +16,9 @@ from .research import STOP
 
 # The publishing bar. A weaker story never takes a writer's turn.
 MIN_VALUE = C.READER_MIN
-BATCH = C.setting("desk_batch", 110)
+BATCH = C.setting("desk_batch", 150)
 READ_LIMIT = C.setting("desk_headlines", 1400)
-GROUP_LIMIT = C.setting("desk_events", 260)
+GROUP_LIMIT = C.setting("desk_events", 320)
 QUEUE_LIMIT = C.setting("desk_queue", 160)
 # Events that only closed outlets report are tried too, but only the best few.
 CLOSED_LIMIT = C.setting("desk_closed", 10)
