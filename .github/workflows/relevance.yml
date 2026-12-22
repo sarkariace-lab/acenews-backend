@@ -1,7 +1,9 @@
 name: AceNews exam relevance
 
-# Runs after the news workflow and drains any backlog. It only reads articles and writes
-# the relevance collections, so news publishing never depends on it.
+# The Cloudflare Worker (premium/worker) starts it at midnight IST together with the news
+# edition, for articles still waiting. It runs again as soon as the edition ends, because the
+# edition saves all its articles at the end. It only reads articles and writes the relevance
+# collections, so news publishing never depends on it.
 on:
   workflow_run:
     workflows: ["AceNews Daily Current Affairs"]
@@ -14,7 +16,7 @@ on:
         description: "Articles to analyse in this run"
         type: choice
         default: "10"
-        options: ["1", "5", "10", "20"]
+        options: ["1", "5", "10", "20", "50"]
 
 permissions:
   contents: read
@@ -25,10 +27,11 @@ concurrency:
 
 jobs:
   relevance:
-    # Only after real news runs (schedule or manual), never after push or pull request runs.
+    # Only after real news runs (schedule, Worker or manual), never after push or pull request
+    # runs. A news run can fail after it saved articles (image retry), so failure counts too.
     if: >-
       github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
+      (contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) &&
        contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event))
     runs-on: ubuntu-latest
     timeout-minutes: 240
@@ -88,4 +91,4 @@ jobs:
         env:
           HF_HUB_OFFLINE: "1"
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-        run: python -m relevance.run --index data/index --max-articles "${{ inputs.max_articles || '10' }}"
+        run: python -m relevance.run --index data/index --max-articles "${{ inputs.max_articles || '50' }}"
