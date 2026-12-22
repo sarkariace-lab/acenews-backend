@@ -445,6 +445,7 @@ def test_transport_counts_timeouts_and_hides_errors(monkeypatch, capsys):
     monkeypatch.setattr(news, "GEMINI_CIRCUIT_STATE", {})
     monkeypatch.setattr(news, "should_skip_gemini_model", lambda name: False)
     monkeypatch.setattr(news, "mark_gemini_capacity_failure", lambda name: None)
+    monkeypatch.setattr(news, "_busy_seconds", 0)
     monkeypatch.setattr(budget, "wait", lambda t: None)
     post = Mock(side_effect=requests.ReadTimeout("sensitive_request_data"))
     monkeypatch.setattr(news.requests, "post", post)
@@ -452,7 +453,8 @@ def test_transport_counts_timeouts_and_hides_errors(monkeypatch, capsys):
         # Every model and retry is tried, but the request costs one article call.
         assert news.request_gemini_with_fallback({}) == (None, None)
         assert budget.current.get().calls == 1
-    assert post.call_count == 9 and post.call_args.kwargs["timeout"] == 100
+    rounds = 1 + len(news.GEMINI_BUSY_PAUSES)
+    assert post.call_count == 9 * rounds and post.call_args.kwargs["timeout"] == 100
     assert "sensitive_request_data" not in capsys.readouterr().out
     # The per-article call cap still applies to each new request.
     monkeypatch.setattr(budget, "ARTICLE_CALLS", 1)

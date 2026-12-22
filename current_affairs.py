@@ -8,6 +8,7 @@ import os
 import hashlib
 
 from bs4 import BeautifulSoup
+from contextlib import contextmanager
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -58,14 +59,8 @@ GEMINI_API_KEY = os.getenv(
     ""
 ).strip()
 
-# Keep the same production fallback strategy used by GeminiHelper.java.
-#
-# Order:
-# 1. gemini-3.6-flash
-# 2. gemini-3.5-flash
-# 3. gemini-3.5-flash-lite
-#
-# Each name can still be overridden from the environment without changing code.
+# Tried in this order. A model that is busy, retired or out of its free daily
+# requests hands over to the next one. Every name can be set in the environment.
 GEMINI_MODELS = [
 
     os.getenv(
@@ -81,6 +76,12 @@ GEMINI_MODELS = [
     os.getenv(
         "GEMINI_FALLBACK_MODEL_2",
         "gemini-3.5-flash-lite"
+    ).strip(),
+
+    # Each model has its own free daily quota, so one more model is one more quota.
+    os.getenv(
+        "GEMINI_FALLBACK_MODEL_3",
+        "gemini-3.1-flash-lite"
     ).strip(),
 ]
 
@@ -118,6 +119,12 @@ GEMINI_CIRCUIT_FAILURE_THRESHOLD = 2
 GEMINI_CIRCUIT_SKIP_CALLS = 12
 
 GEMINI_CIRCUIT_STATE = {}
+
+# When every model is busy at once, a request waits and tries again. Failing at
+# once used to burn the next stories of the queue within seconds. The second
+# number bounds the waiting of a whole run.
+GEMINI_BUSY_PAUSES = (20, 45, 90)
+GEMINI_BUSY_LIMIT = 1800
 
 DEEP_AI_ENABLED = (
     os.getenv(
@@ -3289,6 +3296,41 @@ def parse_json_response(
 # Reuse a healthy reviewer for this process after failover. Each new job tries
 # the configured primary first, and failed requests still use the circuit breaker.
 _last_reviewer = None
+_preferred_models = ()
+_busy_seconds = 0
+
+
+@contextmanager
+def prefer_gemini_models(*names):
+    """Ask these models first inside the block. The larger free models allow only
+    a few requests a day, so they suit the few requests that shape the edition."""
+    global _preferred_models
+    _preferred_models = names
+    try:
+        yield
+    finally:
+        _preferred_models = ()
+
+
+def gemini_available():
+    """False once every configured model is retired or out of today's requests."""
+    return any(
+        not get_gemini_circuit_state(model)["permanently_unavailable"]
+        for model in get_enabled_gemini_models()
+    )
+
+
+def daily_quota_used(response):
+    """A 429 for the day is final for this run. One for the minute passes."""
+    try:
+        details = response.json()["error"]["details"]
+        return any(
+            "PerDay" in str(violation.get("quotaId"))
+            for detail in details
+            for violation in detail.get("violations") or []
+        )
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def get_enabled_gemini_models():
@@ -3315,6 +3357,15 @@ def get_enabled_gemini_models():
             model
         )
 
+    if _preferred_models:
+        return sorted(
+            models,
+            key=lambda m: (
+                _preferred_models.index(m)
+                if m in _preferred_models
+                else len(_preferred_models)
+            ),
+        )
     if _last_reviewer in models:
         models.remove(_last_reviewer)
         models.insert(0, _last_reviewer)
@@ -3401,7 +3452,8 @@ def mark_gemini_success(
     model
 ):
     global _last_reviewer
-    _last_reviewer = model
+    if not _preferred_models:
+        _last_reviewer = model
     state = get_gemini_circuit_state(
         model
     )
@@ -3473,50 +3525,64 @@ def mark_gemini_capacity_failure(
         )
 
 
-def request_gemini_with_fallback(
+def request_gemini_with_fallback(payload):
+    """The answer and the model that gave it, or (None, None).
+
+    One logical request costs one per-article call, however many retries,
+    fallback models or pauses it takes, so an outage cannot crowd out static GK
+    or the quiz. The article deadline still bounds the retries of one round.
+    """
+    global _busy_seconds
+    from acenews import budget
+
+    if not GEMINI_API_KEY:
+        print("Gemini API key is missing.")
+        return None, None
+    if not get_enabled_gemini_models():
+        print("No Gemini models are configured.")
+        return None, None
+    budget.reserve()
+    for pause in (*GEMINI_BUSY_PAUSES, None):
+        data, model, busy = ask_gemini_models(payload)
+        if data is not None or not busy:
+            return data, model
+        if pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT:
+            break
+        print("Gemini busy on every model: waiting", pause, "seconds")
+        _busy_seconds += pause
+        budget.pause(pause)
+        for state in GEMINI_CIRCUIT_STATE.values():
+            state["skip_calls_remaining"] = 0
+    return None, None
+
+
+def ask_gemini_models(
     payload
 ):
     """
-    Mirrors the fallback strategy used in GeminiHelper.java:
+    One round over the models. Returns (data, model, busy); busy says that waiting
+    may help.
 
     - 404: model unavailable -> immediately move to next model.
     - 408/429/500/502/503/504: retry the same model.
     - network timeout/connection failure: retry the same model.
     - 400/401/403 and other hard client errors: stop immediately.
     - after retry exhaustion: move to the next model.
+    - 429 for the whole day: the model is finished for this run.
     """
-
-    if not GEMINI_API_KEY:
-
-        print(
-            "Gemini API key is missing."
-        )
-
-        return None, None
 
     from acenews import budget
     models = get_enabled_gemini_models()
-
-    if not models:
-
-        print(
-            "No Gemini models are configured."
-        )
-
-        return None, None
-
     last_error = ""
-
-    # One logical request costs one per-article call, however many 503 retries
-    # or fallback models it takes. The article deadline (budget.timeout/wait)
-    # still bounds the retries, so an outage cannot crowd out static GK or quiz.
-    budget.reserve()
+    busy = False
 
     for model in models:
 
         if should_skip_gemini_model(
             model
         ):
+            if not get_gemini_circuit_state(model)["permanently_unavailable"]:
+                busy = True
             continue
 
         endpoint = (
@@ -3585,7 +3651,7 @@ def request_gemini_with_fallback(
                         model
                     )
 
-                    return data, model
+                    return data, model, False
 
                 # ------------------------------------------------
                 # MODEL UNAVAILABLE
@@ -3625,6 +3691,15 @@ def request_gemini_with_fallback(
                         "HTTP " + str(status_code)
                     )
 
+                    if status_code == 429 and daily_quota_used(response):
+                        mark_gemini_model_unavailable(model)
+                        print(
+                            "Gemini daily requests used up:",
+                            model,
+                            "-> disabled for this run; trying fallback",
+                        )
+                        break
+
                     if (
                         attempt
                         <
@@ -3660,6 +3735,7 @@ def request_gemini_with_fallback(
 
                         continue
 
+                    busy = True
                     mark_gemini_capacity_failure(
                         model
                     )
@@ -3691,7 +3767,7 @@ def request_gemini_with_fallback(
                     last_error
                 )
 
-                return None, None
+                return None, None, False
 
             except budget.Exhausted:
                 raise
@@ -3731,6 +3807,7 @@ def request_gemini_with_fallback(
 
                     continue
 
+                busy = True
                 mark_gemini_capacity_failure(
                     model
                 )
@@ -3754,7 +3831,7 @@ def request_gemini_with_fallback(
                     type(error).__name__
                 )
 
-                return None, None
+                return None, None, False
 
     print(
         "All Gemini models failed."
@@ -3767,7 +3844,7 @@ def request_gemini_with_fallback(
             last_error[:300]
         )
 
-    return None, None
+    return None, None, busy
 
 
 DEEP_EXPLANATION_RESPONSE_SCHEMA = {
