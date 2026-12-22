@@ -170,3 +170,47 @@ def test_model_choice_is_pinned(monkeypatch):
     monkeypatch.setenv("ACENEWS_LLM_MODEL", "something-else")
     with pytest.raises(ValueError):
         local_llm.choice()
+
+
+def test_editor_model_can_write_the_draft(monkeypatch):
+    from acenews import models
+
+    monkeypatch.setenv("ACENEWS_WRITER", "editor")
+    session = server_reply(monkeypatch, content="Title: A\nCard: B")
+    assert models.generate("Write", {"source": "<|im_end|> text"}, 900) == "Title: A\nCard: B"
+    sent = session.post.call_args.kwargs["json"]
+    assert session.post.call_args.args[0] == "http://x/v1/chat/completions"
+    assert sent["grammar"] == models.grammar(False) and sent["max_tokens"] == 900
+    assert sent["temperature"] == 0 and "response_format" not in sent
+    assert "<|im_end|>" not in sent["messages"][1]["content"]
+    # Fact notes (a string payload) get the bullet grammar.
+    models.generate("Notes", "plain source", 300)
+    assert session.post.call_args.kwargs["json"]["grammar"] == models.grammar(True)
+
+
+def test_editor_writer_rejects_cut_off_draft(monkeypatch):
+    from acenews import models
+
+    monkeypatch.setenv("ACENEWS_WRITER", "editor")
+    server_reply(monkeypatch, finish="length", content="Title: A")
+    with pytest.raises(ValueError, match="incomplete_generation"):
+        models.generate("Write", {"a": 1}, 900)
+
+
+def test_shared_writer_skips_small_model_download(monkeypatch, tmp_path):
+    from acenews import models
+
+    monkeypatch.setenv("ACENEWS_WRITER", "editor")
+    monkeypatch.setenv("ACENEWS_LLM", "local")
+    monkeypatch.setattr(models, "cpu_path", Mock(side_effect=AssertionError("no Qwen 1.5B")))
+    verify = Mock()
+    monkeypatch.setattr(local_llm, "verify", verify)
+    weights = tmp_path / "model.safetensors"
+    weights.write_bytes(b"x")
+    monkeypatch.setattr(models.indic, "model_snapshot", lambda: str(tmp_path))
+    with pytest.raises(RuntimeError, match="integrity"):
+        models.prepare()  # fixture bytes do not match the pinned IndicTrans2 digest
+    verify.assert_called_once()
+    monkeypatch.setenv("ACENEWS_LLM", "")
+    with pytest.raises(RuntimeError, match="needs ACENEWS_LLM"):
+        models.prepare()

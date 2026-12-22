@@ -53,7 +53,30 @@ def cpu_path():
     )
 
 
+def shared_writer():
+    """ACENEWS_WRITER=editor: the editor model (acenews/local_llm.py) also writes
+    the fact notes and the draft, instead of the small Qwen2.5-1.5B. One model
+    process serves both, so the larger model is loaded once."""
+    return os.getenv("ACENEWS_WRITER", "").strip().lower() == "editor"
+
+
 def prepare():
+    from . import local_llm
+
+    if shared_writer():
+        if not local_llm.enabled():
+            raise RuntimeError("ACENEWS_WRITER=editor needs ACENEWS_LLM=local or chain")
+        local_llm.verify()
+        path = Path(indic.model_snapshot()) / "model.safetensors"
+        with path.open("rb") as f:
+            if (
+                hashlib.file_digest(f, "sha256").hexdigest()
+                != "0039e4304e9889acc5c8350a193311d07aa5399b6d9fb0445e8fde19e3533bb5"
+            ):
+                raise RuntimeError("model integrity failure")
+        print("Verified model revision", path.parent.name)
+        print("Writer model:", local_llm.label(), "(shared with editor)")
+        return
     writer_file = (
         (
             Path(cpu_path()),
@@ -76,8 +99,6 @@ def prepare():
             if hashlib.file_digest(f, "sha256").hexdigest() != expected:
                 raise RuntimeError("model integrity failure")
         print("Verified model revision", path.parent.name)
-    from . import local_llm
-
     if local_llm.enabled():
         local_llm.verify()
 
@@ -127,16 +148,19 @@ def cpu_writer():
     raise RuntimeError("Qwen startup timed out")
 
 
-def cpu_generate(prompt, payload, max_tokens, notes):
-    from . import budget
-
-    # Constrain only structure. Qwen supplies every word, including both headlines.
+def grammar(notes):
+    # Constrain only structure. The model supplies every word, including both headlines.
     pattern = (
         r"""root ::= "- " text "\n- " text "\n- " text ("\n- " text){0,5}"""
         if notes
         else r"""root ::= "Title: " text "\nCard: " text "\nSummary: " text "\nBody: " text "\nMechanism: " text "\nImpact: " text "\nEvent: " text "\nBackground: " text "\nSignificance: " text "\nExam: " text ("\nFact: " text){3} ("\nRevise: " text){3}"""
     )
-    grammar = pattern + "\n" + r"""text ::= [^\r\n]+"""
+    return pattern + "\n" + r"""text ::= [^\r\n]+"""
+
+
+def cpu_generate(prompt, payload, max_tokens, notes):
+    from . import budget
+
     message = (
         f"<|im_start|>system\n{prompt}<|im_end|>\n"
         f"<|im_start|>user\n{payload}<|im_end|>\n<|im_start|>assistant\n"
@@ -152,7 +176,7 @@ def cpu_generate(prompt, payload, max_tokens, notes):
                 "n_predict": max_tokens,
                 "temperature": 0,
                 "repeat_penalty": 1.05,
-                "grammar": grammar,
+                "grammar": grammar(notes),
                 "stop": ["<|im_end|>"],
                 "cache_prompt": False,
             },
@@ -194,6 +218,10 @@ def writer():
 def generate(prompt, data, max_tokens):
     # JSON quoting alone would not escape Qwen's special chat delimiters.
     payload = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c")
+    if shared_writer():
+        from . import local_llm
+
+        return local_llm.write(prompt, payload, max_tokens, grammar(isinstance(data, str)))
     if USE_GGUF:
         return cpu_generate(prompt, payload, max_tokens, isinstance(data, str))
     import torch

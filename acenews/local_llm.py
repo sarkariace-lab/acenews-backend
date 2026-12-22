@@ -278,3 +278,54 @@ def request(payload, reserve=True):
             }
         ]
     }, label()
+
+
+def write(system, user, max_tokens, grammar):
+    """Writer role (ACENEWS_WRITER=editor): grammar-shaped notes or draft text.
+
+    Same contract as models.cpu_generate. The caller already reserved the call.
+    """
+    from . import budget
+
+    proc, session, endpoint = server()
+    if proc.poll() is not None:
+        raise RuntimeError("Editor model stopped")
+    started = time.monotonic()
+    try:
+        response = session.post(
+            endpoint + "/v1/chat/completions",
+            json={
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                "max_tokens": max_tokens,
+                "temperature": 0,
+                "repeat_penalty": 1.05,
+                "grammar": grammar,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "cache_prompt": False,
+            },
+            timeout=(2, budget.timeout(int(os.getenv("ACENEWS_LLM_TIMEOUT", "900")))),
+        )
+    except requests.Timeout as exc:
+        raise budget.Exhausted("article_timeout") from exc
+    response.raise_for_status()
+    data = response.json()
+    answer = data["choices"][0]
+    usage = data.get("usage") or {}
+    print(
+        "Writer model:",
+        label(),
+        "| seconds",
+        round(time.monotonic() - started, 1),
+        "| tokens in",
+        usage.get("prompt_tokens"),
+        "out",
+        usage.get("completion_tokens"),
+        "| finish",
+        answer.get("finish_reason"),
+    )
+    if answer.get("finish_reason") != "stop":
+        raise ValueError("incomplete_generation")
+    return (answer["message"].get("content") or "").strip()
