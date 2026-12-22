@@ -98,6 +98,19 @@ class AceBrain(edu.Generator):
                 continue
         raise ValueError("invalid_facts")
 
+    def editor_notes(self, guard):
+        """The editor's own short notes for a report the small model cannot summarise."""
+        try:
+            answer = self.ask(
+                NOTES + "\nGive one note per array item, without the dash.",
+                {"report": self.evidence},
+                edu.obj({"notes": edu.arr(edu.STR)}),
+            )
+            lines = [str(n) for n in answer["notes"]]
+        except (edu.ValidationError, KeyError, TypeError) as exc:
+            raise ValueError("invalid_facts") from exc
+        return parse_notes("\n".join(lines), self.evidence, guard)
+
     def draft(self, facts, context=(), plan=None):
         notes = list(facts["what"])
         if plan:

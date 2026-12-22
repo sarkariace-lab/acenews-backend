@@ -1,0 +1,152 @@
+"""Gemini outages and daily quotas must not burn the stories of the queue."""
+
+import time
+from unittest.mock import Mock
+
+import pytest
+
+import current_affairs as news
+import education as edu
+from acenews import budget
+
+OK = {"candidates": []}
+
+
+def reply(status, quota=""):
+    violation = {"quotaId": quota, "quotaValue": "20"}
+    body = OK if status == 200 else {"error": {"details": [{"violations": [violation]}]}}
+    return Mock(status_code=status, json=lambda: body)
+
+
+@pytest.fixture
+def gemini(monkeypatch):
+    monkeypatch.setattr(news, "GEMINI_API_KEY", "fixture")
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["first", "second"])
+    monkeypatch.setattr(news, "GEMINI_CIRCUIT_STATE", {})
+    monkeypatch.setattr(news, "_last_reviewer", None)
+    monkeypatch.setattr(news, "_busy_seconds", 0)
+    waits = []
+    monkeypatch.setattr(budget, "wait", waits.append)
+
+    def answer(replies):
+        asked = []
+
+        def post(url, **_):
+            model = url.split("/models/")[1].split(":")[0]
+            asked.append(model)
+            return replies(model, len(asked))
+
+        monkeypatch.setattr(news.requests, "post", post)
+        return asked
+
+    return answer, waits
+
+
+def test_request_waits_out_an_outage_of_every_model(gemini):
+    answer, waits = gemini
+    # Both models are overloaded for the first round of three tries each.
+    asked = answer(lambda model, n: reply(503 if n <= 6 else 200))
+    assert news.request_gemini_with_fallback({}) == (OK, "first")
+    assert len(asked) == 7 and news.GEMINI_BUSY_PAUSES[0] in waits
+
+
+def test_open_circuits_are_a_reason_to_wait_not_to_fail(gemini):
+    answer, waits = gemini
+    answer(lambda model, n: reply(200))
+    for model in ("first", "second"):
+        news.get_gemini_circuit_state(model)["skip_calls_remaining"] = 12
+    assert news.request_gemini_with_fallback({}) == (OK, "first")
+    assert waits == [news.GEMINI_BUSY_PAUSES[0]]
+
+
+def test_daily_quota_disables_the_model_without_retries(gemini, capsys):
+    answer, waits = gemini
+    day = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+    asked = answer(lambda model, n: reply(429, day) if model == "first" else reply(200))
+    assert news.request_gemini_with_fallback({}) == (OK, "second")
+    assert news.request_gemini_with_fallback({}) == (OK, "second")
+    assert asked == ["first", "second", "second"] and not waits
+    assert "first | daily limit 20" in capsys.readouterr().out
+    assert news.gemini_available()
+    answer(lambda model, n: reply(429, day))
+    assert news.request_gemini_with_fallback({}) == (None, None)
+    assert not news.gemini_available() and not waits
+
+
+def test_minute_quota_is_retried(gemini):
+    answer, _ = gemini
+    asked = answer(lambda model, n: reply(429, "GenerateRequestsPerMinute") if n == 1 else reply(200))
+    assert news.request_gemini_with_fallback({}) == (OK, "first") and len(asked) == 2
+
+
+def test_waiting_is_bounded_for_the_whole_run(gemini, monkeypatch):
+    answer, waits = gemini
+    answer(lambda model, n: reply(503))
+    monkeypatch.setattr(news, "GEMINI_BUSY_LIMIT", 60)
+    assert news.request_gemini_with_fallback({}) == (None, None)
+    assert [w for w in waits if w >= 20] == [20]
+
+
+def test_preferred_models_do_not_change_the_order_of_later_requests(gemini):
+    answer, _ = gemini
+    asked = answer(lambda model, n: reply(200))
+    with news.prefer_gemini_models("second"):
+        news.request_gemini_with_fallback({})
+    news.request_gemini_with_fallback({})
+    assert asked == ["second", "first"]
+
+
+def test_scarce_model_helps_once_and_does_not_take_over(gemini, monkeypatch):
+    answer, _ = gemini
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["small", "gemini-3.5-flash"])
+    asked = answer(lambda model, n: reply(404 if n == 1 else 200))
+    news.request_gemini_with_fallback({})
+    assert asked == ["small", "gemini-3.5-flash"]
+    assert news.get_enabled_gemini_models()[0] == "small"
+
+
+def test_pause_extends_the_article_but_never_the_run(monkeypatch):
+    monkeypatch.setattr(budget.time, "sleep", lambda s: None)
+    with budget.article(time.monotonic() + 10_000):
+        before = budget.current.get().deadline
+        budget.pause(45)
+        assert budget.current.get().deadline == before + 45
+    with budget.article(time.monotonic() + 30):
+        with pytest.raises(budget.Exhausted):
+            budget.pause(45)
+
+
+def test_busy_judge_of_the_exam_desk_gets_more_time(gemini, monkeypatch):
+    answer, waits = gemini
+    judge = news.GEMINI_SCARCE_MODELS[0]
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["first", judge])
+    asked = answer(lambda model, n: reply(503 if model == judge and n <= 3 else 200))
+    with news.prefer_gemini_models(judge):
+        assert news.request_gemini_with_fallback({}) == (OK, judge)
+    assert asked == [judge] * 4 and waits == [8, 16, 32]
+    # An article does not wait that long for it.
+    monkeypatch.setattr(news, "GEMINI_MODELS", [judge, "second"])
+    asked = answer(lambda model, n: reply(503 if model == judge else 200))
+    waits.clear()
+    assert news.request_gemini_with_fallback({}) == (OK, "second")
+    assert asked == [judge] * 3 + ["second"] and sum(waits) < 5
+
+
+def test_preferred_models_of_an_outer_block_come_back(gemini):
+    answer, _ = gemini
+    asked = answer(lambda model, n: reply(200))
+    with news.prefer_gemini_models("second"):
+        with news.prefer_gemini_models("first"):
+            news.request_gemini_with_fallback({})
+        news.request_gemini_with_fallback({})
+    news.request_gemini_with_fallback({})
+    assert asked == ["first", "second", "first"]
+
+
+def test_request_sets_the_answer_length_and_the_thinking_level():
+    sent = []
+    done = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "{}"}]}}]}
+    gen = edu.Generator(lambda payload: (sent.append(payload["generationConfig"]) or done, "first"), True, 5)
+    assert gen.ask("Sort", {}, {}, output=60000, thinking="medium") == {} == gen.ask("Write", {}, {})
+    assert sent[0]["maxOutputTokens"] == 60000 and sent[0]["thinkingConfig"] == {"thinkingLevel": "medium"}
+    assert sent[1]["maxOutputTokens"] == 12000 and "thinkingConfig" not in sent[1]

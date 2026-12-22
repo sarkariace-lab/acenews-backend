@@ -8,7 +8,8 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 VERSION = os.getenv("GITHUB_SHA") or "typed-1"
-PERMANENT = {"subscription", "thin_source", "robots_denied"}
+# "thin_source" is not among them: a better page reader may find the story after all.
+PERMANENT = {"subscription", "robots_denied"}
 TRANSIENT = {
     "robots_unavailable",
     "network",
@@ -36,13 +37,10 @@ def skip(record):
     )
 
 
-def rank(stats):
+def refuses(stats):
+    """True for an outlet whose pages practically never open to this crawler."""
     attempts = stats.get("attempts", 0)
-    return (
-        (stats.get("passes", 0) + 1)
-        / (attempts + 2)
-        * (1 - stats.get("preflight_failures", 0) / (attempts + 2))
-    )
+    return attempts >= 20 and stats.get("preflight_failures", 0) >= 0.97 * attempts
 
 
 class History:
@@ -81,7 +79,7 @@ class History:
                 for snap in query.stream():
                     target[snap.id] = snap.to_dict()
         for row in rows:
-            row["_access_score"] = rank(self.stats.get(row["source"], {}))
+            row["_outlet_closed"] = refuses(self.stats.get(row["source"], {}))
 
     def failure(self, row, reason, preflight=False):
         name = row["source"]
@@ -93,18 +91,22 @@ class History:
         uid = key(row)
         record = dict(hash=uid, reason=reason, code_version=VERSION)
         self.rejected[uid] = record
-        if self.apply:
-            self.db.collection("_rejected_urls").document(uid).set(record)
+        self.write("_rejected_urls", uid, record)
 
-    def flush(self):
+    def write(self, collection, name, data, **how):
+        """Bookkeeping for later runs. It must never stop the one that is publishing."""
         if not self.apply:
             return
+        try:
+            self.db.collection(collection).document(name).set(data, **how)
+        except Exception as exc:
+            print("::warning::", collection, "not written:", type(exc).__name__)
+
+    def flush(self):
         for source, stats in self.delta.items():
-            self.db.collection("_source_stats").document(source).set(
-                {
-                    k: firestore.Increment(stats[k])
-                    for k in ("attempts", "passes", "preflight_failures")
-                },
-                merge=True,
-            )
+            counts = {
+                k: firestore.Increment(stats[k])
+                for k in ("attempts", "passes", "preflight_failures")
+            }
+            self.write("_source_stats", source, counts, merge=True)
         self.delta.clear()

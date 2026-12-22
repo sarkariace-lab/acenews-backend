@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 import current_affairs as news
 from acenews import (
+    desk,
     quality as Q,
     publication as pub,
     study,
@@ -186,8 +187,7 @@ def test_zero_valid_stories_generates_report_without_public_writes(
     monkeypatch.setattr(storage, "blocklist", lambda _: set())
     monkeypatch.setattr(storage, "prior_articles", lambda _: {})
     monkeypatch.setattr(pub.Run, "feeds", lambda *args: [])
-    monkeypatch.setattr(news, "select_candidates", lambda rows: [ROW])
-    monkeypatch.setattr(news, "build_balanced_processing_queue", lambda rows: rows)
+    monkeypatch.setattr(desk, "plan", lambda *args: [ROW])
     monkeypatch.setattr(pub, "evidence", Mock(side_effect=ValueError("restricted")))
     save = Mock()
     monkeypatch.setattr(pub, "commit_selected", save)

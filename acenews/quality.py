@@ -24,6 +24,16 @@ PRIORITY = frozenset(
             "Al Jazeera",
             "NDTV",
             "Times of India",
+            "PIB",
+            "Akashvani News",
+            "DD News",
+            "The Hindu BusinessLine",
+            "The New Indian Express",
+            "Deccan Herald",
+            "Mint",
+            "LiveLaw",
+            "UN News",
+            "Down To Earth",
         ],
     )
 )

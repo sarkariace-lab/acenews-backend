@@ -79,6 +79,9 @@ WALL = patterns(
         r"upgrade and unlock|subscribe to (?:continue|read)|premium stories|verify you are human|captcha challenge|sign in to read|log in to continue|free articles remaining|metered paywall",
     ],
 )
+# Advertisements for a paid tier. On a page that declares itself free they are
+# furniture, not a wall (Mint prints "Premium Stories" in every page's menu).
+PROMOTION = patterns("promotions", [r"premium stories|upgrade and unlock"])
 JUNK = patterns(
     "boilerplate",
     [

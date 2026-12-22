@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlencode, urlsplit
 import requests
 from bs4 import BeautifulSoup
-from . import config as C, editor as E, storage as S
+from . import config as C, dates, editor as E, storage as S
 from .fetch import Crawler, canonical, clean, page_text
 
 HOSTS = {"search.worldbank.org", "api.crossref.org"}
@@ -172,15 +172,23 @@ class Research:
                 continue
             ref["date"] = when.date().isoformat()
             ranked.append(
-                (len(matched) + len(title & set(terms)) + (100 if sibling else 0), ref)
+                (
+                    len(matched) + len(title & set(terms)) + (100 if sibling else 0),
+                    ref,
+                    row.get("source_text"),
+                    when,
+                )
             )
-        for _, ref in sorted(ranked, key=lambda pair: -pair[0])[:3]:
+        for _, ref, stored, when in sorted(ranked, key=lambda item: -item[0])[:3]:
             try:
-                resp = self.news_crawl.get(ref["url"])
-                # Avoid mistaking cross-site redirects for independent reporting.
-                if site(resp.url) != site(ref["url"]):
-                    continue
-                text = page_text(resp.text)
+                if stored:
+                    text = stored
+                else:
+                    resp = self.news_crawl.get(ref["url"])
+                    # Avoid mistaking cross-site redirects for independent reporting.
+                    if site(resp.url) != site(ref["url"]):
+                        continue
+                    text = page_text(resp.text)
             except (ValueError, requests.RequestException):
                 continue
             if len(text) > 3600:
@@ -194,7 +202,7 @@ class Research:
                 or reprint(raw, text)
             ):
                 continue
-            yield dict(ref, text=text)
+            yield dates.dated(dict(ref, text=text), when)
             return
 
     def for_story(self, row, raw, notes, topic):

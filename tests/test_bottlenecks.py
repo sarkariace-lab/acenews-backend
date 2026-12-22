@@ -93,7 +93,8 @@ def test_edit_repairs_stop_with_calls_left_for_audit(monkeypatch):
         budget.current.get().calls = budget.ARTICLE_CALLS - 3
         with pytest.raises(study.DraftRejected):
             study.edit_article(
-                gen, dict(title="t"), "draft", [{}], None, 80, "polity", None, [], plan
+                gen, dict(title="t"), "draft", [dict(text="")], study.E.Guard("t", ""), 80,
+                "polity", None, [], plan
             )
     # The first edit runs; the repair is skipped so the audit keeps its calls.
     assert gen.ask.call_count == 1

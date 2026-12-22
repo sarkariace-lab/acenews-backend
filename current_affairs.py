@@ -8,6 +8,7 @@ import os
 import hashlib
 
 from bs4 import BeautifulSoup
+from contextlib import contextmanager
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -46,7 +47,6 @@ IMAGE_BACKEND_BASE_URL = os.getenv(
 ).rstrip("/")
 
 
-
 # ============================================================
 # DEEP EXPLANATION / QUALITY CONFIGURATION
 # ============================================================
@@ -58,14 +58,8 @@ GEMINI_API_KEY = os.getenv(
     ""
 ).strip()
 
-# Keep the same production fallback strategy used by GeminiHelper.java.
-#
-# Order:
-# 1. gemini-3.6-flash
-# 2. gemini-3.5-flash
-# 3. gemini-3.5-flash-lite
-#
-# Each name can still be overridden from the environment without changing code.
+# Tried in this order. A model that is busy, retired or out of its free daily
+# requests hands over to the next one. Every name can be set in the environment.
 GEMINI_MODELS = [
 
     os.getenv(
@@ -82,11 +76,38 @@ GEMINI_MODELS = [
         "GEMINI_FALLBACK_MODEL_2",
         "gemini-3.5-flash-lite"
     ).strip(),
+
+    # Each model has its own free daily quota, so one more model is one more quota.
+    os.getenv(
+        "GEMINI_FALLBACK_MODEL_3",
+        "gemini-3.1-flash-lite"
+    ).strip(),
+
+    os.getenv(
+        "GEMINI_FALLBACK_MODEL_4",
+        "gemini-4-hydrogen"
+    ).strip(),
 ]
+
+# The exam desk asks these to compare the best events of the day, the best judge of
+# exam news first. On 150 headlines (December 2026) gemini-4-hydrogen put 18 of the 19
+# most useful ones into its top 30, the flash-lite models 12 to 14. The free tier gives
+# the flash models 20 requests a day and names no number for hydrogen, so an article
+# takes one of these only while the smaller models do not answer.
+GEMINI_SCARCE_MODELS = ("gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash")
+
+# The first look at more than a thousand headlines needs many requests. This model
+# judged them better than gemini-3.5-flash-lite, which writes most articles. With some
+# thinking it also sorts the reports into events as well as the larger models.
+GEMINI_FIRST_LOOK = ("gemini-3.1-flash-lite",)
 
 
 # Same retry philosophy as GeminiHelper.java.
 GEMINI_MAX_ATTEMPTS_PER_MODEL = 3
+
+# A busy scarce model gets more time inside a preferred block: its few answers shape
+# the whole edition. Seconds between the attempts.
+GEMINI_PATIENT_PAUSES = (8, 16, 32)
 
 GEMINI_INITIAL_RETRY_DELAY_SECONDS = 0.9
 
@@ -118,6 +139,12 @@ GEMINI_CIRCUIT_FAILURE_THRESHOLD = 2
 GEMINI_CIRCUIT_SKIP_CALLS = 12
 
 GEMINI_CIRCUIT_STATE = {}
+
+# When every model is busy at once, a request waits and tries again. Failing at
+# once used to burn the next stories of the queue within seconds. The second
+# number bounds the waiting of a whole run.
+GEMINI_BUSY_PAUSES = (20, 45, 90)
+GEMINI_BUSY_LIMIT = 1800
 
 DEEP_AI_ENABLED = (
     os.getenv(
@@ -193,59 +220,30 @@ ABSOLUTE_CATEGORY_MAXIMUMS = {
 }
 
 
-# ============================================================
-# BALANCED CANDIDATE ENGINE
-# ============================================================
-#
-# Selection happens from the complete deduplicated article set BEFORE
-# one high-priority source can consume the entire global candidate pool.
-#
-CATEGORY_CANDIDATE_TARGETS = {
-    "National": 75,
-    "Economy": 50,
-    "International": 45,
-    "Science": 45,
-    "Sports": 35,
-}
-
-CATEGORY_PROCESSING_LIMITS = {
-    "National": 48,
-    "Economy": 36,
-    "International": 32,
-    "Science": 32,
-    "Sports": 26,
-}
-
-CATEGORY_CANDIDATE_SOURCE_CAPS = {
-    "National": 32,
-    "Economy": 24,
-    "International": 20,
-    "Science": 26,
-    "Sports": 24,
-}
-
 EMERGENCY_FILL_MIN_QUALITY = FINAL_QUALITY_MIN_SCORE
 
-SPORTS_SOURCES = {"ESPN", "BBC Sport", "Indian Express Sports", "Hindustan Times Sports"}
+SPORTS_SOURCES = {"BBC Sport", "Indian Express Sports", "Hindustan Times Sports"}
 
+# Stories one outlet may have in an edition before others go first. Default 8.
 SOURCE_FINAL_CAPS = {
     "The Hindu": 14,
     "Indian Express": 12,
-    "Science Daily": 10,
+    "The Hindu BusinessLine": 12,
+    "DD News": 12,
+    "Akashvani News": 10,
     "ThePrint": 10,
-    "Hindustan Times": 8,
+    "The New Indian Express": 10,
+    "Hindustan Times": 10,
+    "Science Daily": 6,
     "Mongabay India": 6,
-    "Economic Times": 8,
+    "LiveLaw": 5,
     "NDTV": 7,
     "Times of India": 7,
     "BBC World": 7,
     "Al Jazeera": 7,
-    "ESPN": 6,
-    "BBC Sport": 6,
+    "BBC Sport": 4,
     "Indian Express Sports": 6,
     "Hindustan Times Sports": 5,
-    "Google News - India": 0,
-    "Google News - World": 0,
 }
 
 CATEGORY_ORDER = [
@@ -308,12 +306,6 @@ if not 1 <= MAX_ARTICLES <= 50:
     raise ValueError("ACENEWS_MAX_ARTICLES must be between 1 and 50")
 
 
-# Maximum size of the balanced candidate pool.
-# The selector still uses category quotas, so this does NOT mean
-# 280 Gemini calls will always happen.
-CANDIDATE_POOL = 280
-
-
 # News older than this will be ignored
 MAX_AGE_DAYS = 3
 
@@ -346,50 +338,37 @@ HEADERS = {
 # ============================================================
 # SOURCE PRIORITY
 #
-# Higher number = higher priority
-#
-# 1. The Hindu
-# 2. Indian Express
-# 3. Science Daily
-# 4. Other serious sources
+# Which report of an event is written up when several outlets carry it, and
+# the order of equally recent stories in the edition. It never decides
+# whether a story is selected: the exam desk does.
 # ============================================================
 
 SOURCE_PRIORITY = {
-
     "The Hindu": 100,
-
-    "Indian Express": 95,
-
-    "Science Daily": 90,
+    "PIB": 98,
     "NASA": 96,
-
-    "Google News - India": 80,
-
-    "NDTV": 72,
-
-    "Times of India": 65,
-
+    "Indian Express": 95,
+    "The Hindu BusinessLine": 93,
+    "Science Daily": 90,
+    "DD News": 89,
     "ThePrint": 88,
-
-    "Hindustan Times": 70,
-
+    "LiveLaw": 87,
+    "Akashvani News": 86,
     "Mongabay India": 85,
-
-    "Google News - World": 55,
-
-    "BBC World": 50,
-
-    "Al Jazeera": 48,
-
-    "Economic Times": 60,
-
-    "ESPN": 35,
-
-    "BBC Sport": 45,
-
+    "Down To Earth": 84,
+    "The New Indian Express": 83,
+    "Economic Times": 80,
+    "Mint": 79,
+    "UN News": 78,
+    "Deccan Herald": 76,
+    "NDTV": 72,
+    "Hindustan Times": 70,
+    "Times of India": 65,
     "Indian Express Sports": 60,
-
     "Hindustan Times Sports": 55,
+    "BBC World": 50,
+    "Al Jazeera": 48,
+    "BBC Sport": 45,
 }
 
 
@@ -397,129 +376,114 @@ SOURCE_PRIORITY = {
 # MULTIPLE NEWS SOURCES
 # ============================================================
 
+_BL = "https://www.thehindubusinessline.com/"
+_ET = "https://economictimes.indiatimes.com/"
+_HT = "https://www.hindustantimes.com/feeds/rss/"
+_AIR = "https://www.newsonair.gov.in/category/"
+_DD = "https://ddnews.gov.in/en/category/"
+
+# (outlet, feed). An outlet may have several feeds. Outlets whose pages are closed
+# to readers without a subscription or to crawlers still count: their headlines tell
+# the exam desk what matters, and an open outlet's report of the event is written up.
 RSS_SOURCES = [
 
     # --------------------------------------------------------
-    # NATIONAL / INDIA
-    # HIGHEST PRIORITY
+    # GOVERNMENT
     # --------------------------------------------------------
 
-    (
-        "The Hindu",
-        "https://www.thehindu.com/news/national/feeder/default.rss"
-    ),
-
-    (
-        "Indian Express",
-        "https://indianexpress.com/section/india/feed/"
-    ),
-
-    (
-        "Google News - India",
-        "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"
-    ),
-
-    (
-        "NDTV",
-        "https://feeds.feedburner.com/ndtvnews-india-news"
-    ),
-
-    (
-        "Times of India",
-        "https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms"
-    ),
-
-    # Business Standard answers 403 to crawlers for robots.txt itself, so it
-    # can never be read; open national sources replace it.
-    (
-        "ThePrint",
-        "https://theprint.in/category/india/feed/"
-    ),
-
-    (
-        "Hindustan Times",
-        "https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml"
-    ),
-
-    (
-        "Mongabay India",
-        "https://india.mongabay.com/feed/"
-    ),
-
+    # PIB answers 403 to every automated reader, also for robots.txt (checked December
+    # 2026). The feed stays listed so that it works the day PIB opens it. Until then its
+    # announcements arrive through the two public broadcasters below.
+    ("PIB", "https://www.pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3"),
+    ("Akashvani News", _AIR + "national/feed/"),
+    ("Akashvani News", _AIR + "national/feed/?paged=2"),
+    ("Akashvani News", _AIR + "national/feed/?paged=3"),
+    ("Akashvani News", _AIR + "international/feed/"),
+    ("Akashvani News", _AIR + "business/feed/"),
+    ("Akashvani News", _AIR + "sports/feed/"),
+    ("Akashvani News", _AIR + "miscellaneous/feed/"),
+    ("DD News", _DD + "national/feed/"),
+    ("DD News", _DD + "national/feed/?paged=2"),
+    ("DD News", _DD + "national/feed/?paged=3"),
+    ("DD News", _DD + "international/feed/"),
+    ("DD News", _DD + "business/feed/"),
+    ("DD News", _DD + "sports/feed/"),
+    ("DD News", _DD + "health/feed/"),
+    ("DD News", _DD + "environment/feed/"),
 
     # --------------------------------------------------------
-    # SCIENCE / TECHNOLOGY
-    # HIGH PRIORITY
+    # NATIONAL
     # --------------------------------------------------------
 
-    (
-        "NASA",
-        "https://www.nasa.gov/news-release/feed/"
-    ),
-    (
-        "Science Daily",
-        "https://www.sciencedaily.com/rss/top/science.xml"
-    ),
-
-
-    # --------------------------------------------------------
-    # INTERNATIONAL
-    # SECONDARY
-    # --------------------------------------------------------
-
-    (
-        "Google News - World",
-        "https://news.google.com/rss/headlines/section/topic/WORLD"
-        "?hl=en-IN&gl=IN&ceid=IN:en"
-    ),
-
-    (
-        "BBC World",
-        "https://feeds.bbci.co.uk/news/world/rss.xml"
-    ),
-
-    (
-        "Al Jazeera",
-        "https://www.aljazeera.com/xml/rss/all.xml"
-    ),
-
+    ("The Hindu", "https://www.thehindu.com/news/national/feeder/default.rss"),
+    ("The Hindu", "https://www.thehindu.com/business/Economy/feeder/default.rss"),
+    ("The Hindu", "https://www.thehindu.com/sci-tech/feeder/default.rss"),
+    ("The Hindu", "https://www.thehindu.com/news/international/feeder/default.rss"),
+    ("Indian Express", "https://indianexpress.com/section/india/feed/"),
+    ("The New Indian Express", "https://www.newindianexpress.com/stories.rss"),
+    ("The New Indian Express", "https://www.newindianexpress.com/api/v1/collections/business.rss"),
+    ("Hindustan Times", _HT + "india-news/rssfeed.xml"),
+    ("Hindustan Times", _HT + "world-news/rssfeed.xml"),
+    ("Hindustan Times", _HT + "business/rssfeed.xml"),
+    ("ThePrint", "https://theprint.in/category/india/feed/"),
+    ("ThePrint", "https://theprint.in/category/defence/feed/"),
+    ("ThePrint", "https://theprint.in/category/diplomacy/feed/"),
+    ("Deccan Herald", "https://www.deccanherald.com/api/v1/collections/india.rss"),
+    ("Deccan Herald", "https://www.deccanherald.com/api/v1/collections/business.rss"),
+    ("LiveLaw", "https://www.livelaw.in/google_feeds.xml"),
+    ("NDTV", "https://feeds.feedburner.com/ndtvnews-india-news"),
+    ("Times of India", "https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms"),
 
     # --------------------------------------------------------
     # ECONOMY
-    # SECONDARY
     # --------------------------------------------------------
 
-    (
-        "Economic Times",
-        "https://economictimes.indiatimes.com/rssfeedsdefault.cms"
-    ),
+    ("The Hindu BusinessLine", _BL + "economy/feeder/default.rss"),
+    ("The Hindu BusinessLine", _BL + "economy/policy/feeder/default.rss"),
+    ("The Hindu BusinessLine", _BL + "economy/agri-business/feeder/default.rss"),
+    ("The Hindu BusinessLine", _BL + "money-and-banking/feeder/default.rss"),
+    ("The Hindu BusinessLine", _BL + "news/national/feeder/default.rss"),
+    ("The Hindu BusinessLine", _BL + "news/science/feeder/default.rss"),
+    # The default Economic Times feed is mostly share prices.
+    ("Economic Times", _ET + "news/economy/rssfeeds/1373380680.cms"),
+    ("Economic Times", _ET + "news/india/rssfeeds/81582957.cms"),
+    ("Economic Times", _ET + "news/defence/rssfeeds/46687796.cms"),
+    ("Economic Times", _ET + "industry/banking/finance/rssfeeds/13358259.cms"),
+    ("Economic Times", _ET + "news/science/rssfeeds/39872847.cms"),
+    ("Mint", "https://www.livemint.com/rss/economy"),
+    ("Mint", "https://www.livemint.com/rss/news"),
+    ("Mint", "https://www.livemint.com/rss/industry"),
 
+    # --------------------------------------------------------
+    # INTERNATIONAL
+    # --------------------------------------------------------
+
+    ("UN News", "https://news.un.org/feed/subscribe/en/news/all/rss.xml"),
+    ("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+    ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
+
+    # --------------------------------------------------------
+    # SCIENCE, TECHNOLOGY, ENVIRONMENT
+    # --------------------------------------------------------
+
+    ("NASA", "https://www.nasa.gov/news-release/feed/"),
+    ("Science Daily", "https://www.sciencedaily.com/rss/top/science.xml"),
+    ("Science Daily", "https://www.sciencedaily.com/rss/top/health.xml"),
+    ("Science Daily", "https://www.sciencedaily.com/rss/top/environment.xml"),
+    ("Mongabay India", "https://india.mongabay.com/feed/"),
+    ("Down To Earth", "https://www.downtoearth.org.in/api/v1/collections/climate-change.rss"),
 
     # --------------------------------------------------------
     # SPORTS
-    # LOWER PRIORITY
     # --------------------------------------------------------
 
-    (
-        "ESPN",
-        "https://www.espn.com/espn/rss/news"
-    ),
-
-    (
-        "Indian Express Sports",
-        "https://indianexpress.com/section/sports/feed/"
-    ),
-
-    (
-        "Hindustan Times Sports",
-        "https://www.hindustantimes.com/feeds/rss/sports/rssfeed.xml"
-    ),
-
-    (
-        "BBC Sport",
-        "https://feeds.bbci.co.uk/sport/rss.xml"
-    ),
+    ("Indian Express Sports", "https://indianexpress.com/section/sports/feed/"),
+    ("Hindustan Times Sports", _HT + "sports/rssfeed.xml"),
+    ("BBC Sport", "https://feeds.bbci.co.uk/sport/rss.xml"),
 ]
+
+# These feeds carry the complete story. Their web pages often do not.
+FULL_TEXT_FEEDS = {"Akashvani News", "DD News"}
 
 
 # ============================================================
@@ -562,41 +526,6 @@ def clean_text(text):
     )
 
     return text.strip()
-
-
-# ============================================================
-# NORMALIZE TITLE
-# ============================================================
-
-def normalize_title(title):
-
-    title = clean_text(
-        title
-    )
-
-    title = re.sub(
-        r"\s*[-|]\s*"
-        r"(NDTV|The Hindu|BBC|CNN|Reuters|ESPN|Science Daily|"
-        r"Indian Express|Times of India|Hindustan Times|ThePrint|Mongabay India)"
-        r".*?$",
-        "",
-        title,
-        flags=re.I
-    )
-
-    title = re.sub(
-        r"[^a-zA-Z0-9\s]",
-        " ",
-        title
-    )
-
-    title = re.sub(
-        r"\s+",
-        " ",
-        title
-    )
-
-    return title.strip().lower()
 
 
 # ============================================================
@@ -1314,247 +1243,6 @@ def generate_fallback_brief(
 
 
 # ============================================================
-# SCIENCE KEYWORDS
-# ============================================================
-
-SCIENCE_KEYWORDS = [
-
-    "science",
-    "scientist",
-    "scientists",
-    "research",
-    "researcher",
-    "researchers",
-    "isro",
-    "nasa",
-    "space",
-    "satellite",
-    "rocket",
-    "launch",
-    "astronomy",
-    "astronomer",
-    "astronomers",
-    "galaxy",
-    "galaxies",
-    "universe",
-    "planet",
-    "mars",
-    "moon",
-    "solar",
-    "telescope",
-    "quantum",
-    "physics",
-    "chemistry",
-    "biology",
-    "biotechnology",
-    "genome",
-    "dna",
-    "gene",
-    "genetic",
-    "artificial intelligence",
-    "ai",
-    "machine learning",
-    "robot",
-    "robotics",
-    "fusion",
-    "climate",
-    "carbon",
-    "biodiversity",
-    "species",
-    "ecology",
-    "environment",
-    "vaccine",
-    "virus",
-    "bacteria",
-    "microbiome",
-    "cancer",
-    "neuroscience",
-    "brain",
-    "medical research",
-    "antivenom",
-    "dark matter",
-    "dark energy",
-    "black hole",
-]
-
-
-# ============================================================
-# SPORTS KEYWORDS
-# ============================================================
-
-SPORTS_KEYWORDS = [
-
-    "cricket",
-    "football",
-    "soccer",
-    "tennis",
-    "hockey",
-    "badminton",
-    "olympic",
-    "olympics",
-    "asia cup",
-    "world cup",
-    "ipl",
-    "fifa",
-    "icc",
-    "athlete",
-    "athletes",
-    "championship",
-    "tournament",
-    "medal",
-    "match",
-    "player",
-    "bowler",
-    "batsman",
-    "batter",
-    "nfl",
-    "nba",
-    "mlb",
-    "nhl",
-    "golf",
-    "premier league",
-    "champions league",
-    "nwsl",
-    "yankees",
-    "49ers",
-    "rams",
-    "cowboys",
-    "liverpool",
-    "manchester united",
-    "manchester city",
-    "barcelona",
-    "real madrid",
-]
-
-
-# ============================================================
-# ECONOMY KEYWORDS
-# ============================================================
-
-ECONOMY_KEYWORDS = [
-
-    "economy",
-    "economic",
-    "rbi",
-    "reserve bank",
-    "inflation",
-    "gdp",
-    "bank",
-    "banking",
-    "finance",
-    "financial",
-    "stock market",
-    "nse",
-    "bse",
-    "ipo",
-    "market",
-    "gst",
-    "tax",
-    "rupee",
-    "currency",
-    "trade",
-    "export",
-    "exports",
-    "import",
-    "imports",
-    "investment",
-    "interest rate",
-    "fiscal",
-    "budget",
-    "loan",
-    "deposit",
-    "business",
-    "commerce",
-    "sebi",
-    "monetary policy",
-    "repo rate",
-]
-
-
-# ============================================================
-# INTERNATIONAL KEYWORDS
-# ============================================================
-
-INTERNATIONAL_KEYWORDS = [
-
-    "united states",
-    "usa",
-    "america",
-    "china",
-    "russia",
-    "ukraine",
-    "israel",
-    "iran",
-    "pakistan",
-    "bangladesh",
-    "nepal",
-    "japan",
-    "europe",
-    "european union",
-    "united nations",
-    "brics",
-    "nato",
-    "foreign",
-    "international",
-    "diplomatic",
-    "diplomacy",
-    "summit",
-    "g20",
-    "g7",
-]
-
-
-# ============================================================
-# NATIONAL KEYWORDS
-# ============================================================
-
-NATIONAL_KEYWORDS = [
-
-    "india",
-    "indian",
-    "government",
-    "prime minister",
-    "chief minister",
-    "minister",
-    "ministry",
-    "parliament",
-    "lok sabha",
-    "rajya sabha",
-    "supreme court",
-    "high court",
-    "election",
-    "elections",
-    "assembly",
-    "state government",
-    "central government",
-    "cabinet",
-    "police",
-    "army",
-    "air force",
-    "navy",
-    "railway",
-    "railways",
-    "upsc",
-    "ssc",
-    "education",
-    "health ministry",
-    "defence ministry",
-    "home ministry",
-    "law ministry",
-    "judiciary",
-    "constitution",
-    "scheme",
-    "yojana",
-    "policy",
-    "bill",
-    "act",
-    "ordinance",
-    "reservation",
-    "court",
-]
-
-
-# ============================================================
 # WORD COUNT MATCHING
 # ============================================================
 
@@ -1625,47 +1313,6 @@ POLITICAL_EXCEPTIONS = [
     "supreme court","high court","parliament passes","lok sabha passes","rajya sabha passes",
     "president","governor","delimitation","census",
 ]
-
-
-def keyword_matches(
-    text,
-    keywords
-):
-
-    text = text.lower()
-
-    matches = []
-
-    for keyword in keywords:
-
-        keyword = keyword.lower()
-
-        if len(keyword) <= 3:
-
-            pattern = (
-                r"\b"
-                + re.escape(keyword)
-                + r"\b"
-            )
-
-            if re.search(
-                pattern,
-                text
-            ):
-
-                matches.append(
-                    keyword
-                )
-
-        else:
-
-            if has_term(text, keyword):
-
-                matches.append(
-                    keyword
-                )
-
-    return matches
 
 
 # ============================================================
@@ -2124,7 +1771,6 @@ def is_relevant_article(
             return False
 
     return True
-
 
 
 # ============================================================
@@ -2665,264 +2311,6 @@ def pre_reject_article(
 
 
 # ============================================================
-# REMOVE DUPLICATES
-# ============================================================
-
-def remove_duplicates(
-    articles
-):
-
-    unique = []
-
-    seen_titles = set()
-
-    seen_links = set()
-
-    for article in articles:
-
-        title_key = normalize_title(
-            article["title"]
-        )
-
-        link = article[
-            "link"
-        ].strip()
-
-        if not title_key:
-            continue
-
-        if title_key in seen_titles:
-            continue
-
-        if link in seen_links:
-            continue
-
-        seen_titles.add(
-            title_key
-        )
-
-        seen_links.add(
-            link
-        )
-
-        unique.append(
-            article
-        )
-
-    # --------------------------------------------------------
-    # FUZZY TITLE DUPLICATE CHECK
-    # --------------------------------------------------------
-
-    final_unique = []
-
-    existing_word_sets = []
-
-    for article in unique:
-
-        title = normalize_title(
-            article["title"]
-        )
-
-        words = set(
-            title.split()
-        )
-
-        if len(words) < 4:
-
-            final_unique.append(
-                article
-            )
-
-            existing_word_sets.append(
-                words
-            )
-
-            continue
-
-        duplicate = False
-
-        for existing_words in existing_word_sets:
-
-            if not existing_words:
-                continue
-
-            common_words = (
-                words
-                & existing_words
-            )
-
-            similarity = (
-                len(common_words)
-                / max(
-                    len(words),
-                    len(existing_words)
-                )
-            )
-
-            if similarity >= 0.82:
-
-                duplicate = True
-
-                break
-
-        if duplicate:
-            continue
-
-        final_unique.append(
-            article
-        )
-
-        existing_word_sets.append(
-            words
-        )
-
-    return final_unique
-
-
-# ============================================================
-# ARTICLE PRIORITY SCORE
-# ============================================================
-
-def article_priority_score(
-    article
-):
-
-    title = clean_text(
-        article["title"]
-    ).lower()
-
-    summary = clean_text(
-        article.get(
-            "rss_summary",
-            ""
-        )
-    ).lower()
-
-    source = article["source"]
-
-    article_date = article.get(
-        "datetime",
-        datetime.now()
-    )
-
-    score = 0
-
-    # --------------------------------------------------------
-    # SOURCE SCORE
-    # --------------------------------------------------------
-
-    score += 100 * article.get("_access_score",0.5)
-
-    # --------------------------------------------------------
-    # CATEGORY SIGNAL
-    # --------------------------------------------------------
-
-    science_matches = keyword_matches(
-        title,
-        SCIENCE_KEYWORDS
-    )
-
-    sports_matches = keyword_matches(
-        title,
-        SPORTS_KEYWORDS
-    )
-
-    economy_matches = keyword_matches(
-        title,
-        ECONOMY_KEYWORDS
-    )
-
-    international_matches = keyword_matches(
-        title,
-        INTERNATIONAL_KEYWORDS
-    )
-
-    national_matches = keyword_matches(
-        title,
-        NATIONAL_KEYWORDS
-    )
-
-    if science_matches:
-
-        score += min(
-            30,
-            len(science_matches) * 8
-        )
-
-    if national_matches:
-
-        score += min(
-            25,
-            len(national_matches) * 5
-        )
-
-    if sports_matches:
-
-        score += min(
-            10,
-            len(sports_matches) * 2
-        )
-
-    if economy_matches:
-
-        score += min(
-            12,
-            len(economy_matches) * 3
-        )
-
-    if international_matches:
-
-        score += min(
-            12,
-            len(international_matches) * 3
-        )
-
-    # --------------------------------------------------------
-    # RSS SUMMARY QUALITY
-    # --------------------------------------------------------
-
-    if len(summary) >= 100:
-
-        score += 5
-
-    elif len(summary) >= 50:
-
-        score += 2
-
-    # --------------------------------------------------------
-    # RECENCY BONUS
-    # --------------------------------------------------------
-
-    try:
-
-        age_hours = (
-            datetime.now()
-            - article_date
-        ).total_seconds() / 3600
-
-        if age_hours <= 6:
-
-            score += 20
-
-        elif age_hours <= 12:
-
-            score += 15
-
-        elif age_hours <= 24:
-
-            score += 10
-
-        elif age_hours <= 48:
-
-            score += 5
-
-    except Exception:
-        pass
-
-    return score
-
-
-# ============================================================
 # GET ARTICLE BRIEF
 # ============================================================
 
@@ -3078,7 +2466,6 @@ def get_article_brief(
         )
 
 
-
 # ============================================================
 # SOURCE MATERIAL FOR DEEP EXPLANATION
 # ============================================================
@@ -3195,7 +2582,6 @@ def get_magazine_image(article):
     return resolve_article_image({**article, "article_id": create_document_id(article)})
 
 
-
 # ============================================================
 # DEEP CURRENT AFFAIRS EXPLANATION
 # ============================================================
@@ -3289,6 +2675,41 @@ def parse_json_response(
 # Reuse a healthy reviewer for this process after failover. Each new job tries
 # the configured primary first, and failed requests still use the circuit breaker.
 _last_reviewer = None
+_preferred_models = ()
+_busy_seconds = 0
+
+
+@contextmanager
+def prefer_gemini_models(*names):
+    """Ask these models first inside the block. The larger free models allow only
+    a few requests a day, so they suit the few requests that shape the edition."""
+    global _preferred_models
+    before, _preferred_models = _preferred_models, names
+    try:
+        yield
+    finally:
+        _preferred_models = before
+
+
+def gemini_available():
+    """False once every configured model is retired or out of today's requests."""
+    return any(
+        not get_gemini_circuit_state(model)["permanently_unavailable"]
+        for model in get_enabled_gemini_models()
+    )
+
+
+def daily_quota_used(response):
+    """The daily limit when a 429 is final for this run, else "". One for the minute
+    passes. Google names the limits of free models only in this answer."""
+    try:
+        for detail in response.json()["error"]["details"]:
+            for violation in detail.get("violations") or []:
+                if "PerDay" in str(violation.get("quotaId")):
+                    return str(violation.get("quotaValue") or "unknown")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return ""
 
 
 def get_enabled_gemini_models():
@@ -3315,6 +2736,15 @@ def get_enabled_gemini_models():
             model
         )
 
+    if _preferred_models:
+        return sorted(
+            models,
+            key=lambda m: (
+                _preferred_models.index(m)
+                if m in _preferred_models
+                else len(_preferred_models)
+            ),
+        )
     if _last_reviewer in models:
         models.remove(_last_reviewer)
         models.insert(0, _last_reviewer)
@@ -3401,7 +2831,8 @@ def mark_gemini_success(
     model
 ):
     global _last_reviewer
-    _last_reviewer = model
+    if not _preferred_models and model not in GEMINI_SCARCE_MODELS:
+        _last_reviewer = model
     state = get_gemini_circuit_state(
         model
     )
@@ -3473,50 +2904,64 @@ def mark_gemini_capacity_failure(
         )
 
 
-def request_gemini_with_fallback(
+def request_gemini_with_fallback(payload):
+    """The answer and the model that gave it, or (None, None).
+
+    One logical request costs one per-article call, however many retries,
+    fallback models or pauses it takes, so an outage cannot crowd out static GK
+    or the quiz. The article deadline still bounds the retries of one round.
+    """
+    global _busy_seconds
+    from acenews import budget
+
+    if not GEMINI_API_KEY:
+        print("Gemini API key is missing.")
+        return None, None
+    if not get_enabled_gemini_models():
+        print("No Gemini models are configured.")
+        return None, None
+    budget.reserve()
+    for pause in (*GEMINI_BUSY_PAUSES, None):
+        data, model, busy = ask_gemini_models(payload)
+        if data is not None or not busy:
+            return data, model
+        if pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT:
+            break
+        print("Gemini busy on every model: waiting", pause, "seconds")
+        _busy_seconds += pause
+        budget.pause(pause)
+        for state in GEMINI_CIRCUIT_STATE.values():
+            state["skip_calls_remaining"] = 0
+    return None, None
+
+
+def ask_gemini_models(
     payload
 ):
     """
-    Mirrors the fallback strategy used in GeminiHelper.java:
+    One round over the models. Returns (data, model, busy); busy says that waiting
+    may help.
 
     - 404: model unavailable -> immediately move to next model.
     - 408/429/500/502/503/504: retry the same model.
     - network timeout/connection failure: retry the same model.
     - 400/401/403 and other hard client errors: stop immediately.
     - after retry exhaustion: move to the next model.
+    - 429 for the whole day: the model is finished for this run.
     """
-
-    if not GEMINI_API_KEY:
-
-        print(
-            "Gemini API key is missing."
-        )
-
-        return None, None
 
     from acenews import budget
     models = get_enabled_gemini_models()
-
-    if not models:
-
-        print(
-            "No Gemini models are configured."
-        )
-
-        return None, None
-
     last_error = ""
-
-    # One logical request costs one per-article call, however many 503 retries
-    # or fallback models it takes. The article deadline (budget.timeout/wait)
-    # still bounds the retries, so an outage cannot crowd out static GK or quiz.
-    budget.reserve()
+    busy = False
 
     for model in models:
 
         if should_skip_gemini_model(
             model
         ):
+            if not get_gemini_circuit_state(model)["permanently_unavailable"]:
+                busy = True
             continue
 
         endpoint = (
@@ -3526,8 +2971,14 @@ def request_gemini_with_fallback(
             + ":generateContent"
         )
 
+        pauses = (
+            GEMINI_PATIENT_PAUSES
+            if model in _preferred_models and model in GEMINI_SCARCE_MODELS
+            else tuple(map(get_gemini_retry_delay, range(GEMINI_MAX_ATTEMPTS_PER_MODEL - 1)))
+        )
+
         for attempt in range(
-            GEMINI_MAX_ATTEMPTS_PER_MODEL
+            len(pauses) + 1
         ):
 
             try:
@@ -3543,7 +2994,8 @@ def request_gemini_with_fallback(
                             GEMINI_API_KEY,
                     },
                     json=payload,
-                    timeout=budget.timeout(100)
+                    # The larger models think longer over a long list.
+                    timeout=budget.timeout(180 if _preferred_models else 100)
                 )
 
                 status_code = (
@@ -3585,7 +3037,7 @@ def request_gemini_with_fallback(
                         model
                     )
 
-                    return data, model
+                    return data, model, False
 
                 # ------------------------------------------------
                 # MODEL UNAVAILABLE
@@ -3625,17 +3077,25 @@ def request_gemini_with_fallback(
                         "HTTP " + str(status_code)
                     )
 
+                    limit = daily_quota_used(response) if status_code == 429 else ""
+                    if limit:
+                        mark_gemini_model_unavailable(model)
+                        print(
+                            "Gemini daily requests used up:",
+                            model,
+                            "| daily limit",
+                            limit,
+                            "-> disabled for this run; trying fallback",
+                        )
+                        break
+
                     if (
                         attempt
                         <
-                        GEMINI_MAX_ATTEMPTS_PER_MODEL - 1
+                        len(pauses)
                     ):
 
-                        delay = (
-                            get_gemini_retry_delay(
-                                attempt
-                            )
-                        )
+                        delay = pauses[attempt]
 
                         print(
                             "Gemini temporary error:",
@@ -3645,7 +3105,7 @@ def request_gemini_with_fallback(
                             "| attempt:",
                             attempt + 1,
                             "/",
-                            GEMINI_MAX_ATTEMPTS_PER_MODEL,
+                            len(pauses) + 1,
                             "| retrying in",
                             round(
                                 delay,
@@ -3660,6 +3120,7 @@ def request_gemini_with_fallback(
 
                         continue
 
+                    busy = True
                     mark_gemini_capacity_failure(
                         model
                     )
@@ -3691,7 +3152,7 @@ def request_gemini_with_fallback(
                     last_error
                 )
 
-                return None, None
+                return None, None, False
 
             except budget.Exhausted:
                 raise
@@ -3701,14 +3162,10 @@ def request_gemini_with_fallback(
                 if (
                     attempt
                     <
-                    GEMINI_MAX_ATTEMPTS_PER_MODEL - 1
+                    len(pauses)
                 ):
 
-                    delay = (
-                        get_gemini_retry_delay(
-                            attempt
-                        )
-                    )
+                    delay = pauses[attempt]
 
                     print(
                         "Gemini network error:",
@@ -3716,7 +3173,7 @@ def request_gemini_with_fallback(
                         "| attempt:",
                         attempt + 1,
                         "/",
-                        GEMINI_MAX_ATTEMPTS_PER_MODEL,
+                        len(pauses) + 1,
                         "| retrying in",
                         round(
                             delay,
@@ -3731,6 +3188,7 @@ def request_gemini_with_fallback(
 
                     continue
 
+                busy = True
                 mark_gemini_capacity_failure(
                     model
                 )
@@ -3754,7 +3212,7 @@ def request_gemini_with_fallback(
                     type(error).__name__
                 )
 
-                return None, None
+                return None, None, False
 
     print(
         "All Gemini models failed."
@@ -3767,7 +3225,7 @@ def request_gemini_with_fallback(
             last_error[:300]
         )
 
-    return None, None
+    return None, None, busy
 
 
 DEEP_EXPLANATION_RESPONSE_SCHEMA = {
@@ -3988,7 +3446,6 @@ Return ONLY valid JSON with exactly these keys:
     ] = model_used
 
     return parsed
-
 
 
 def split_clean_sentences(
@@ -4555,7 +4012,6 @@ def quality_gate(
     )
 
 
-
 # ============================================================
 # READING TIME
 # ============================================================
@@ -4572,7 +4028,6 @@ def get_reading_time_minutes(
         1,
         (words + 199) // 200
     )
-
 
 
 # ============================================================
@@ -4602,593 +4057,10 @@ def process_article(article, run=None):
 
 
 # ============================================================
-# BALANCED SOURCE / CATEGORY SELECTION
+# EDITION BALANCE
 # ============================================================
-
-def candidate_selection_score(
-    article
-):
-
-    category = article.get(
-        "_predicted_category"
-    )
-
-    if not category:
-
-        category = categorize_article(
-            article.get(
-                "title",
-                ""
-            ),
-            article.get(
-                "rss_summary",
-                ""
-            ),
-            article.get(
-                "source",
-                ""
-            )
-        )
-
-    relevance = exam_relevance_score(
-        article.get(
-            "title",
-            ""
-        ),
-        article.get(
-            "rss_summary",
-            ""
-        ),
-        article.get(
-            "source",
-            ""
-        ),
-        category
-    )
-
-    priority = article_priority_score(
-        article
-    )
-
-    try:
-
-        age_hours = (
-            datetime.now()
-            - article.get(
-                "datetime",
-                datetime.now()
-            )
-        ).total_seconds() / 3600
-
-    except Exception:
-
-        age_hours = 999
-
-    recency_bonus = max(
-        0,
-        36 - age_hours
-    )
-
-    return (
-        relevance * 2.2
-        + priority * 0.45
-        + recency_bonus * 0.30
-    )
-
-
-def select_category_candidates(
-    category,
-    articles,
-    target,
-    global_selected_links
-):
-
-    if not articles:
-        return []
-
-    # Highest-value items first.
-    articles.sort(
-        key=lambda item: (
-            item.get(
-                "_candidate_score",
-                0
-            ),
-            item.get(
-                "datetime",
-                datetime.min
-            )
-        ),
-        reverse=True
-    )
-
-    selected = []
-
-    source_counts = {}
-
-    source_cap = CATEGORY_CANDIDATE_SOURCE_CAPS.get(
-        category,
-        20
-    )
-
-    # --------------------------------------------------------
-    # PASS 1: source-diverse selection
-    # --------------------------------------------------------
-
-    for article in articles:
-
-        if len(selected) >= target:
-            break
-
-        link = article.get(
-            "link",
-            ""
-        )
-
-        if (
-            not link
-            or link in global_selected_links
-        ):
-            continue
-
-        source = article.get(
-            "source",
-            ""
-        )
-
-        if source_counts.get(
-            source,
-            0
-        ) >= source_cap:
-            continue
-
-        selected.append(
-            article
-        )
-
-        global_selected_links.add(
-            link
-        )
-
-        source_counts[
-            source
-        ] = (
-            source_counts.get(
-                source,
-                0
-            )
-            + 1
-        )
-
-    # --------------------------------------------------------
-    # PASS 2: if the category is still short, allow more from
-    # a strong specialist source instead of losing the category.
-    # --------------------------------------------------------
-
-    if len(selected) < target:
-
-        for article in articles:
-
-            if len(selected) >= target:
-                break
-
-            link = article.get(
-                "link",
-                ""
-            )
-
-            if (
-                not link
-                or link in global_selected_links
-            ):
-                continue
-
-            selected.append(
-                article
-            )
-
-            global_selected_links.add(
-                link
-            )
-
-    return selected
-
-
-def select_candidates(
-    articles
-):
-    """
-    Category-first candidate engine.
-
-    The old code sorted everything globally, so The Hindu / Indian Express /
-    Science Daily consumed almost the whole 180-story pool before Economic
-    Times, Business Standard and ESPN had a fair chance.
-
-    This version:
-    1. pre-classifies every deduplicated article,
-    2. builds independent category pools,
-    3. reserves a substantial pool for each category,
-    4. keeps source diversity inside each category,
-    5. then fills remaining global capacity with the best unused stories.
-    """
-
-    grouped = {
-        category: []
-        for category in CATEGORY_ORDER
-    }
-
-    all_scored = []
-
-    for article in articles:
-
-        source = clean_text(
-            article.get(
-                "source",
-                ""
-            )
-        )
-
-        # Aggregator entries are intentionally not allowed to consume
-        # category candidate slots.
-        if source.startswith(
-            "Google News"
-        ):
-            continue
-
-        category = categorize_article(
-            article.get(
-                "title",
-                ""
-            ),
-            article.get(
-                "rss_summary",
-                ""
-            ),
-            source
-        )
-
-        article_copy = article.copy()
-
-        article_copy[
-            "_predicted_category"
-        ] = category
-
-        article_copy[
-            "_priority_score"
-        ] = article_priority_score(
-            article_copy
-        )
-
-        article_copy[
-            "_exam_relevance_score"
-        ] = exam_relevance_score(
-            article_copy.get(
-                "title",
-                ""
-            ),
-            article_copy.get(
-                "rss_summary",
-                ""
-            ),
-            source,
-            category
-        )
-
-        article_copy[
-            "_candidate_score"
-        ] = candidate_selection_score(
-            article_copy
-        )
-
-        grouped[
-            category
-        ].append(
-            article_copy
-        )
-
-        all_scored.append(
-            article_copy
-        )
-
-    selected = []
-
-    selected_links = set()
-
-    print()
-    print("=" * 80)
-    print("RAW CATEGORY CANDIDATE SUPPLY")
-    print("=" * 80)
-
-    for category in CATEGORY_ORDER:
-
-        print(
-            f"{category}: "
-            f"{len(grouped[category])}"
-        )
-
-    # --------------------------------------------------------
-    # CATEGORY RESERVATION
-    # --------------------------------------------------------
-
-    for category in CATEGORY_ORDER:
-
-        target = CATEGORY_CANDIDATE_TARGETS.get(
-            category,
-            30
-        )
-
-        category_selected = select_category_candidates(
-            category,
-            grouped[
-                category
-            ],
-            target,
-            selected_links
-        )
-
-        selected.extend(
-            category_selected
-        )
-
-    # --------------------------------------------------------
-    # GLOBAL QUALITY FILL
-    # --------------------------------------------------------
-
-    if len(selected) < CANDIDATE_POOL:
-
-        all_scored.sort(
-            key=lambda item: (
-                item.get(
-                    "_candidate_score",
-                    0
-                ),
-                item.get(
-                    "datetime",
-                    datetime.min
-                )
-            ),
-            reverse=True
-        )
-
-        for article in all_scored:
-
-            if len(selected) >= CANDIDATE_POOL:
-                break
-
-            link = article.get(
-                "link",
-                ""
-            )
-
-            if (
-                not link
-                or link in selected_links
-            ):
-                continue
-
-            selected.append(
-                article
-            )
-
-            selected_links.add(
-                link
-            )
-
-    # Keep deterministic best-first ordering before the balanced queue
-    # performs category round-robin.
-    selected.sort(
-        key=lambda item: (
-            item.get(
-                "_candidate_score",
-                0
-            ),
-            item.get(
-                "datetime",
-                datetime.min
-            )
-        ),
-        reverse=True
-    )
-
-    return selected
-
-
-# ============================================================
-# BALANCED PROCESSING QUEUE
-# ============================================================
-
-def build_balanced_processing_queue(
-    candidates
-):
-
-    from acenews import config as policy, editor
-
-    def reader_candidate(item):
-        # Spend CPU time on likely reader-visible stories first. Only the
-        # post-extraction gate can actually approve a story.
-        score, _ = editor.score(
-            item.get("title", "") + " " + item.get("rss_summary", ""),
-            item["_predicted_category"],
-        )
-        return score >= policy.HERO
-
-    grouped = {
-        category: []
-        for category
-        in CATEGORY_ORDER
-    }
-
-    rejected_early = 0
-
-    for article in candidates:
-
-        rejected, reason = pre_reject_article(
-            article
-        )
-
-        if rejected:
-
-            article["_pre_rejected"]=reason
-            rejected_early += 1
-
-            print(
-                "PRE-REJECTED:",
-                reason,
-                "|",
-                clean_text(
-                    article.get(
-                        "title",
-                        ""
-                    )
-                )[:95]
-            )
-
-            continue
-
-        predicted_category = categorize_article(
-            article.get(
-                "title",
-                ""
-            ),
-            article.get(
-                "rss_summary",
-                ""
-            ),
-            article.get(
-                "source",
-                ""
-            )
-        )
-
-        score = exam_relevance_score(
-            article.get(
-                "title",
-                ""
-            ),
-            article.get(
-                "rss_summary",
-                ""
-            ),
-            article.get(
-                "source",
-                ""
-            ),
-            predicted_category
-        )
-
-        article_copy = article.copy()
-
-        article_copy[
-            "_predicted_category"
-        ] = predicted_category
-
-        article_copy[
-            "_exam_relevance_score"
-        ] = score
-
-        grouped[
-            predicted_category
-        ].append(
-            article_copy
-        )
-
-    for category in CATEGORY_ORDER:
-
-        grouped[
-            category
-        ].sort(
-            key=lambda item: (
-                reader_candidate(item),
-                item.get("_access_score",0.5),
-                item.get(
-                    "_exam_relevance_score",
-                    0
-                ),
-                item.get(
-                    "_priority_score",
-                    0
-                ),
-                item.get(
-                    "datetime",
-                    datetime.min
-                )
-            ),
-            reverse=True
-        )
-
-        keep = CATEGORY_PROCESSING_LIMITS.get(
-            category,
-            max(
-                18,
-                CATEGORY_TARGETS[
-                    category
-                ] * 3
-            )
-        )
-
-        grouped[
-            category
-        ] = grouped[
-            category
-        ][
-            :keep
-        ]
-
-    queue = []
-
-    indexes = {
-        category: 0
-        for category
-        in CATEGORY_ORDER
-    }
-
-    # Weighted rotation: each round takes stories in proportion to the
-    # category target (National 18 -> 3 per round, Sports 6 -> 1), so the
-    # category furthest from its target is not starved by equal turns.
-    smallest = min(CATEGORY_TARGETS.values())
-    weights = {
-        category: max(1, round(CATEGORY_TARGETS.get(category, smallest) / smallest))
-        for category in CATEGORY_ORDER
-    }
-
-    while True:
-
-        added = False
-
-        for category in CATEGORY_ORDER:
-
-            items = grouped[category]
-
-            for _ in range(weights[category]):
-                index = indexes[category]
-                if index >= len(items):
-                    break
-                queue.append(items[index])
-                indexes[category] += 1
-                added = True
-
-        if not added:
-            break
-
-    print()
-    print(
-        "EARLY BAD STORIES REJECTED:",
-        rejected_early
-    )
-
-    print(
-        "BALANCED PROCESSING QUEUE:",
-        len(queue)
-    )
-
-    for category in CATEGORY_ORDER:
-
-        print(
-            f"  {category}: "
-            f"{len(grouped[category])} candidates"
-        )
-
-    return queue
-
+#
+# acenews/desk.py decides which stories are written and in which order.
 
 def can_accept_primary(
     article,
@@ -5357,7 +4229,6 @@ def add_accepted_article(
         source,
         0
     ) + 1
-
 
 
 # ============================================================
@@ -5573,11 +4444,6 @@ def main():
         )
 
     print(
-        "CANDIDATE POOL:",
-        CANDIDATE_POOL
-    )
-
-    print(
         "MAX NEWS AGE:",
         MAX_AGE_DAYS,
         "days"
@@ -5585,12 +4451,13 @@ def main():
 
     print()
 
-    print("Source ranking uses access and historical pass rates")
+    print("The exam desk ranks events by their value for government exams")
     # ========================================================
     # INITIALIZE FIREBASE
     # ========================================================
 
     # A failed quiz can be backfilled after the bilingual edition passes review.
+    from acenews import desk
     from acenews.publication import Run, commit_selected
     from acenews.storage import quota_read
     from acenews.acebrain import AceBrain
@@ -5606,13 +4473,16 @@ def main():
     # FETCH ALL RSS SOURCES
     # ========================================================
 
-    for source_name, rss_url in RSS_SOURCES:
+    for source_name in dict.fromkeys(name for name, _ in RSS_SOURCES):
 
-        articles = run.feeds(source_name)
-
-        all_articles.extend(
-            articles
-        )
+        try:
+            all_articles.extend(run.feeds(source_name))
+        except Exception as error:
+            # One outlet that cannot be read must not cost the edition.
+            print("::warning::SOURCE SKIPPED", source_name, type(error).__name__)
+            run.failed_feeds.append(
+                dict(source=source_name, reason=type(error).__name__, status=None)
+            )
 
         time.sleep(
             SOURCE_DELAY
@@ -5638,9 +4508,7 @@ def main():
 
     run.report.data["raw"]=len(all_articles)
     run.report.data["budget_seconds"]=int(os.getenv("ACENEWS_RUN_SECONDS","8400"))
-    all_articles = remove_duplicates(
-        all_articles
-    )
+    all_articles = desk.unique(all_articles)
 
     print()
 
@@ -5650,62 +4518,23 @@ def main():
     )
 
     # ========================================================
-    # SORT BY PRIORITY
+    # EXAM DESK: VALUE EVERY HEADLINE, ONE ROW PER EVENT
     # ========================================================
 
-    all_articles.sort(
-        key=lambda x: (
-            article_priority_score(x),
-            x["datetime"]
-        ),
-        reverse=True
-    )
+    processing_queue = desk.plan(generation, run, all_articles, prefer_gemini_models)
 
-    # ========================================================
-    # SELECT LARGE CANDIDATE POOL
-    # ========================================================
-
-    candidates = select_candidates(
-        all_articles
-    )
-
-    print()
-
-    print(
-        "CANDIDATES SELECTED:",
-        len(candidates)
-    )
-
-    print_source_summary(
-        candidates
-    )
-
-    # ========================================================
-    # BUILD BALANCED PROCESSING QUEUE
-    # ========================================================
-
-    processing_queue = build_balanced_processing_queue(
-        candidates
-    )
-
-    # One event, one article: same-event stories from other outlets become
-    # corroborating sources instead of separate writer jobs.
-    from acenews.cluster import cluster
-    processing_queue, clustered = cluster(processing_queue)
+    print_source_summary(processing_queue)
     print(
         "SAME-EVENT CLUSTERS:",
         sum(1 for row in processing_queue if row.get("_cluster")),
         "| merged stories:",
-        len(clustered),
+        sum(len(row.get("_cluster") or ()) for row in processing_queue),
     )
 
     # ========================================================
     # DEEP PROCESS + QUALITY GATE + CATEGORY BALANCE
     # ========================================================
 
-    for candidate in candidates:
-        if candidate.get("_pre_rejected"):
-            run.history.failure(candidate,candidate["_pre_rejected"])
     processed_articles = []
 
     overflow_articles = []
@@ -5718,7 +4547,7 @@ def main():
 
     source_counts = {}
 
-    run.report.data.update(deduplicated=len(all_articles), candidates=len(candidates),queue=len(processing_queue))
+    run.report.data.update(deduplicated=len(all_articles), candidates=len(processing_queue),queue=len(processing_queue))
     for index, article in enumerate(run.eligible(processing_queue),start=1):
         try:
             print("WRITER QUEUE",index,"of at most",len(processing_queue))
@@ -5729,6 +4558,11 @@ def main():
             if not processed.get("_quality_pass",False):
                 if "generation_unavailable" in processed.get("_reject_reasons",[]):
                     run.unavailable(article)
+                    if not gemini_available():
+                        # Every free model is out of today's requests. Save what is ready.
+                        run.stop_reason = "gemini_quota"
+                        print("::warning::Gemini daily requests are used up on every model.")
+                        break
                 continue
 
             if can_accept_primary(
@@ -5759,6 +4593,7 @@ def main():
                         "title"
                     ][:90]
                 )
+                run.save(processed)
 
             else:
 
@@ -6131,10 +4966,10 @@ def main():
             48 - age_hours
         )
 
+        # What an aspirant needs most comes first. The rest only breaks ties.
         return (
-            source_score
-            + category_score
-            + recency_score
+            article.get("exam_relevance_score", 0),
+            source_score + category_score + recency_score,
         )
 
     processed_articles.sort(
@@ -6161,9 +4996,6 @@ def main():
     print_category_summary(
         processed_articles
     )
-
-
-
 
 
     print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
@@ -6197,8 +5029,8 @@ def main():
     if internal_errors:
         print("::warning::Some candidates encountered internal errors. See rejection report.")
     from acenews.study import counts, validate_edition, validate_saved
-    validate_edition(processed_articles)
     if os.getenv("ACENEWS_PUBLISH", "0") != "1":
+        validate_edition(processed_articles)
         for row in processed_articles:
             print("STUDY VERIFIED preview", counts(row))
         run.report.data["outcome"]="preview_verified"
@@ -6211,7 +5043,16 @@ def main():
     # SAVE TO FIRESTORE
     # ========================================================
 
-    commit_selected(db, processed_articles)
+    # Each article is checked and saved on its own, most of them right after they passed.
+    late = commit_selected(
+        db,
+        [row for row in processed_articles if row["id"] not in run.saved],
+        edition=True,
+        before=len(run.saved),
+    )
+    done = run.saved | {row["id"] for row in late}
+    processed_articles = [row for row in processed_articles if row["id"] in done]
+    mismatched = []
     for row in processed_articles:
         snap = quota_read(db.collection(FIRESTORE_COLLECTION).document(row["id"]).get)
         actual = snap.to_dict() or {}
@@ -6219,14 +5060,23 @@ def main():
             "content_version", "title", "brief", "content", "localizations", "is_active",
             "status", "fact_source_ids", "evidence_sources", "quiz"
         )):
-            raise RuntimeError("Firestore read-back mismatch")
-        validate_saved(actual)
+            mismatched.append(row["id"])
+            print("::warning::FIRESTORE MISMATCH", row["id"])
+            continue
+        try:
+            validate_saved(actual)
+        except ValueError:
+            mismatched.append(row["id"])
+            print("::warning::FIRESTORE MISMATCH", row["id"], "incomplete")
+            continue
         print("STUDY VERIFIED", counts(actual))
         print("FIRESTORE VERIFIED", row["id"], "active", row["is_active"])
     record_run(len(processed_articles))
     if generation.remaining>=2 and generation.deadline-time.monotonic()>15:
         from acenews.quiz_backfill import backfill
         backfill(db,generation)
+    if mismatched:
+        raise RuntimeError("Firestore read-back mismatch")
     run.report.data["outcome"]="published_verified"
     run.report.flush()
 

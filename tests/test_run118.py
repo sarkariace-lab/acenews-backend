@@ -326,11 +326,13 @@ def test_history_and_subscription_streak(monkeypatch):
     )
     assert pub.evidence.call_count == 6
     assert not r.history.db.mock_calls
-    assert history.skip(dict(reason="thin_source", code_version="older"))
+    assert history.skip(dict(reason="subscription", code_version="older"))
+    # A better page reader or check may accept these after an update.
+    assert not history.skip(dict(reason="thin_source", code_version="older"))
     assert not history.skip(dict(reason="unsupported_value", code_version="older"))
-    assert history.rank({"attempts": 10, "passes": 6}) > history.rank(
-        {"attempts": 10, "passes": 1}
-    )
+    assert history.refuses({"attempts": 60, "preflight_failures": 60})
+    assert not history.refuses({"attempts": 60, "preflight_failures": 50})
+    assert not history.refuses({"attempts": 5, "preflight_failures": 5})
     assert not r.gen.ask.called
 
 
@@ -445,6 +447,7 @@ def test_transport_counts_timeouts_and_hides_errors(monkeypatch, capsys):
     monkeypatch.setattr(news, "GEMINI_CIRCUIT_STATE", {})
     monkeypatch.setattr(news, "should_skip_gemini_model", lambda name: False)
     monkeypatch.setattr(news, "mark_gemini_capacity_failure", lambda name: None)
+    monkeypatch.setattr(news, "_busy_seconds", 0)
     monkeypatch.setattr(budget, "wait", lambda t: None)
     post = Mock(side_effect=requests.ReadTimeout("sensitive_request_data"))
     monkeypatch.setattr(news.requests, "post", post)
@@ -452,7 +455,8 @@ def test_transport_counts_timeouts_and_hides_errors(monkeypatch, capsys):
         # Every model and retry is tried, but the request costs one article call.
         assert news.request_gemini_with_fallback({}) == (None, None)
         assert budget.current.get().calls == 1
-    assert post.call_count == 9 and post.call_args.kwargs["timeout"] == 100
+    rounds = 1 + len(news.GEMINI_BUSY_PAUSES)
+    assert post.call_count == 9 * rounds and post.call_args.kwargs["timeout"] == 100
     assert "sensitive_request_data" not in capsys.readouterr().out
     # The per-article call cap still applies to each new request.
     monkeypatch.setattr(budget, "ARTICLE_CALLS", 1)

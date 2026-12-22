@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import itertools
 import re
 import unicodedata
 from dataclasses import dataclass, replace
@@ -56,10 +57,31 @@ def _year(m):
     return str(n)
 
 
+# One spelling for one value in both languages: FY26 and वित्त वर्ष 26 are the
+# year 2026, the 1990s are 1990 के दशक, a Five-Year Plan is पंचवर्षीय योजना.
+_FISCAL = re.compile(
+    r"(?<![A-Za-z])FY[ \t]?['-]?(?P<en>\d{4}|\d{2})(?!\d)|(?:वित्त|वित्तीय)[ \t]+वर्ष[ \t]+(?P<hi>\d{2})(?!\d|[.,]\d)",
+    re.I,
+)
+_DECADE = re.compile(r"(?<![\w.,])((?:1[89]|20)?\d0)s\b")
+
+
+def _fiscal(m):
+    digits = m["en"] or m["hi"]
+    year = digits if len(digits) == 4 else "20" + digits
+    return ("FY " if m["en"] else "वित्त वर्ष ") + year
+
+
 def clean(text):
     text = unicodedata.normalize("NFKC", text).translate(
         str.maketrans("०१२३४५६७८९’‘“”−", "0123456789''\"\"-")
     )
+    if "FY" in text or "fy" in text or "वित्त" in text:
+        text = _FISCAL.sub(_fiscal, text)
+    if "0s" in text:
+        text = _DECADE.sub(r"\1", text)
+    if "पंचवर्षीय" in text:
+        text = text.replace("पंचवर्षीय", "5 वर्षीय")
     # A spelled-out year ("two thousand twenty-two") is the same value as 2022.
     return _YEAR_WORDS.sub(_year, text) if "thousand" in text.lower() else text
 
@@ -85,7 +107,17 @@ def named(term, text):
 
 
 def choices(items):
-    return "|".join(map(re.escape, sorted(items, key=len, reverse=True)))
+    # clean() decomposes nukta letters (ड़ → ड + ़), so the table must match that.
+    return "|".join(
+        map(
+            re.escape,
+            sorted(
+                {unicodedata.normalize("NFKC", i) for i in items},
+                key=len,
+                reverse=True,
+            ),
+        )
+    )
 
 
 MONTHS = {
@@ -102,8 +134,27 @@ MONTHS.update(sept=9, फ़रवरी=2, सितम्बर=9, नवम�
 MONTH = rf"(?:{choices(MONTHS)})\.?"
 DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
 YEAR = r"(?:1[89]|20|21)\d{2}"
+# Indian offices also write 31.03.2026 for 31 March 2026.
+NUMERIC = rf"(?:0?[1-9]|[12]\d|3[01])(?P<mark>[./-])(?:0?[1-9]|1[0-2])(?P=mark){YEAR}"
 DATE = re.compile(
-    rf"(?<![\w.])(?:\d{{4}}-\d\d-\d\d|(?:{DAY}\s+{MONTH}|{MONTH}\s+{DAY})(?:,?\s+{YEAR})?|{MONTH}\s+{YEAR})(?!\w)",
+    rf"(?<![\w.])(?:\d{{4}}-\d\d-\d\d|{NUMERIC}|(?:{DAY}(?:\s+of)?\s+{MONTH}|{MONTH}\s+{DAY})(?:,?\s+{YEAR})?|{MONTH}\s+{YEAR})(?!\w)",
+    re.I,
+)
+# Several days of one month: "November 5, 7 and 18", "December 16-21, 2026", "16-21 दिसंबर".
+_AND = r"(?:,?\s+(?:and|or|और|या|व|एवं|तथा)\s+|\s*&\s*)"
+_TO = r"(?:\s+(?:to|से)\s+|\s*[-–—]\s*)"
+_NEXT_DAYS = re.compile(
+    rf"(?:"
+    # "December 21 and 22 people died" goes on with a noun, so it is no list.
+    rf"(?:\s*,\s*{DAY})*{_AND}{DAY}(?=\s*(?:$|[.,;:)\]\n।]|{YEAR}\b)|\s+(?:at|in|to|by|for|from|with|when|where|while|the|after"
+    rf"|before|during|this|last|and|or|as|under|on|of|respectively|को|के|की|का|से|तक|में|पर|और)(?!\w))"
+    rf"|{_TO}{DAY}(?!\s*(?:%|{choices('percent per hundred thousand lakh crore million billion trillion'.split())}))"
+    rf"|(?:\s*,\s*{DAY})+(?={_AND}(?:{MONTH}|{DAY}\s+{MONTH})(?!\w))"
+    rf")(?![\w%]|[.,:/]\d)(?P<year>,?\s+{YEAR}(?!\w))?",
+    re.I,
+)
+_DAYS_BEFORE = re.compile(
+    rf"(?<![\w.,/₹$€£-])(?<!Rs )(?<!Rs\. )(?:{DAY}(?:\s*,\s*{DAY})*(?:{_AND}|{_TO})|{DAY}(?:\s*,\s*{DAY})+\s*,\s*)$",
     re.I,
 )
 
@@ -111,6 +162,9 @@ DATE = re.compile(
 def date_value(raw):
     if re.fullmatch(r"\d{4}-\d\d-\d\d", raw):
         y, m, d = map(int, raw.split("-"))
+        return Date(d, m, y)
+    if re.fullmatch(NUMERIC, raw):
+        d, m, y = map(int, re.split(r"[./-]", raw))
         return Date(d, m, y)
     m = next(
         MONTHS[t] for t in re.findall(r"[^\d\s.,]+", raw.casefold()) if t in MONTHS
@@ -153,56 +207,95 @@ CARD.update(
         "सत्तर": 70,
         "अस्सी": 80,
         "नब्बे": 90,
+        "डेढ़": 1.5,
+        "ढाई": 2.5,
     }
 )
+_TENS_HI = {
+    20: "इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस",
+    30: "इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस",
+    40: "इकतालीस बयालीस तैंतालीस चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास",
+    50: "इक्यावन बावन तिरेपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ",
+    60: "इकसठ बासठ तिरेसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर",
+    70: "इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी",
+    80: "इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी",
+    90: "इक्यानवे बानवे तिरानवे चौरानवे पचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे",
+}
+CARD.update(
+    {
+        unicodedata.normalize("NFKC", w): tens + i
+        for tens, group in _TENS_HI.items()
+        for i, w in enumerate(group.split(), 1)
+    }
+)
+CARD[unicodedata.normalize("NFKC", "डेढ़")] = 1.5
 SCALE = {
     s: n
     for n, group in [
         (100, "hundred सौ"),
         (1000, "thousand k हजार हज़ार"),
         (10**5, "lakh lakhs लाख"),
-        (10**6, "million mn"),
+        (10**6, "million mn मिलियन"),
         (10**7, "crore crores cr करोड़ करोड़"),
-        (10**9, "billion bn अरब"),
-        (10**12, "trillion tn"),
+        (10**9, "billion bn अरब बिलियन"),
+        (10**11, "खरब"),
+        (10**12, "trillion tn ट्रिलियन"),
     ]
     for s in group.split()
 }
 CURRENCY = {
     s: c
     for c, group in (
-        ("INR", "rs rs. inr ₹ rupee rupees रुपया रुपये रुपए"),
-        ("USD", "us$ $ usd dollar dollars"),
-        ("EUR", "€ euro euros eur"),
-        ("GBP", "£ pound pounds gbp"),
+        ("INR", "rs rs. inr ₹ rupee rupees रुपया रुपये रुपए रुपयों रु रु."),
+        ("USD", "us$ $ usd dollar dollars डॉलर डॉलरों"),
+        ("EUR", "€ euro euros eur यूरो"),
+        ("GBP", "£ pound pounds gbp पाउंड पौंड"),
+        ("JPY", "¥ jpy yen येन"),
+        ("CNY", "cny yuan युआन"),
     )
     for s in group.split()
 }
 UNITS = {
     s: u
     for u, group in [
-        ("km", "km kms kilometre kilometres kilometer kilometers किलोमीटर किमी"),
+        ("km", "km kms kilometre kilometres kilometer kilometers किलोमीटर किमी कि.मी."),
         ("m", "metres meters metre meter मीटर"),
         ("month", "month months महीने महीना महीनों माह"),
-        ("day", "days day दिन दिनों"),
-        ("week", "weeks week सप्ताह हफ्ते हफ्ता हफ़्ते सप्ताहों"),
-        ("year", "years year साल वर्ष वर्षों सालों"),
-        ("percent", "% percent pc प्रतिशत फीसदी फ़ीसदी"),
+        ("day", "days day दिन दिनों दिवसीय दिवस"),
+        ("week", "weeks week सप्ताह हफ्ते हफ्ता हफ़्ते सप्ताहों हफ्तों हफ़्तों"),
+        ("year", "years year साल वर्ष वर्षों सालों वर्षीय"),
+        ("percent", "% percent pc प्रतिशत फीसदी फ़ीसदी फीसद परसेंट"),
         ("bps", "bps आधार-अंक"),
-        ("hour", "hours hour घंटे घंटा"),
-        ("minute", "minute minutes मिनट"),
-        ("second", "seconds second सेकंड"),
-        ("MW", "mw megawatts megawatt मेगावाट"),
-        ("GW", "gw gigawatt gigawatts गीगावाट"),
-        ("kg", "kg kilograms kilogram किलोग्राम"),
-        ("tonne", "tonne tonnes"),
-        ("mile", "mile miles"),
-        ("F", "fahrenheit फ़ारेनहाइट"),
+        ("hour", "hours hour घंटे घंटा घंटों घण्टे घण्टा"),
+        ("minute", "minute minutes मिनट मिनटों"),
+        ("second", "seconds second सेकंड सेकेंड सेकंडों"),
+        ("kW", "kw kilowatt kilowatts किलोवाट किलोवॉट"),
+        ("MW", "mw megawatts megawatt मेगावाट मेगावॉट"),
+        ("GW", "gw gigawatt gigawatts गीगावाट गीगावॉट"),
+        ("kWh", "kwh"),
+        ("MWh", "mwh"),
+        ("GWh", "gwh"),
+        ("kmph", "kmph kph km/h किमी/घंटा"),
+        ("mph", "mph"),
+        ("kg", "kg kgs kilograms kilogram किलोग्राम किग्रा किलो"),
+        ("tonne", "tonne tonnes ton tons टन टनों"),
+        ("mile", "mile miles मील मीलों"),
+        ("F", "fahrenheit फ़ारेनहाइट फारेनहाइट"),
         ("C", "celsius सेल्सियस"),
     ]
     for s in group.split()
 }
-CURRENCY.update({"us dollars": "USD", "us dollar": "USD"})
+CURRENCY.update(
+    {
+        "us dollars": "USD",
+        "us dollar": "USD",
+        "अमेरिकी डॉलर": "USD",
+        "यूएस डॉलर": "USD",
+        "भारतीय रुपये": "INR",
+        "जापानी येन": "JPY",
+        "चीनी युआन": "CNY",
+    }
+)
 UNITS.update(
     {
         "per cent": "percent",
@@ -217,8 +310,57 @@ UNITS.update(
         "°f": "F",
         "°c": "C",
         "आधार अंक": "bps",
+        "आधार अंकों": "bps",
+        "बेसिस पॉइंट": "bps",
+        "बेसिस पॉइंट्स": "bps",
+        "बेसिस प्वाइंट": "bps",
+        "प्रतिशत अंक": "pp",
+        "प्रतिशत अंकों": "pp",
+        "प्रतिशत बिंदु": "pp",
+        "प्रतिशत बिंदुओं": "pp",
+        "प्रतिशत पॉइंट": "pp",
+        "डिग्री सेल्सियस": "C",
+        "डिग्री फ़ारेनहाइट": "F",
+        "डिग्री फारेनहाइट": "F",
+        "metric tonne": "tonne",
+        "metric tonnes": "tonne",
+        "metric ton": "tonne",
+        "metric tons": "tonne",
+        "मीट्रिक टन": "tonne",
+        "km per hour": "kmph",
+        "kilometres per hour": "kmph",
+        "kilometers per hour": "kmph",
+        "kilometres an hour": "kmph",
+        "किलोमीटर प्रति घंटा": "kmph",
+        "किलोमीटर प्रति घंटे": "kmph",
+        "किमी प्रति घंटा": "kmph",
+        "किमी प्रति घंटे": "kmph",
+        "miles per hour": "mph",
+        "miles an hour": "mph",
+        "मील प्रति घंटा": "mph",
+        "मील प्रति घंटे": "mph",
+        "kilowatt hours": "kWh",
+        "kilowatt-hours": "kWh",
+        "किलोवाट घंटे": "kWh",
+        "किलोवाट-घंटे": "kWh",
+        "किलोवाट घंटा": "kWh",
+        "megawatt hours": "MWh",
+        "megawatt-hours": "MWh",
+        "मेगावाट घंटे": "MWh",
+        "मेगावाट-घंटे": "MWh",
+        "मेगावाट घंटा": "MWh",
+        "gigawatt hours": "GWh",
+        "gigawatt-hours": "GWh",
+        "गीगावाट घंटे": "GWh",
+        "गीगावाट-घंटे": "GWh",
+        "गीगावाट घंटा": "GWh",
     }
 )
+# clean() decomposes nukta letters, so look every spelling up in that form.
+for _table in (MONTHS, CARD, SCALE, CURRENCY, UNITS):
+    _table.update(
+        {unicodedata.normalize("NFKC", k).casefold(): v for k, v in _table.items()}
+    )
 NUM = r"(?:\d+(?:,\d{2,3})*(?:\.\d+)?|\.\d+)"
 WORD = rf"(?:{choices(CARD)})"
 SC = rf"(?:{choices(SCALE)})"
@@ -226,7 +368,7 @@ CUR = rf"(?:{choices(CURRENCY)})"
 UNIT = rf"(?:{choices(UNITS)})"
 # Keep spans inside one field. In particular never consume the next field's unit.
 TOKEN = re.compile(
-    rf"(?<!\w)(?<!\d[.,])(?P<sign>[-+]|minus[ \t]+|negative[ \t]+|माइनस[ \t]+)?(?P<cur>{CUR}[ \t]*)?(?P<num>{NUM}|{WORD})(?=$|[^a-z\d\u0900-\u097f]|{SC}\b|{UNIT}\b)",
+    rf"(?<![\w\u0900-\u0963])(?<!\d[.,])(?P<sign>[-+]|minus[ \t]+|negative[ \t]+|माइनस[ \t]+)?(?P<cur>{CUR}[ \t]*)?(?P<num>{NUM}|{WORD})(?=$|[^a-z\d\u0900-\u097f]|{SC}\b|{UNIT}\b)",
     re.I,
 )
 MORE = re.compile(rf"[ \t-]*(?P<part>{SC}|{WORD}|{NUM})(?![\w\u0900-\u097f])", re.I)
@@ -331,14 +473,54 @@ def number(text, m):
     )
 
 
+def _days(text, start, stop, month, first, year):
+    """The bare day numbers between two positions as dates of this month."""
+    for m in re.compile(r"\d+(?:st|nd|rd|th)?", re.I).finditer(text, start, stop):
+        number = int(re.match(r"\d+", m.group()).group())
+        # The month belongs to the name, or a saved "7" would be read as a count.
+        name = f"{month} {number}" if first else f"{number} {month}"
+        value = Date(number, date_value(name).month, year)
+        yield Span(m.start(), m.end(), name + (f" {year}" if year else ""), value)
+
+
+def _dates(text):
+    """Every date in the text as a Span. The days of a list each get its month and year."""
+    found = []
+    past = 0
+    for match in DATE.finditer(text):
+        raw = match.group()
+        value = date_value(raw)
+        group = [Span(match.start(), match.end(), raw, value)]
+        name = re.search(MONTH, raw, re.I)
+        if value.day and name:
+            first = not raw[0].isdigit()
+            if first and not value.year:
+                more = _NEXT_DAYS.match(text, match.end())
+                if more:
+                    year = int(more["year"].strip(" ,\t\n")) if more["year"] else None
+                    stop = more.start("year") if year else more.end()
+                    group[0] = replace(group[0], value=replace(value, year=year))
+                    group += _days(text, match.end(), stop, name.group(), True, year)
+                    group[-1] = replace(group[-1], end=more.end())
+            elif not first:
+                more = _DAYS_BEFORE.search(text, past, match.start())
+                if more:
+                    group = [
+                        *_days(text, more.start(), more.end(), name.group(), False, value.year),
+                        *group,
+                    ]
+        found += group
+        past = group[-1].end
+    return found
+
+
 @lru_cache(maxsize=384)
 def spans(raw):
     text = clean(raw)
-    dates = list(DATE.finditer(text))
     out = []
     start = 0
-    for match in [*dates, None]:
-        stop = match.start() if match else len(text)
+    for match in [*_dates(text), None]:
+        stop = match.start if match else len(text)
         while start < stop:
             m = TOKEN.search(text, start, stop)
             if not m:
@@ -349,12 +531,8 @@ def spans(raw):
                 out.append(item)
                 start = item.end
         if match:
-            out.append(
-                Span(
-                    match.start(), match.end(), match.group(), date_value(match.group())
-                )
-            )
-            start = match.end()
+            out.append(match)
+            start = match.end
     for i, (a, b) in enumerate(zip(out, out[1:])):
         if (
             isinstance(a.value, Quantity)
@@ -432,19 +610,59 @@ def _mentions(n, text):
     return re.search(rf"(?<!{edge})(?:{pattern})(?!{edge})", text, re.I) is not None
 
 
-def parallel(en, hi):
+# A number that only names something: HTT-40, Agni-5, चंद्रयान-3, Article 124.
+_NAME_NUMBER = re.compile(
+    r"(?:[^\W\d_][\u0900-\u0963]*[-‐‑–]"
+    r"|\b(?:articles?|sections?|schedule|rule|clause|chapter|resolution|highway|phase|stage|level|category|tier)\s+)$",
+    re.I,
+)
+
+
+def in_name(text, s):
+    """True for the 40 of HTT-40 and the 124 of Article 124, which count nothing."""
+    return (
+        isinstance(s.value, Quantity)
+        and not s.value.unit
+        and not s.value.currency
+        and bool(_NAME_NUMBER.search(clean(text)[max(0, s.start - 16) : s.start]))
+    )
+
+
+def differences(en, hi):
+    """The values Hindi lost and the values it added, both as printed.
+
+    A name may be said again or replaced by "it", so HTT-40 needs to be there
+    once and not equally often. Every other value must occur equally often."""
+    found = spans(hi)
+    named = [s.value for s in spans(en) if in_name(en, s)]
     # number() treats a bare small number *word* as a determiner but always parses
     # a digit, so "3 reasons" and "तीन कारण" yield different spans. Accept a bare
     # count when the other side states the same value as a digit or a word.
-    remaining = [s.value for s in spans(hi)]
+    remaining = list(found)
+    lost = []
     for item in sorted(spans(en), key=lambda s: len(s.raw), reverse=True):
-        match = next((v for v in remaining if same(item.value, v, False)), None)
-        if match is None:
-            if _small(item.value) and _mentions(int(item.value.value), hi):
-                continue
-            return False
-        remaining.remove(match)
-    return all(_small(v) and _mentions(int(v.value), en) for v in remaining)
+        match = next((s for s in remaining if same(item.value, s.value, False)), None)
+        if match is not None:
+            remaining.remove(match)
+        elif not (
+            (_small(item.value) and _mentions(int(item.value.value), hi))
+            or (
+                item.value in named
+                and any(same(item.value, s.value, False) for s in found)
+            )
+        ):
+            lost.append(item.raw)
+    added = [
+        s.raw
+        for s in remaining
+        if not (_small(s.value) and _mentions(int(s.value.value), en))
+        and not any(same(v, s.value, False) for v in named)
+    ]
+    return lost, added
+
+
+def parallel(en, hi):
+    return not any(differences(en, hi))
 
 
 def canon(text):
@@ -546,6 +764,47 @@ def unsupported(text, source):
     return [s.raw for s, options in match_values(text, source) if not options]
 
 
+# Words that open a sentence or a Title Case headline but no name.
+_OPENERS = frozenset(
+    (
+        "a an the this that these those there here it its his her their our he she they we you i "
+        "after before with without within by on for in into at from to of over under since during amid among "
+        "between through against as if but and or nor so yet not no yes only also then than when while where "
+        "how why what who whom whose which whether because although though despite unlike like via per until "
+        "all any both each every either neither some many most more several few other others another such "
+        "first second third last next former late local senior junior opposition shares share stocks stock "
+        "however meanwhile moreover further furthermore besides indeed overall earlier later today yesterday "
+        "tomorrow recently currently according based following including once again still even just about "
+        "around across along behind beyond near off out up down top will would can could should may might must "
+        "is are was were be been being has have had do does did says said"
+    ).split()
+)
+_JOIN = ("of", "the", "and")
+
+
+def proper_name(phrase, ordinary):
+    """The name inside a run of capitalised words, or "". ordinary holds the
+    words this report also writes in lower case: "Shares of Welspun Corp" is
+    Welspun Corp, and "Both Houses" or "Cabinet Approves Scheme" is no name."""
+    tokens = phrase.split()
+    while tokens:
+        first = re.sub(r"'s$", "", tokens[0].casefold())
+        if (
+            first in _OPENERS
+            or first in CARD
+            or (len(tokens) > 1 and tokens[1] in _JOIN and first in ordinary)
+        ):
+            tokens = tokens[1:]
+            while tokens and tokens[0] in _JOIN:
+                tokens = tokens[1:]
+        else:
+            break
+    real = [t for t in tokens if t not in _JOIN]
+    if len(real) < 2 or all(t.casefold() in ordinary for t in real):
+        return ""
+    return " ".join(tokens)
+
+
 def freeze(title, source):
     lead = re.split(r"(?<=[.!?])\s+", source, maxsplit=3)
     primary = clean(title + "\n" + source)
@@ -593,11 +852,13 @@ def freeze(title, source):
         | set(MONTHS)
         | {d.casefold() for d in calendar.day_name}
     )
+    body = " ".join(clean(source).split())
+    ordinary = set(re.findall(r"(?<![\w'-])[a-z][a-z'-]+", body))
     for m in re.finditer(pattern, primary):
-        candidate = m.group()
-        candidate = re.sub(
-            r"^(?:A|An|The|After|Before|With|By|On|For|In|How|Why|When) ", "", candidate
-        )
+        candidate = proper_name(m.group(), ordinary)
+        # A phrase only the headline has is a Title Case phrase, not a name.
+        if not candidate or (body and m.start() < len(title) and candidate not in body):
+            continue
         words = candidate.split()
         if len(words) < 2 or len(words) > 5 or any(w.casefold() in skip for w in words):
             continue
@@ -665,46 +926,165 @@ _GLOSSARY = {
     "world bank": ("विश्व बैंक",),
     "new delhi": ("नई दिल्ली",),
     "united states": ("संयुक्त राज्य", "अमेरिका"),
+    "united kingdom": ("ब्रिटेन", "यूनाइटेड किंगडम"),
+    "united nations": ("संयुक्त राष्ट्र",),
+    "european union": ("यूरोपीय संघ",),
     "supreme court": ("सर्वोच्च न्यायालय", "उच्चतम न्यायालय"),
-    "reserve bank of india": ("भारतीय रिजर्व बैंक", "भारतीय रिज़र्व बैंक"),
+    "reserve bank of india": ("भारतीय रिजर्व बैंक",),
+    "middle east": ("मध्य पूर्व", "पश्चिम एशिया"),
+    "red fort": ("लाल किला", "लाल किले"),
+    "gaza strip": ("गाजा पट्टी",),
+    "both houses": ("दोनों सदन",),
 }
+# Ordinary words inside a name: Hindi translates them and only spells the rest
+# (West Bengal → पश्चिम बंगाल, Justice Surya Kant → न्यायमूर्ति सूर्यकांत).
+_WORDS = {
+    "north": "उत्तर", "south": "दक्षिण", "east": "पूर्व", "west": "पश्चिम",
+    "northern": "उत्तर नॉर्दर्न", "southern": "दक्षिण सदर्न", "eastern": "पूर्व ईस्टर्न",
+    "western": "पश्चिम वेस्टर्न", "central": "मध्य केंद्रीय सेंट्रल", "new": "नई नया नए न्यू",
+    "great": "महान ग्रेट", "justice": "न्यायमूर्ति न्यायाधीश जस्टिस", "judge": "न्यायाधीश जज",
+    "president": "राष्ट्रपति अध्यक्ष प्रेसिडेंट", "vice": "उप वाइस", "deputy": "उप डिप्टी",
+    "prime": "प्रधान", "minister": "मंत्री", "chief": "मुख्य प्रमुख चीफ", "secretary": "सचिव",
+    "general": "महा जनरल", "foreign": "विदेश", "home": "गृह", "finance": "वित्त",
+    "defence": "रक्षा", "external": "विदेश", "affairs": "मामलों कार्य मंत्री", "union": "केंद्रीय संघ यूनियन",
+    "governor": "राज्यपाल गवर्नर", "director": "निदेशक", "chairman": "अध्यक्ष चेयरमैन",
+    "chairperson": "अध्यक्ष", "speaker": "अध्यक्ष स्पीकर", "commissioner": "आयुक्त कमिश्नर",
+    "ambassador": "राजदूत", "lieutenant": "लेफ्टिनेंट उप", "major": "मेजर", "colonel": "कर्नल",
+    "captain": "कप्तान कैप्टन", "admiral": "एडमिरल", "marshal": "मार्शल", "king": "राजा किंग",
+    "queen": "रानी क्वीन", "prince": "राजकुमार युवराज प्रिंस", "princess": "राजकुमारी",
+    "pope": "पोप", "saint": "संत सेंट", "professor": "प्रोफेसर", "doctor": "डॉक्टर डॉ", "dr": "डॉ",
+    "mr": "श्री", "mrs": "श्रीमती", "ms": "सुश्री", "sir": "सर", "former": "पूर्व",
+    "attorney": "अटॉर्नी महान्यायवादी", "solicitor": "सॉलिसिटर", "advocate": "एडवोकेट महाधिवक्ता",
+    "leader": "नेता", "opposition": "विपक्ष", "congress": "कांग्रेस", "state": "राज्य स्टेट",
+    "states": "राज्य", "district": "जिला जिले", "city": "शहर सिटी", "houses": "सदन",
+    "house": "सदन हाउस", "public": "सार्वजनिक लोक पब्लिक", "services": "सेवा सर्विसेज",
+    "service": "सेवा सर्विस", "women": "महिला वीमेन", "women's": "महिला वीमेन",
+    "empowerment": "सशक्तिकरण", "youth": "युवा यूथ", "green": "हरित ग्रीन", "red": "लाल रेड",
+    "white": "श्वेत व्हाइट", "black": "काला ब्लैक", "blue": "नीली ब्लू", "world": "विश्व वर्ल्ड",
+    "global": "वैश्विक ग्लोबल", "indian": "भारतीय इंडियन हिंद", "american": "अमेरिकी",
+    "olympic": "ओलंपिक", "olympics": "ओलंपिक", "paralympics": "पैरालंपिक", "asian": "एशियाई एशियन",
+    "india": "भारत इंडिया", "china": "चीन", "russia": "रूस", "japan": "जापान", "egypt": "मिस्र",
+    "greece": "यूनान ग्रीस", "turkey": "तुर्की तुर्किये", "turkiye": "तुर्की तुर्किये", "israel": "इजराइल इजरायल",
+    "israeli": "इजराइली इजरायली", "russian": "रूसी", "chinese": "चीनी", "japanese": "जापानी",
+    "america": "अमेरिका", "us": "अमेरिक यूएस", "uk": "ब्रिटेन ब्रिटिश यूके", "britain": "ब्रिटेन",
+    "british": "ब्रिटिश", "france": "फ्रांस", "french": "फ्रांसीसी", "germany": "जर्मनी", "german": "जर्मन",
+    "ukraine": "यूक्रेन", "jordan": "जॉर्डन", "saudi": "सऊदी", "arabia": "अरब", "korea": "कोरिया",
+    "africa": "अफ्रीका", "europe": "यूरोप", "european": "यूरोपीय", "bengal": "बंगाल", "delhi": "दिल्ली",
+    "dam": "बांध डैम", "river": "नदी", "temple": "मंदिर", "bridge": "पुल सेतु ब्रिज",
+    "fort": "किला किले फोर्ट", "nuclear": "परमाणु", "space": "अंतरिक्ष स्पेस", "power": "विद्युत बिजली ऊर्जा पावर",
+    "strip": "पट्टी", "railway": "रेलवे", "railways": "रेलवे", "high": "उच्च हाई", "sea": "सागर",
+    "kashmir": "कश्मीर", "ganges": "गंगा", "ganga": "गंगा", "himalayas": "हिमालय", "arctic": "आर्कटिक",
+    "ocean": "महासागर सागर", "pacific": "प्रशांत पैसिफिक", "atlantic": "अटलांटिक", "arabian": "अरब",
+    "mediterranean": "भूमध्य", "bay": "खाड़ी", "gulf": "खाड़ी", "strait": "जलडमरूमध्य जलसंधि",
+    "island": "द्वीप आइलैंड", "islands": "द्वीप आइलैंड", "lake": "झील", "valley": "घाटी वैली",
+    "desert": "मरुस्थल रेगिस्तान", "peninsula": "प्रायद्वीप", "canal": "नहर", "forest": "वन जंगल",
+    "national": "राष्ट्रीय नेशनल", "park": "उद्यान पार्क", "reserve": "अभयारण्य रिजर्व", "tiger": "बाघ टाइगर",
+    # Offices, laws, schemes and companies.
+    "ltd": "लिमिटेड", "limited": "लिमिटेड", "corp": "कॉर्प निगम", "corporation": "निगम कॉर्पोरेशन",
+    "company": "कंपनी", "authority": "प्राधिकरण अथॉरिटी", "commission": "आयोग", "committee": "समिति",
+    "council": "परिषद काउंसिल", "board": "बोर्ड मंडल", "agency": "एजेंसी", "organisation": "संगठन",
+    "organization": "संगठन", "institute": "संस्थान", "university": "विश्वविद्यालय यूनिवर्सिटी",
+    "department": "विभाग", "ministry": "मंत्रालय", "government": "सरकार", "parliament": "संसद सांसद",
+    "members": "सदस्य सांसद", "assembly": "सभा", "supreme": "सर्वोच्च उच्चतम सुप्रीम", "court": "न्यायालय अदालत कोर्ट",
+    "election": "निर्वाचन चुनाव", "electoral": "निर्वाचन चुनाव", "air": "वायु एयर", "force": "सेना बल फोर्स",
+    "army": "सेना आर्मी", "navy": "नौसेना", "naval": "नौसेना नौसैनिक", "police": "पुलिस", "border": "सीमा",
+    "security": "सुरक्षा", "act": "अधिनियम कानून एक्ट", "bill": "विधेयक बिल", "bills": "विधेयक", "code": "संहिता कोड",
+    "ordinance": "अध्यादेश", "order": "आदेश ऑर्डर", "amendment": "संशोधन", "constitution": "संविधान",
+    "constitutional": "संवैधानिक संविधान", "provision": "प्रावधान", "provisions": "प्रावधान", "special": "विशेष स्पेशल",
+    "treaty": "संधि", "agreement": "समझौत", "convention": "सम्मेलन अभिसमय कन्वेंशन", "conference": "सम्मेलन",
+    "summit": "शिखर", "scheme": "योजना", "plan": "योजना", "programme": "कार्यक्रम", "program": "कार्यक्रम",
+    "project": "परियोजना प्रोजेक्ट", "policy": "नीति", "fund": "कोष निधि फंड", "index": "सूचकांक इंडेक्स",
+    "survey": "सर्वेक्षण सर्वे", "census": "जनगणना", "award": "पुरस्कार", "awards": "पुरस्कार", "prize": "पुरस्कार",
+    "games": "खेल गेम्स", "sports": "खेल स्पोर्ट्स", "cup": "कप", "day": "दिवस", "overseas": "प्रवासी विदेशी ओवरसीज",
+    "citizen": "नागरिक सिटीजन", "citizens": "नागरिक सिटीजन", "citizenship": "नागरिकता", "foreigners": "विदेशी विदेशियों",
+    "immigration": "आव्रजन आप्रवास इमिग्रेशन", "goods": "वस्तु माल गुड्स", "tax": "कर टैक्स", "trade": "व्यापार ट्रेड",
+    "economic": "आर्थिक इकोनॉमिक", "development": "विकास डेवलपमेंट", "governance": "शासन गवर्नेंस", "education": "शिक्षा",
+    "health": "स्वास्थ्य हेल्थ", "research": "अनुसंधान शोध रिसर्च", "science": "विज्ञान साइंस", "energy": "ऊर्जा एनर्जी",
+    "atomic": "परमाणु", "water": "जल", "food": "खाद्य", "labour": "श्रम", "social": "सामाजिक", "human": "मानव",
+    "rights": "अधिकार", "rural": "ग्रामीण", "urban": "शहरी", "employment": "रोजगार", "insurance": "बीमा",
+    "party": "पार्टी दल", "republic": "गणराज्य गणतंत्र", "democratic": "लोकतांत्रिक डेमोक्रेटिक", "united": "संयुक्त यूनाइटेड",
+    "nations": "राष्ट्र", "international": "अंतर्राष्ट्रीय अंतरराष्ट्रीय अन्तर्राष्ट्रीय इंटरनेशनल", "monetary": "मुद्रा",
+}
+_WORDS = {k: tuple(v.split()) for k, v in _WORDS.items()}
 _HI = dict(
     zip("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह", "kkggnccjjnttddnttddnppbbmyrlvsssh")
 )
 
 
-def consonants(text):
+def plain(text):
+    """Devanagari without the marks writers use freely: nukta, chandrabindu."""
+    text = unicodedata.normalize("NFKC", text)
+    return text.replace("\u093c", "").replace("\u0901", "\u0902")
+
+
+def consonants(text, nasal="न", hard=False):
     """Sound skeleton shared by an English word and its Devanagari spelling:
-    flight/फ्लाइट -> plt, oxygen/ऑक्सीजन -> ksjn, new zealand/न्यूज़ीलैंड."""
+    flight/फ्लाइट -> plt, oxygen/ऑक्सीजन -> ksjn, new zealand/न्यूज़ीलैंड.
+    nasal is the reading of anusvara; hard gives the other English readings
+    (Gehlot, Kharge, Michael, Xi)."""
     text = re.sub("ao$", "av", name(text))
     # English spelling to sound, before the Devanagari map.
     text = re.sub(r"tion", "shn", text)
     text = re.sub(r"gh(?=t|$)", "", text)
+    if hard:
+        text = re.sub(r"\bx", "s", text.replace("ch", "k"))
     text = text.replace("ph", "f").replace("ck", "k").replace("sh", "s").replace("ch", "C")
     text = re.sub(r"c(?=[eiy])", "s", text)
-    text = re.sub(r"g(?=[eiy])", "j", text)
+    if not hard:
+        text = re.sub(r"g(?=[eiy])", "j", text)
     text = (
         text.replace("c", "k").replace("C", "c").replace("q", "k")
         .replace("x", "ks").replace("z", "j")
     )
     # Anusvara and chandrabindu stand for a nasal consonant (डेमोंस्ट्रेशन).
-    text = text.replace("\u0902", "न").replace("\u0901", "न")
+    text = text.replace("\u0902", nasal).replace("\u0901", nasal).replace("ृ", "र")
     text = "".join(_HI.get(c, c) for c in text)
     text = text.replace("f", "p")
     # Vowels, h and the semi-vowels v/w/y vary freely between the two scripts.
-    return re.sub(r"(.)\1+", r"\1", re.sub("[^bcdgjklmnprst]", "", text))
+    text = re.sub("[^bcdgjklmnprst]", "", text)
+    # A nasal before a lip sound is written either way: ट्रंप, ट्रम्प.
+    text = re.sub("m(?=[bp])", "n", text)
+    return re.sub(r"(.)\1+", r"\1", text)
 
 
 def translated_name(term, text):
     if named(term, text):
         return True
-    key = name(term).removeprefix("the ").removeprefix("us ")
-    if any(alias in text for alias in _GLOSSARY.get(key, ())):
+    key = name(term).removeprefix("the ")
+    if key != "us":
+        key = key.removeprefix("us ")
+    hindi = plain(text)
+    if any(plain(alias) in hindi for alias in _GLOSSARY.get(key, ())):
         return True
-    words = {consonants(w) for w in re.findall(r"[A-Za-z\u0900-\u097f]+", text)}
-    wanted = [consonants(w) for w in key.split() if w not in ("of", "and", "the")]
-    if bool(wanted) and all(w and w in words for w in wanted):
+    heard = set()
+    for w in re.findall(r"[A-Za-z\u0900-\u097f]+", unicodedata.normalize("NFKC", text)):
+        # ड़ is written r or d in English (Chopra, Gowda).
+        for spelling in {w, w.replace("ड\u093c", "र")}:
+            heard.update((consonants(spelling), consonants(spelling, "म")))
+    every, wanted = [], []
+    for w in key.split():
+        if w in ("of", "and", "the", "for"):
+            continue
+        forms = {consonants(w), consonants(w, hard=True)}
+        if w.endswith("s") and len(w) > 4:
+            forms.add(consonants(w[:-1]))
+        every.append(forms - {""})
+        if not any(plain(stem) in hindi for stem in _WORDS.get(w, ())):
+            wanted.append(every[-1])
+    if not wanted:
+        return bool(every)
+    if all(forms & heard for forms in wanted):
         return True
+
     # Hindi often writes a two-word place as one word (New Zealand -> न्यूज़ीलैंड).
-    joined = "".join(wanted)
-    return len(wanted) >= 2 and len(joined) >= 4 and joined in words
+    def one_word(parts):
+        return (
+            len(parts) >= 2
+            and all(parts)
+            and any(
+                len(joined) >= 4 and re.sub(r"(.)\1+", r"\1", joined) in heard
+                for joined in map("".join, itertools.product(*parts))
+            )
+        )
+
+    return one_word(wanted) or one_word(every)

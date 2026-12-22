@@ -153,6 +153,8 @@ def run(
                 context_id=selected,
                 connection=goal["connection"],
             )
+        if prompt == study.PLAIN_HINDI:
+            prompt = study.HINDI
         if prompt == study.HINDI and isinstance(hi, list):
             return deepcopy(hi.pop(0))
         if prompt == study.EDIT and isinstance(edit, list):
@@ -222,7 +224,8 @@ def test_news_uses_only_notes_then_translation_then_audit():
     [
         dict(edit=dict(EDIT, paragraphs=[LEDE])),
         dict(edit=dict(EDIT, title=TITLE + " under budget scheme")),
-        dict(edit=dict(EDIT, brief="New figure 900. " + EDIT["brief"])),
+        # The only sentence of its section, so it cannot simply be left out.
+        dict(edit=dict(EDIT, what_happened=EDIT["what_happened"].replace("the council", "900 councils"))),
         dict(edit=dict(EDIT, brief="One very short sentence.")),
         dict(edit=dict(EDIT, background="")),
         dict(edit=dict(EDIT, why_it_matters="")),
@@ -337,6 +340,34 @@ def test_reviewed_story_round_trips_through_firestore_transaction(monkeypatch):
     assert db.data["_article_sources/" + ROW["id"]]["source_title"] == p["source_title"]
 
 
+def test_one_failing_article_does_not_cost_the_rest_of_the_edition(monkeypatch, capsys):
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    _, a, p = run()
+    good = dict(a, _private=p, _quality_pass=True)
+    late = dict(good, id="late")
+    broken = dict(good, id="broken", rss_summary=SOURCE)
+    write = Mock(side_effect=lambda db, uid, *_: (_ for _ in ()).throw(RuntimeError("stale_write")) if uid == "late" else None)
+    monkeypatch.setattr(publication.S, "save", write)
+    assert publication.commit_selected(Mock(), [late, broken, good]) == [good]
+    out = capsys.readouterr().out
+    assert "ARTICLE NOT SAVED late stale_write" in out and "TOTAL ARTICLES SAVED 1" in out
+    assert "ARTICLE NOT SAVED broken public_source_material" in out and SOURCE not in out
+    # Nothing saved at all is an error the run must show.
+    with pytest.raises(RuntimeError, match="stale_write"):
+        publication.commit_selected(Mock(), [late])
+
+
+def test_edition_never_saves_an_article_of_the_old_format(monkeypatch, capsys):
+    monkeypatch.setenv("ACENEWS_PUBLISH", "1")
+    _, a, p = run()
+    good = dict(a, _private=p, _quality_pass=True)
+    old = dict(good, id="old", explanation_mode="facts", content_version="facts_v1")
+    write = Mock()
+    monkeypatch.setattr(publication.S, "save", write)
+    assert publication.commit_selected(Mock(), [old, good], edition=True) == [good]
+    assert write.call_count == 1 and "ARTICLE NOT SAVED old unreviewed_edition" in capsys.readouterr().out
+
+
 def test_no_phantom_success_on_empty_feeds(monkeypatch):
     import current_affairs as news
 
@@ -381,22 +412,6 @@ def test_available_reviewer_is_reused_for_the_rest_of_the_run(monkeypatch):
     assert news.get_enabled_gemini_models()[0] == "primary"
     news.mark_gemini_success("third")
     assert news.get_enabled_gemini_models() == ["third", "primary", "second"]
-
-
-def test_reader_ranking_preserves_candidates_and_prefers_high_relevance(monkeypatch):
-    import current_affairs as news
-
-    monkeypatch.setattr(news, "pre_reject_article", lambda a: (False, ""))
-    monkeypatch.setattr(news, "categorize_article", lambda *a: "Science")
-    monkeypatch.setattr(news, "exam_relevance_score", lambda *a: 60)
-    rows = [
-        {**ROW, "id": "later", "title": "New specimens found in museum collections"},
-        {**ROW, "id": "first", "title": "ISRO confirms a new lunar satellite mission"},
-    ]
-    assert [r["id"] for r in news.build_balanced_processing_queue(rows)] == [
-        "first",
-        "later",
-    ]
 
 
 def test_duplicate_reads_are_bounded_to_feed_and_recent_stories():
@@ -498,7 +513,13 @@ def test_only_used_research_is_visible_and_indices_are_remapped():
     assert audit_call(g.ask).args[1]["references"][1] is None
     assert len(p["research"]) == 2
     assert all(r["text"] not in str(a) + str(p) for r in extra)
+    # A figure from research the article does not cite never appears in it.
+    background = edit["background"]
     edit["background"] += " The project included 315 laboratories."
+    _, a, _ = run(edit=edit, extra=extra)
+    assert a["status"] == "published" and a["background"] == background
+    assert "315" not in str(a)
+    edit["evidence"][2]["fact"] = "The project included 315 laboratories with monthly reports."
     gen, held, _ = run(edit=edit, extra=extra)
     assert held["status"] == "held" and gen.stats["unsupported_number"]
 

@@ -1,5 +1,19 @@
 # AceNews publishing and media changes
 
+## Exam-first selection
+
+- The feed list covers PIB, Akashvani News and DD News, more sections of The Hindu, Indian Express and BusinessLine, and further open outlets. One outlet may have several feeds. Akashvani and DD News carry the whole story in the feed, so their pages are not fetched. PIB refuses crawlers in robots.txt and The Hindu's reports are behind its subscription. Neither is worked around. Their events are written from open outlets.
+- acenews/desk.py replaces the keyword ranking. Gemini rates every headline for government exams, reports of one event are joined, the best events are compared with each other, and the chosen list is read once more as a whole for events that still appear twice. The keyword rules only order the day when Gemini is out of reach. A headline from a closed page still counts as a sign that the event matters.
+- Each event has one queue row with its open reports. A report that is closed or too short is replaced by the next one before any model call. An important event whose first draft is rejected gets one more try from another outlet.
+- The page reader keeps the paragraphs that belong to the story the publisher declares in its page data. Share prices, login windows, reader comments and other stories no longer reach the writer.
+- Gemini outages are waited out within the run's time. A model whose daily requests are used up is skipped until the next day, and the run saves what is ready when every model is used up. The larger models, with few free requests, are kept for the one step that compares the best events. gemini-4-hydrogen comes first there, because it judged exam news best in a test on 150 headlines.
+- Every accepted article is saved right away and on its own. A machine that stops loses only the article it was writing, and one that fails its last check no longer stops the ones after it.
+- A sentence with a figure that no reference gives, such as an Article number from memory, is taken out if its section can do without it. Otherwise the editor gets the section back. A body above 75% of the report's length is shortened from the end, and required details stay.
+- The Hindi checks accept ordinary spellings of names, dates, amounts and units, and translated words inside a name (Ltd, Act, Ministry). The number in a name such as HTT-40 may be said again. A changed figure still blocks the article.
+- acenews/dates.py adds the calendar date behind a report's words such as today, Tuesday or in May. The editor writes that date, and the value check and the auditor accept it. A word that could mean two dates in one report gets none. Lists and ranges of days (November 5, 7 and 18) are read as dates in both languages.
+- The run summary shows the desk's counts. The log lists every chosen event with its value and the reports joined to it.
+- GitHub's late fallback only looks for an edition started since midnight in India. One started by hand during the day no longer cancels the next night's fallback.
+
 ## After run 118
 
 - The newsroom now cleans both references before extracting facts. It removes bylines, disclosures, related links, calendars, market widgets and reading controls. The article plan keeps at most eight required values and names through every edit and replay. The shared English and Hindi parser handles equivalent monetary amounts, units, number words, ranges and partial dates. Unsupported values and coverage below 60% still block publication. Headline rewording, name case and absent currency labels receive separate treatment. See EDUCATION.md for the full policy.

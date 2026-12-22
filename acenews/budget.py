@@ -23,6 +23,7 @@ class Exhausted(Unavailable):
 @dataclass
 class Limit:
     deadline: float
+    run_end: float = float("inf")
     calls: int = 0
     findings: int = 0
 
@@ -32,7 +33,7 @@ current = ContextVar("article_budget", default=None)
 
 @contextmanager
 def article(run_end):
-    token = current.set(Limit(min(run_end, time.monotonic() + ARTICLE_SECONDS)))
+    token = current.set(Limit(min(run_end, time.monotonic() + ARTICLE_SECONDS), run_end))
     try:
         yield
     finally:
@@ -68,3 +69,11 @@ def wait(seconds):
     if timeout(seconds) < seconds:
         raise Exhausted("article_timeout")
     time.sleep(seconds)
+
+
+def pause(seconds):
+    """Wait out a provider outage. The article keeps its own time; the run does not."""
+    limit = current.get()
+    if limit:
+        limit.deadline = min(limit.run_end, limit.deadline + seconds)
+    wait(seconds)

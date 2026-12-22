@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -98,3 +99,20 @@ def test_late_github_schedule_looks_for_the_nightly_title():
     assert "run-name: ${{ inputs.mode == 'nightly' && 'Nightly edition' ||" in NEWS
     assert 'select(.displayTitle == "Nightly edition")' in NEWS
     assert "needs.edition.outputs.started != 'true'" in NEWS
+
+
+GNU_DATE = subprocess.run(["date", "--version"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not GNU_DATE, reason="the runners have GNU date")
+def test_the_fallback_only_counts_editions_since_midnight_in_india():
+    lines = re.findall(r"^ +((?:midnight|since)=\$\(.*\))$", NEWS, re.M)
+    assert len(lines) == 2
+    since = subprocess.run(
+        ["bash", "-c", "\n".join([*lines, 'echo "$since"'])], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    midnight = datetime.now(timezone(timedelta(hours=5, minutes=30))).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    expected = (midnight - timedelta(minutes=10)).astimezone(timezone.utc)
+    assert since == expected.strftime("%Y-%m-%dT%H:%M:%SZ")

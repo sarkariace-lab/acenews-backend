@@ -66,7 +66,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          since=$(date -u -d '23 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          # The night starts at 00:00 in India. An edition started by hand earlier does not count.
+          midnight=$(TZ=Asia/Kolkata date -d 'today 00:00' +%s)
+          since=$(date -u -d "@$((midnight - 600))" +%Y-%m-%dT%H:%M:%SZ)
           count=$(gh run list -R "$GITHUB_REPOSITORY" --workflow current_affairs.yml \
             --event workflow_dispatch --created ">=$since" --limit 100 --json displayTitle \
             --jq '[.[] | select(.displayTitle == "Nightly edition")] | length')
@@ -89,7 +91,8 @@ jobs:
       ACENEWS_PUBLISH: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly' || inputs.mode == 'publish' || inputs.mode == 'quiz-backfill') && '1' || '0' }}
       ACENEWS_FAIL_ON_ZERO: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '1' || '0' }}
       ACENEWS_REQUIRE_QUIZ: ${{ vars.ACENEWS_REQUIRE_QUIZ || '0' }}
-      ACENEWS_CPU_THREADS: "2"
+      # Runners of public repositories have four cores.
+      ACENEWS_CPU_THREADS: "4"
       TOKENIZERS_PARALLELISM: "false"
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_CACHE: ${{ github.workspace }}/.models/hub
@@ -98,10 +101,14 @@ jobs:
       ACENEWS_MAX_ARTICLES: ${{ inputs.mode == 'nightly' && '50' || inputs.article_limit || '50' }}
       DEEP_AI_ENABLED: "true"
       GEMINI_PRIMARY_MODEL: "gemini-3.5-flash-lite"
-      GEMINI_FALLBACK_MODEL_1: "gemini-3.5-flash"
-      GEMINI_FALLBACK_MODEL_2: "gemini-3.6-flash"
-      # 220 calls gave 9 to 12 accepted articles, so the nightly edition gets more.
-      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '600' || '220' }}
+      # Each model has its own free quota. The last three allow few requests a day, which
+      # the exam desk needs, so articles use them only when the first two do not answer.
+      GEMINI_FALLBACK_MODEL_1: "gemini-3.1-flash-lite"
+      GEMINI_FALLBACK_MODEL_2: "gemini-4-hydrogen"
+      GEMINI_FALLBACK_MODEL_3: "gemini-3.5-flash"
+      GEMINI_FALLBACK_MODEL_4: "gemini-3.6-flash"
+      # An accepted article takes 8 to 10 requests, a rejected one 3 or 4, the exam desk 40.
+      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '800' || '220' }}
       IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
 
     steps:
@@ -257,7 +264,7 @@ jobs:
             echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
             if test -f publisher.log; then
               echo '~~~'
-              grep -E '^(RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
+              grep -E '^(EXAM DESK|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
               grep '^QUALITY REJECTED:' publisher.log | cut -d'|' -f1 | sort | uniq -c || true
               echo '~~~'
             fi
