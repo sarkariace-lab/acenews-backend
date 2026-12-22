@@ -3,7 +3,8 @@ premium_until custom claim (RELEVANCE_PLAN.md section 14, Option A).
 
 Deploy (needs the Blaze plan):
     firebase deploy --only functions
-Settings (environment, not secrets): PLAY_PACKAGE, PREMIUM_PRODUCT_IDS (comma-separated),
+Settings (environment, not secrets): PLAY_PACKAGE, PREMIUM_PRODUCT_IDS (comma-separated, default
+acenews_premium, the id the app buys),
 PREMIUM_ALLOW_TEST=1 only while testing with licence testers.
 The function's service account needs "View financial data" and "Manage orders and
 subscriptions" in Play Console > Users and permissions.
@@ -22,7 +23,7 @@ PACKAGE = os.environ.get("PLAY_PACKAGE", "com.ultimateacenew.acenews")
 
 
 def products():
-    ids = {p.strip() for p in os.environ.get("PREMIUM_PRODUCT_IDS", "").split(",") if p.strip()}
+    ids = {p.strip() for p in os.environ.get("PREMIUM_PRODUCT_IDS", "acenews_premium").split(",") if p.strip()}
     return {"ids": ids, "allow_test": os.environ.get("PREMIUM_ALLOW_TEST") == "1"}
 
 
