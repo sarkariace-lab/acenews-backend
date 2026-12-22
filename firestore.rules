@@ -7,9 +7,11 @@ service cloud.firestore {
       match /mcqs/{questionId} {
         function readyArticle() {
           let article = get(/databases/$(database)/documents/current_affairs/$(articleId)).data;
+          // Keep in step with QUIZ_MIN and QUIZ_SIZE in education.py.
           return article.is_active == true
             && article.quiz_status == 'ready'
-            && article.quiz_question_count == 5;
+            && article.quiz_question_count >= 3
+            && article.quiz_question_count <= 5;
         }
         allow read: if readyArticle();
         allow write: if false;
