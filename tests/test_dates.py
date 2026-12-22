@@ -67,9 +67,12 @@ def test_month_after_new_year_belongs_to_the_old_year():
     assert dates.calendar_dates("Growth slowed this fiscal.", date(2027, 1, 4)) == {"this fiscal": "2026-27"}
 
 
-def test_day_is_the_day_in_india():
-    assert dates.india_day(datetime(2026, 12, 22, 19, 0)) == date(2026, 12, 23)
-    assert dates.india_day(None) is None and dates.calendar_dates("today", None) == {}
+def test_today_is_the_day_of_the_newsroom():
+    evening = datetime(2026, 12, 22, 19, 0)
+    assert dates.local_day(evening, "DD News") == date(2026, 12, 23)
+    assert dates.local_day(evening, "NASA") == date(2026, 12, 22)
+    assert dates.dated(dict(label="NASA", text="The rocket lifted off today."), evening)["dates"] == {"today": "December 22, 2026"}
+    assert dates.local_day(None) is None and dates.calendar_dates("today", None) == {}
 
 
 def test_evidence_supports_the_written_out_date_and_no_other():

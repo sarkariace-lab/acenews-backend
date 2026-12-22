@@ -8,7 +8,9 @@ import calendar
 from datetime import date, datetime, timedelta
 import re
 
-INDIA = timedelta(hours=5, minutes=30)
+# "Today" is the day where the newsroom works: hours ahead of UTC, India for all others.
+INDIA = 5.5
+CLOCK = {"NASA": -5, "Science Daily": -5, "UN News": -5, "BBC World": 0, "BBC Sport": 0, "Al Jazeera": 3}
 DAYS = list(calendar.day_name)
 MONTHS = list(calendar.month_name)
 
@@ -43,9 +45,11 @@ _SAID = re.compile(
 _YEAR = re.compile(r"\b(?:1[89]|20|21)\d\d\b")
 
 
-def india_day(when):
-    """The day in India of a feed's UTC time."""
-    return (when + INDIA).date() if isinstance(when, datetime) else None
+def local_day(when, source=""):
+    """The newsroom's day at a feed's UTC time."""
+    if not isinstance(when, datetime):
+        return None
+    return (when + timedelta(hours=CLOCK.get(source, INDIA))).date()
 
 
 def full(day):
@@ -125,7 +129,7 @@ def calendar_dates(text, day):
 
 def dated(ref, when):
     """The reference with the dates its words stand for."""
-    dates = calendar_dates(ref["text"], india_day(when))
+    dates = calendar_dates(ref["text"], local_day(when, ref.get("label")))
     return dict(ref, dates=dates) if dates else ref
 
 
