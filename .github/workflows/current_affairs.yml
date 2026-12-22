@@ -105,8 +105,8 @@ jobs:
       GEMINI_FALLBACK_MODEL_2: "gemini-4-hydrogen"
       GEMINI_FALLBACK_MODEL_3: "gemini-3.5-flash"
       GEMINI_FALLBACK_MODEL_4: "gemini-3.6-flash"
-      # 220 calls gave 9 to 12 accepted articles, so the nightly edition gets more.
-      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '600' || '220' }}
+      # An accepted article takes 8 to 10 requests, a rejected one 3 or 4, the exam desk 40.
+      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '800' || '220' }}
       IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
 
     steps:
