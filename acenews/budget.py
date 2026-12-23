@@ -10,7 +10,8 @@ from . import config as C
 # One article spans the Gemini source plan, two CPU Qwen calls, the Gemini edit
 # and its repairs, IndicTrans2 on CPU and the Gemini audit. 120 s / 6 calls left
 # no room for a single repair or a slow CPU translation.
-ARTICLE_SECONDS = C.setting("article_seconds", 420)
+# The slowest article of 23 December took 360 s. The data desk and a correction may add 60 s.
+ARTICLE_SECONDS = C.setting("article_seconds", 480)
 ARTICLE_CALLS = C.setting("article_calls", 20)
 if ARTICLE_SECONDS < 60 or ARTICLE_CALLS < 6:
     raise ValueError("article budget too small")
@@ -77,3 +78,18 @@ def pause(seconds):
     if limit:
         limit.deadline = min(limit.run_end, limit.deadline + seconds)
     wait(seconds)
+
+
+@contextmanager
+def off_the_clock():
+    """The article does not pay for the time of a slow helper; the run does."""
+    limit = current.get()
+    if not limit:
+        yield
+        return
+    own = limit.deadline - time.monotonic()
+    limit.deadline = limit.run_end
+    try:
+        yield
+    finally:
+        limit.deadline = min(limit.run_end, time.monotonic() + own)

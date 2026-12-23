@@ -484,22 +484,32 @@ def verify_plan(plan, refs, allow_single=False):
     return plan
 
 
-def select(gen, refs, allow_single=False):
+def select(gen, refs, allow_single=False, sheet=None):
+    """The source plan. sheet: the prompt and the fields of the data sheet, which the first
+    request then brings along. Returns the plan and that part of the answer."""
     fields, event, context = menus(refs)
     edu.require(event and (context or allow_single), "no_context_detail")
     issue = ""
     schema = select_schema(event, context)
-    for attempt in range(2):
+    told = None
+    attempt = 0
+    while attempt < 2:
         if gen.expired() or gen.remaining < 6:
             raise edu.ValidationError("generation_budget")
         try:
+            prompt = (
+                PLAN
+                if not allow_single
+                else PLAN
+                + " If NONE, still select primary IDs for every material event detail. Only the report will be used."
+            )
+            asked, how = schema, {}
+            if sheet:
+                prompt += sheet[0]
+                asked = edu.obj({**schema["properties"], **sheet[1]["properties"]})
+                how = dict(output=20000, thinking="medium")
             result = gen.ask(
-                (
-                    PLAN
-                    if not allow_single
-                    else PLAN
-                    + " If NONE, still select primary IDs for every material event detail. Only the report will be used."
-                ),
+                prompt,
                 dict(
                     references=refs,
                     repair=issue,
@@ -509,13 +519,23 @@ def select(gen, refs, allow_single=False):
                         for key, (i, value) in context.items()
                     },
                 ),
-                schema,
+                asked,
+                **how,
             )
+            if how:
+                told, sheet = result, None
             plan = resolve_ids(result, fields, event, context, allow_single)
-            return verify_plan(plan, refs, allow_single)
+            return verify_plan(plan, refs, allow_single), told
+        except edu.Unavailable:
+            if not sheet:
+                raise
+            # No model took the longer request. The plan alone is enough to go on.
+            sheet = None
+            gen.stats["plan_without_sheet"] += 1
         except (KeyError, TypeError, edu.ValidationError) as exc:
             if str(exc) == "unrelated_context":
                 raise
+            sheet = None
             issue = (
                 str(exc)[:80]
                 if isinstance(exc, edu.ValidationError)
@@ -524,6 +544,7 @@ def select(gen, refs, allow_single=False):
             gen.stats["plan_" + issue.replace(" ", "_")] += 1
             if attempt == 0:
                 gen.stats["source_plan_retry"] += 1
+            attempt += 1
     raise edu.ValidationError("invalid_source_plan")
 
 

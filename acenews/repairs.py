@@ -129,14 +129,33 @@ def sentences(text):
     return out
 
 
+def places(edit):
+    """Every text of an edition with its field and its place in a list: (field, i, text)."""
+    for k in ("title", "story_title", "brief", "what_happened", "background"):
+        yield k, 0, edit.get(k) or ""
+    for i, text in enumerate(edit["paragraphs"]):
+        yield "paragraphs", i, text
+    for k in ("why_it_matters", "exam_relevance"):
+        yield k, 0, edit.get(k) or ""
+    for i, item in enumerate(edit["evidence"]):
+        yield "evidence", i, item["fact"]
+    for i, item in enumerate(edit["revision"]):
+        yield "revision", i, f"{item['question']} {item['answer']}"
+
+
+def located(edit):
+    """Every sentence with its place: [(field, i, sentence)]. A fact and a revision item count as one."""
+    return [
+        (field, i, " ".join(s.split()))
+        for field, i, text in places(edit)
+        for s in ([text] if field in ("evidence", "revision") else sentences(text))
+        if s.strip()
+    ]
+
+
 def numbered(edit):
     """Every sentence of an edition with a number and its field, for the auditor."""
-    parts = [(k, edit[k]) for k in ("title", "brief", "what_happened", "background")]
-    parts += [("paragraphs", p) for p in edit["paragraphs"]] + [("why_it_matters", edit["why_it_matters"])]
-    rows = [(k, s) for k, text in parts for s in sentences(text)]
-    rows += [("evidence", e["fact"]) for e in edit["evidence"]]
-    rows += [("revision", f"{r['question']} {r['answer']}") for r in edit["revision"]]
-    return [dict(n=n, field=k, sentence=" ".join(s.split())) for n, (k, s) in enumerate(rows, 1)]
+    return [dict(n=n, field=field, sentence=s) for n, (field, _, s) in enumerate(located(edit), 1)]
 
 
 def _length(parts):
@@ -419,6 +438,119 @@ def right_house(edit, refs, plan):
                 new = new[4:] if new.startswith("the ") and "title" in field else new[0].upper() + new[1:]
                 edit[field] = edit[field].replace(sentence, new)
                 print("RIGHT HOUSE", field, houses[0])
+
+
+_ADVERB = r"(?:(?:also|formally|jointly|now|officially|soon)\s+)?"
+_WILL = re.compile(
+    r"\b(?:will|shall|(?:is|are)\s+(?:(?:due|expected|going|likely|scheduled|set|slated)\s+)?to|(?:intend|plan|propose)s?\s+to)\s+"
+    + _ADVERB
+    + r"(?P<be>be\s+)?"
+    + _ADVERB
+    + r"(?P<verb>[a-z]{3,})\b"
+)
+_NO_ACT = frozenset("also continue have not now only remain soon still".split())
+_SMALL = frozenset(
+    "a an and at by for from has have her his in into is it its of on or over said that the their this to under was were which who will with".split()
+)
+# Verbs whose past does not end in ed: base, past, participle.
+_PAST_OF = {
+    base: (past, done)
+    for base, past, done in map(
+        str.split,
+        """become became become/begin began begun/bring brought brought/build built built/buy bought bought/choose chose chosen
+        come came come/cut cut cut/draw drew drawn/find found found/fly flew flown/get got got/give gave given/go went gone
+        hit hit hit/hold held held/lay laid laid/lead led led/leave left left/let let let/make made made/meet met met/pay paid paid
+        put put put/rise rose risen/run ran run/see saw seen/sell sold sold/send sent sent/set set set/speak spoke spoken
+        spend spent spent/take took taken/win won won/write wrote written/commit committed committed/submit submitted submitted
+        transfer transferred transferred""".replace("\n", "/").split("/"),
+    )
+}
+
+
+def _past(verb):
+    if verb in _PAST_OF:
+        return _PAST_OF[verb]
+    if verb.endswith("e"):
+        form = verb + "d"
+    elif re.search(r"[^aeiou]y$", verb):
+        form = verb[:-1] + "ied"
+    elif re.fullmatch(r"[^aeiou]*[aeiou][^aeiouwxy]", verb):
+        form = verb + verb[-1] + "ed"
+    else:
+        form = verb + "ed"
+    return form, form
+
+
+def _content(text):
+    return {w for w in re.findall(r"[^\W_]+", text.casefold()) if len(w) > 2 and w not in _SMALL}
+
+
+def _plans(refs):
+    """What the reports only announce: who, the verb with its past and its participle, whether it
+    is a passive, the words after it, and the days of the sentence and of the plan itself."""
+    reports = " ".join(F.clean(ref["text"]) for ref in refs)
+    for ref in refs:
+        for s in (s for line in F.clean(ref["text"]).split("\n") for s in sentences(line)):
+            for m in _WILL.finditer(s):
+                verb, passive = m["verb"], bool(m["be"])
+                clause = re.split(r"[,;:()]|\b(?:and|but|that|when|where|which|while|who)\b", s[: m.start()])[-1]
+                who = "|".join(map(re.escape, sorted(_content(" ".join(clause.split()[-8:])))))
+                past, done = (verb, verb) if passive else _past(verb)
+                if (
+                    not who
+                    or verb in _NO_ACT | _SMALL
+                    or passive
+                    and not verb.endswith("ed")
+                    and all(verb != p for _, p in _PAST_OF.values())
+                    # The reports also tell of the same thing as done, now or at another time.
+                    or re.search(rf"\b(?:{who})\W+(?:(?:ha[sd]|have|that|was|were|which|who|been)\s+)*{_ADVERB}(?:{past}|{done})\b", reports, re.I)
+                    or re.search(rf"\b(?:{past}|{done})(?:\W+\w+){{0,4}}\W+(?:{who})\b", reports, re.I)
+                ):
+                    continue
+
+                def days(text):
+                    named = [d for w, d in (ref.get("dates") or {}).items() if re.search(rf"\b{re.escape(w)}\b", text, re.I)]
+                    return [v.value for v in F.spans(" . ".join([text, *named])) if isinstance(v.value, F.Date)]
+
+                yield who, verb, past, done, passive, _content(" ".join(s[m.end() :].split()[:14])), days(s), days(s[m.start() :])
+
+
+def still_planned(edit, refs, plan):
+    """"The minister moved the Bill on December 23" is wrong if the report says that he will move
+    it. Whether a step is done or only planned is what an exam asks. Neither the editor nor the
+    auditor saw this one, though the data sheet called it a plan."""
+    plans = list(_plans([refs[i] for i in sorted({0, plan["context_source"]})]))
+    printed = [v.value for v in F.spans(str(refs[0].get("date") or "")) if isinstance(v.value, F.Date)]
+    order = lambda d: (d.year or 9999, d.month or 12, d.day or 31)
+    for field, obj, k, _ in list(fields(edit, refs, plan)) if plans else ():
+        for sentence in sentences(obj[k]):
+            if _OPEN.search(sentence):
+                continue
+            told = [v.value for v in F.spans(sentence) if isinstance(v.value, F.Date)]
+            for who, verb, past, done, passive, rest, days, due in plans:
+                if not all(any(F.same(a, d) for a in days) for d in told):
+                    continue
+                # A plan for the day of the report is past when the article is read.
+                over = bool(due and printed) and max(map(order, due)) <= order(printed[0])
+                lead = rf"\b(?P<who>who|{who})\s+"
+                if passive:
+                    m = re.search(rf"{lead}(?P<aux>was|were|has\s+been|have\s+been)\s+(?P<adv>{_ADVERB}){done}\b", sentence, re.I)
+                    many, act = m and m["aux"].split()[0].lower() in ("were", "have"), f"be {done}"
+                elif "title" in field:
+                    m = re.search(rf"{lead}(?P<act>{verb}e?s)\b", sentence, re.I)
+                    many, act = False, verb.capitalize() if m and m["act"][0].isupper() else verb
+                else:
+                    m = re.search(rf"{lead}(?P<aux>(?:has|have)\s+)?(?P<adv>{_ADVERB}){past}\b", sentence, re.I)
+                    many, act = m and (m["aux"] or m["who"]).split()[0] in ("have", *re.findall(r"^[a-z]+[^s]s$", m["who"])), verb
+                if not m or len(_content(sentence[m.end() :]) & rest) < 2:
+                    continue
+                if "title" in field and not passive:
+                    new = f"{m['who']} to {act}"
+                else:
+                    new = f"{m['who']} {('were' if many else 'was') + ' scheduled to' if over else 'will'} {m['adv']}{act}"
+                obj[k] = obj[k].replace(sentence, sentence[: m.start()] + new + sentence[m.end() :])
+                print("STILL PLANNED", field, "|", " ".join(m.group().split()), "->", new)
+                break
 
 
 _FISCAL_YEAR = re.compile(

@@ -1,11 +1,12 @@
 """Source fidelity regressions. No network, model, publishing or personal data."""
 
 from copy import deepcopy
+from unittest.mock import Mock
 
 import pytest
 import education as edu
-from acenews import precision as L, study, research
-from test_acebrain import run, EDIT, HI, PLAN, REF
+from acenews import acebrain, datadesk, precision as L, study, research
+from test_acebrain import run, EDIT, HI, PLAN, REF, SOURCE as REPORT
 
 SOURCE = "RBI governor Asha Rao spoke in New Delhi on 17 October 2026. Grants totalled ₹1,23,450.00 crore, up 1.50%. The session began at 09:30 IST."
 
@@ -261,3 +262,26 @@ def test_quiz_repairs_a_local_rejection_before_only_one_audit():
     assert updated["localizations"]["en"]["question"] in [q["localizations"]["en"]["question"] for q in result]
     assert g.ask.call_count == 3 and g.stats["validation_retries"] == 1
     assert sum(c.args[0] == edu.QUIZ_REVIEW for c in g.ask.call_args_list) == 1
+
+
+def test_a_model_that_refuses_the_longer_request_still_makes_the_plan():
+    """The request brings the data sheet along. Without it the plan alone is enough to go on."""
+    refs = [dict(REF, text=REPORT), REF]
+    gen = acebrain.AceBrain(None, translator=Mock())
+    asked = []
+
+    def ask(prompt, data, schema, **how):
+        asked.append((prompt.endswith(datadesk.SHEET), "acts" in schema["properties"], bool(how)))
+        if how:
+            raise edu.Unavailable("no model")
+        return dict(primary_ids=list(data["primary"])[:3], context_id="NONE", connection="")
+
+    gen.ask = ask
+    plan, told = L.select(gen, refs, True, (datadesk.WITH_PLAN, datadesk.SHEET_SCHEMA))
+    assert plan["context_source"] == 0 and told is None and gen.stats["plan_without_sheet"] == 1
+    assert asked == [(True, True, True), (False, False, False)]
+    # A plan that is asked for alone has nothing to leave out, and the story waits as before.
+    gen.ask = Mock(side_effect=edu.Unavailable("no model"))
+    with pytest.raises(edu.Unavailable):
+        L.select(gen, refs, True)
+    assert gen.ask.call_count == 1

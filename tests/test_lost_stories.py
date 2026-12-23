@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 import education as edu
-from acenews import config as C, fetch, facts as F, precision, publication as pub, quality as Q, repairs, study
+from acenews import config as C, fetch, facts as F, mending, precision, publication as pub, quality as Q, repairs, study
 from test_acebrain import EDIT, PLAN as CONTEXT_PLAN, REF, SOURCE, run
 from test_bottlenecks import eligible_run
 from test_nightly import NEWS, options
@@ -523,5 +523,5 @@ def test_a_contradicted_sentence_is_repaired_although_the_edition_was_approved(c
 def test_an_answer_without_verdicts_still_counts():
     from test_acebrain import REVIEW
 
-    assert study.contradicted(REVIEW, repairs.numbered(EDIT)) == []
-    assert study.contradicted(dict(checks=["x", dict(verdict="contradicted")]), repairs.numbered(EDIT)) == []
+    assert mending.refused(REVIEW, repairs.numbered(EDIT)) == []
+    assert mending.refused(dict(checks=["x", dict(verdict="contradicted")]), repairs.numbered(EDIT)) == []

@@ -88,7 +88,7 @@ jobs:
       needs.edition.outputs.started != 'true'
     name: Publish current affairs to Firebase
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 345
 
     env:
       CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
@@ -104,7 +104,7 @@ jobs:
       HF_HUB_DOWNLOAD_TIMEOUT: "180"
       ACENEWS_RUN_SECONDS: >-
         ${{ (inputs.mode == 'midday' || github.event.schedule == '40 13 * * *') && '10800'
-        || (github.event_name == 'schedule' || inputs.mode == 'nightly') && (vars.ACENEWS_RUN_SECONDS || '16200')
+        || (github.event_name == 'schedule' || inputs.mode == 'nightly') && (vars.ACENEWS_RUN_SECONDS || '17400')
         || (inputs.article_limit == '1' && '1500' || '8400') }}
       ACENEWS_MAX_ARTICLES: >-
         ${{ (inputs.mode == 'midday' || github.event.schedule == '40 13 * * *') && '25'
@@ -117,6 +117,8 @@ jobs:
       GEMINI_FALLBACK_MODEL_2: "gemini-4-hydrogen"
       GEMINI_FALLBACK_MODEL_3: "gemini-3.5-flash"
       GEMINI_FALLBACK_MODEL_4: "gemini-3.6-flash"
+      # Slow, but with a quota of its own: it is asked only when none of the others answers.
+      GEMINI_RESERVE_MODEL: "gemma-4-31b-it"
       # An accepted article takes 8 to 10 requests, a rejected one 3 or 4, the exam desk 50.
       # The free quota is about 1,060 a day from 13:30 IST, so the midday edition and the
       # midnight one after it share it. The night needs up to 620, which leaves the midday
@@ -280,7 +282,7 @@ jobs:
             echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
             if test -f publisher.log; then
               echo '~~~'
-              grep -E '^(EXAM DESK|FURTHER REPORTS|BIG STOR|NO OPEN REPORT|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
+              grep -E '^(EXAM DESK|FURTHER REPORTS|BIG STOR|NO OPEN REPORT|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STUDY AUDIT|STUDY MEND|STILL PLANNED|DATA DESK|Gemini daily requests used up|  REFUSED|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
               grep '^QUALITY REJECTED:' publisher.log | cut -d'|' -f1 | sort | uniq -c || true
               echo '~~~'
             fi

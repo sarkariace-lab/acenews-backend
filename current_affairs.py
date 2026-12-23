@@ -6,6 +6,7 @@ import time
 import json
 import os
 import hashlib
+import sys
 
 from bs4 import BeautifulSoup
 from contextlib import contextmanager
@@ -15,6 +16,12 @@ from urllib.parse import urlparse
 import firebase_admin
 from firebase_admin import credentials
 from firebase_admin import firestore
+
+# GitHub starts this file as a script, so its name is "__main__". The parts in acenews import
+# it as current_affairs and got a second copy, whose choice of a model reached no request:
+# until 23 December the model that wrote a quiz also reviewed it.
+if __name__ == "__main__":
+    sys.modules["current_affairs"] = sys.modules["__main__"]
 
 
 # ============================================================
@@ -104,6 +111,9 @@ GEMINI_FIRST_LOOK = ("gemini-3.1-flash-lite",)
 
 # Same retry philosophy as GeminiHelper.java.
 GEMINI_MAX_ATTEMPTS_PER_MODEL = 3
+# "Used up, try again tomorrow" is not the last word: on 22 December 3.5-flash-lite gave 21 more
+# answers from 36 minutes after that on, and on the 23rd 3.1-flash-lite all 14 after 43 minutes.
+GEMINI_USED_UP_REST = 1200
 
 # A busy scarce model gets more time inside a preferred block: its few answers shape
 # the whole edition. Seconds between the attempts.
@@ -2833,16 +2843,44 @@ def prefer_gemini_models(*names):
         _preferred_models = before
 
 
+def another_gemini_model():
+    """For a second opinion: the small models, but the one that has just answered comes last."""
+    small = [m for m in dict.fromkeys(GEMINI_MODELS) if m and m not in GEMINI_SCARCE_MODELS]
+    writer = _last_reviewer or (small or [""])[0]
+    return prefer_gemini_models(*sorted(small, key=lambda m: m == writer))
+
+
+def gemini_model_is_out(model):
+    """Retired, or out of today's requests and not due for another look yet."""
+    state = get_gemini_circuit_state(model)
+    return state["permanently_unavailable"] or time.monotonic() < state["used_up_until"]
+
+
+def small_model_left():
+    """Can one of the quick models with 500 requests a day still answer today?"""
+    return any(
+        not gemini_model_is_out(model)
+        for model in get_enabled_gemini_models()
+        if model not in GEMINI_SCARCE_MODELS
+    )
+
+
+def small_models_again(payload):
+    """The answer and the model once a used-up small model has requests again, else (None, None)."""
+    return ask_gemini_models(payload)[:2] if small_model_left() else (None, None)
+
+
 def gemini_available():
     """False once every configured model is retired or out of today's requests."""
-    return any(
-        not get_gemini_circuit_state(model)["permanently_unavailable"]
-        for model in get_enabled_gemini_models()
+    from acenews import reserve
+
+    return reserve.available() or any(
+        not gemini_model_is_out(model) for model in get_enabled_gemini_models()
     )
 
 
 def daily_quota_used(response):
-    """The daily limit when a 429 is final for this run, else "". One for the minute
+    """The daily limit when a 429 is about the whole day, else "". One for the minute
     passes. Google names the limits of free models only in this answer."""
     try:
         for detail in response.json()["error"]["details"]:
@@ -2923,6 +2961,7 @@ def get_gemini_circuit_state(
             "consecutive_failures": 0,
             "skip_calls_remaining": 0,
             "permanently_unavailable": False,
+            "used_up_until": 0,
         }
 
     return GEMINI_CIRCUIT_STATE[
@@ -2938,11 +2977,7 @@ def should_skip_gemini_model(
         model
     )
 
-    if state.get(
-        "permanently_unavailable",
-        False
-    ):
-
+    if gemini_model_is_out(model):
         return True
 
     remaining = int(
@@ -3054,7 +3089,7 @@ def request_gemini_with_fallback(payload):
     or the quiz. The article deadline still bounds the retries of one round.
     """
     global _busy_seconds
-    from acenews import budget
+    from acenews import budget, reserve
 
     if not GEMINI_API_KEY:
         print("Gemini API key is missing.")
@@ -3063,18 +3098,26 @@ def request_gemini_with_fallback(payload):
         print("No Gemini models are configured.")
         return None, None
     budget.reserve()
+    waited = False
+    # Two short requests, which the reserve can answer, are sooner than a long wait.
+    two_parts = reserve.available() and reserve.too_much(payload)
     for pause in (*GEMINI_BUSY_PAUSES, None):
         data, model, busy = ask_gemini_models(payload)
-        if data is not None or not busy:
+        # Waiting for a large model with 20 requests a day is no use once the small ones are used up.
+        alone = reserve.available() and not small_model_left()
+        last = not busy or alone or pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT or waited and two_parts
+        if data is None and (waited or last):
+            # A small model that is merely busy mostly answers 20 seconds later, and that is
+            # still sooner than the reserve does.
+            data, model = reserve.request(payload, last, alone, small_models_again)
+        if data is not None or last:
             return data, model
-        if pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT:
-            break
+        waited = True
         print("Gemini busy on every model: waiting", pause, "seconds")
         _busy_seconds += pause
         budget.pause(pause)
         for state in GEMINI_CIRCUIT_STATE.values():
             state["skip_calls_remaining"] = 0
-    return None, None
 
 
 def ask_gemini_models(
@@ -3089,7 +3132,7 @@ def ask_gemini_models(
     - network timeout/connection failure: retry the same model.
     - 400/401/403 and other hard client errors: stop immediately.
     - after retry exhaustion: move to the next model.
-    - 429 for the whole day: the model is finished for this run.
+    - 429 for the whole day: the model rests, then it is asked again.
     """
 
     from acenews import budget
@@ -3102,7 +3145,7 @@ def ask_gemini_models(
         if should_skip_gemini_model(
             model
         ):
-            if not get_gemini_circuit_state(model)["permanently_unavailable"]:
+            if not gemini_model_is_out(model):
                 busy = True
             continue
 
@@ -3224,13 +3267,18 @@ def ask_gemini_models(
 
                     limit = daily_quota_used(response) if status_code == 429 else ""
                     if limit:
-                        mark_gemini_model_unavailable(model)
+                        get_gemini_circuit_state(model).update(
+                            used_up_until=time.monotonic() + GEMINI_USED_UP_REST,
+                            skip_calls_remaining=0,
+                        )
                         print(
                             "Gemini daily requests used up:",
                             model,
                             "| daily limit",
                             limit,
-                            "-> disabled for this run; trying fallback",
+                            "-> asked again in",
+                            GEMINI_USED_UP_REST // 60,
+                            "minutes; trying fallback",
                         )
                         break
 
@@ -5171,7 +5219,7 @@ def main():
             raise RuntimeError("Zero articles possible because no sources are configured")
         if internal_errors:
             raise RuntimeError("Internal publisher errors. See the rejection report.")
-        if run.report.data["counts"].get("unavailable") and not generation.expired() and not generation.stats["qwen_drafts"]:
+        if run.report.data["counts"].get("unavailable") and not generation.expired() and not generation.stats["planned"]:
             raise RuntimeError("Generation service unavailable. See the rejection report.")
         return
     if internal_errors:

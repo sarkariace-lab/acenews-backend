@@ -4,12 +4,13 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import re
 import os
-from . import facts as F, budget, dates, hindi, mcq, recent, repairs
+from . import facts as F, budget, datadesk, dates, hindi, mcq, mending, recent, repairs
 from urllib.parse import urlsplit
 
 from rapidfuzz.fuzz import token_sort_ratio
 import education as edu
 from . import config as C, editor as E, media as M, precision, quality as Q
+from .acebrain import parse_notes
 from .indic import TranslationError
 from .research import independent
 
@@ -289,14 +290,55 @@ verification. Reject false attributions and extrapolations. """
 )
 
 
-def contradicted(audit, sentences):
-    """The sentences that the auditor found to differ from the report, with its words."""
-    found = {
-        c.get("n"): " ".join(str(c.get("evidence") or "").split())
-        for c in audit.get("checks") or []
-        if isinstance(c, dict) and c.get("verdict") == "contradicted"
-    }
-    return [(row, found[row["n"]]) for row in sentences if row["n"] in found]
+def check_hindi(hi, guard, locked):
+    need(
+        all(E.safe(v) and not Q.offending(v) for v in E.strings(hi))
+        and not Q.overlap({"localized": hi}, guard, locked)[0],
+        "language",
+    )
+
+
+def refusal(head, audit, wrong):
+    """What an auditor refused. The log is public, so it shows our own sentences only."""
+    print(
+        head,
+        *(f"{k}={audit.get(k)}" for k in ("approved", "context_supported", "exact_details", "fact_checks")),
+        "contradicted",
+        sum(row["verdict"] == "contradicted" for row in wrong),
+        "not_given",
+        sum(row["verdict"] == "not_given" for row in wrong),
+        "|",
+        " / ".join(" ".join(str(v).split())[:110] for v in (audit.get("problems") or [])[:3]),
+    )
+    for row in wrong[:6]:
+        print("  REFUSED", row["verdict"], row["field"], "|", row["sentence"][:170])
+
+
+def advice(audit, wrong):
+    """What the editor has to repair, with the refused sentences beside the words of the report."""
+    out = [f'{row["field"]}: "{row["sentence"][:200]}" The report says: "{row["reference"][:200]}"' for row in wrong[:6]]
+    out += [str(v)[:260] for v in (audit.get("problems") or [])[:5]]
+    if audit.get("exact_details") is not True:
+        out.append("Check every original name, number, date and role against source_plan and the cited references.")
+    if audit.get("context_supported") is not True:
+        out.append("Use relevant independent dated evidence and connect it to the news in the body or background.")
+    return out
+
+
+def passed(audit, wrong):
+    """True if an auditor refused no sentence and nothing else."""
+    facts = audit.get("fact_checks")
+    return (
+        audit.get("approved") is True
+        and audit.get("context_supported") is True
+        and audit.get("exact_details") is True
+        and not audit.get("problems")
+        and not wrong
+        and isinstance(facts, list)
+        and len(facts) >= 3
+        # The reserve model gives one for every sentence. Those have their own verdicts in checks.
+        and all(v is True for v in facts[:3])
+    )
 
 
 def paragraphs(s):
@@ -752,10 +794,10 @@ def stands_alone(article, faults, refs, guard, plan):
 
 
 def edit_article(
-    gen, row, draft, refs, guard, score, topic, previous, feedback, plan, alone=False
+    gen, row, draft, refs, guard, score, topic, previous, feedback, plan, alone=False, sheet=None
 ):
     """Lock passing sections on mechanical repairs. Semantic revisions are rechecked in full.
-    alone: the main report is good enough to be the only source."""
+    alone: the main report is good enough to be the only source. sheet: whose each value is."""
     schema = SCHEMA
     problems = feedback
     issue = "invalid_generation"
@@ -773,7 +815,7 @@ def edit_article(
         if attempt and budget.left() < 3:
             gen.stats["repair_budget_stop"] += 1
             break
-        instructions = SINGLE_EDIT if len(refs) == 1 else EDIT
+        instructions = (SINGLE_EDIT if len(refs) == 1 else EDIT) + (datadesk.FOR_EDITOR if sheet else "")
         if attempt >= 2:
             instructions += (
                 "\nThe prior repair did not resolve the listed problems. Write the affected items "
@@ -804,6 +846,7 @@ def edit_article(
                     previous=previous,
                     problems=problems,
                     return_only=list(asked["properties"]),
+                    **({"data_sheet": sheet} if sheet else {}),
                 ),
                 asked,
             )
@@ -821,6 +864,7 @@ def edit_article(
         choose_headlines(edit, alternatives, guard, row["title"] + "\n" + refs[0]["text"])
         repairs.right_house(edit, refs, plan)
         repairs.right_year(edit, refs, plan)
+        repairs.still_planned(edit, refs, plan)
         row["_last_edit"] = edit
         article = build(row, edit, refs, score, topic)
         faults = list(english_problems(article, refs, guard, plan))
@@ -901,6 +945,19 @@ def edit_article(
     raise exc
 
 
+def own_repairs(edit, refs, plan):
+    """What our own rules put right in a corrected edition, as in every edit."""
+    for repair in (
+        repairs.auto_fix,
+        repairs.undate,
+        repairs.drop_inventions,
+        repairs.right_house,
+        repairs.right_year,
+        repairs.still_planned,
+    ):
+        repair(edit, refs, plan)
+
+
 def choose_headlines(edit, options, guard, source):
     """Replace a headline that breaks a rule with the editor's first alternative
     that keeps them all. One wording must not cost a repair or the article."""
@@ -976,7 +1033,7 @@ def build(row, edit, refs, score, topic):
         content_version=VERSION,
         language="en",
         content_schema_version=4,
-        writer_model="Qwen2.5-1.5B-Instruct",
+        writer_model=row.get("_outline") or "Qwen2.5-1.5B-Instruct",
         editor_model="Gemini",
         translation_model="IndicTrans2-en-hi-200M + Gemini review",
         **{
@@ -1142,12 +1199,14 @@ def tidy_hindi(value, prose=True, en=""):
     return "\n\n".join(p for p in parts if p)
 
 
-def translate(gen, en, locked=(), unsure=None):
+def translate(gen, en, locked=(), unsure=None, draft=None, changed=()):
     """Hindi for every field. Names in unsure passed no spelling check: the
-    bilingual audit that always follows must confirm them."""
+    bilingual audit that always follows must confirm them. With draft, the Hindi of a
+    corrected edition is checked, and only what is wrong with it is asked for again."""
     unsure = [] if unsure is None else unsure
-    draft = {}
-    for key, value in en.items():
+    given = draft is not None
+    draft = dict(draft or {})
+    for key, value in en.items() if not given else ():
 
         def part(s):
             try:
@@ -1165,8 +1224,10 @@ def translate(gen, en, locked=(), unsure=None):
 
     def check(strict):
         """Every remaining problem by field, and the names left to the audit."""
-        problems, doubtful = {}, []
+        problems, doubtful, every = {}, [], strict
         for key, value in en.items():
+            # The other fields of a corrected edition have passed before.
+            strict = every and (not given or key in changed)
             original = value if isinstance(value, list) else paragraphs(value)
             try:
                 if isinstance(value, list):
@@ -1215,7 +1276,9 @@ def translate(gen, en, locked=(), unsure=None):
     if not corrections:
         unsure.extend(dict.fromkeys(doubtful))
         return draft
-    corrections = {}
+    if not given:
+        # One hand writes the whole Hindi edition if the local model got a part of it wrong.
+        corrections = {}
     for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 2:
             break
@@ -1246,6 +1309,87 @@ def translate(gen, en, locked=(), unsure=None):
         if attempt < C.ATTEMPTS:
             gen.stats["hindi_retry"] += 1
     raise ValueError("language")
+
+
+class Review:
+    """An edition on its way through the audit: the editor's fields, the article and its Hindi."""
+
+    def __init__(
+        self, gen, row, refs, plan, guard, locked, topic, score, candidate, article, edit, hi, unsure, sheet=None
+    ):
+        self.gen, self.row, self.refs, self.plan, self.guard, self.locked = gen, row, refs, plan, guard, locked
+        self.topic, self.score, self.candidate, self.sheet = topic, score, candidate, sheet
+        self.article, self.edit, self.hi, self.unsure = article, edit, hi, unsure
+
+    def used(self):
+        """The references that the article cites. The others keep their number but not their text."""
+        return [ref if i in self.article["fact_source_ids"] else None for i, ref in enumerate(self.refs)]
+
+    def look(self):
+        """The auditor's answer and the sentences it refused."""
+        sentences = repairs.numbered(self.edit)
+        data = dict(
+            sentences=sentences,
+            references=self.used(),
+            headline=self.row["title"],
+            source_plan=self.plan,
+            edition=self.edit,
+            hindi=self.hi,
+            names_to_check=self.unsure,
+            values_to_check=repairs.side_by_side(self.edit, self.refs, self.plan),
+        )
+        prompt = SINGLE_AUDIT if len(self.refs) == 1 else AUDITOR
+        if self.sheet:
+            prompt = prompt + datadesk.FOR_AUDITOR
+            data["data_sheet"] = self.sheet
+        answer = self.gen.ask(prompt, data, AUDIT, output=20000, thinking="medium")
+        return answer, mending.refused(answer, sentences)
+
+    def change(self, edit, hi):
+        """Take over a corrected edition. It has to pass everything that the first one passed."""
+        edit, hi = repairs.polish(Q.clean_fields(edit)), dict(hi)
+        said = {(field, i): text for field, i, text in repairs.places(edit)}
+        own_repairs(edit, self.refs, self.plan)
+        for field, i, text in repairs.places(edit):
+            if text != said[field, i] and field != "story_title":
+                # Its Hindi no longer fits and is translated again below.
+                hi[mending.KEYS.get(field, field)] = None
+        article = build(self.row, edit, self.refs, self.score, self.topic)
+        check_english(article, self.refs, self.guard, self.plan)
+        self.candidate(article)
+        need(len(wording(article, self.plan)) <= len(wording(self.article, self.plan)), "source_talk")
+        before, en = edu.english(self.article), edu.english(article)
+        changed = [k for k in en if en[k] != before[k] or hi[k] != self.hi[k]]
+        hi = translate(self.gen, en, self.locked, self.unsure, hi, changed)
+        check_hindi(hi, self.guard, self.locked)
+        self.article, self.edit, self.hi = article, edit, hi
+
+    def correct(self, answer, wrong):
+        """Put the refused sentences right, or leave them out if that fails. Returns how it was done,
+        "" if neither gave a sound edition."""
+        problems = [str(v)[:260] for v in (answer.get("problems") or [])[:6]]
+        ways = []
+        if (wrong or problems) and not self.gen.expired() and self.gen.remaining >= 5 and budget.left() >= 5:
+            ways.append(
+                ("mended", lambda: mending.mend(self.gen, self.edit, self.hi, self.used(), wrong, problems, self.sheet))
+            )
+        shorter = mending.cut(self.edit, self.hi, wrong) if wrong else None
+        if shorter:
+            ways.append(("shortened", lambda: shorter))
+        return next((way for way, new in ways if self.sound(way, new)), "")
+
+    def sound(self, way, new):
+        """Take over a corrected edition if it passes our checks."""
+        try:
+            self.change(*new())
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+            self.gen.stats["mend_failed"] += 1
+            known = re.fullmatch("[a-z_]{3,45}", str(exc))
+            print("STUDY MEND failed", way, str(exc) if known else type(exc).__name__)
+            return False
+        self.gen.stats[way] += 1
+        print("STUDY MEND", way)
+        return True
 
 
 NATIONAL = ("polity", "schemes", "awards", "defence")
@@ -1351,6 +1495,20 @@ def prepare(row, raw, gen, prior, resolve, research):
             )
 
 
+def desk_notes(gen, sheet, text, guard):
+    """Checked fact notes from the data sheet, or None. The desk reads the whole report in seconds.
+    The small local model needs two minutes for notes and a draft and sees the first 4,200 letters."""
+    gen.read(text, guard)
+    try:
+        # Nobody reads these notes but the editor, who has the report itself. The wording is
+        # checked in the finished article. Here that check cost most rows of a short report.
+        found = parse_notes(datadesk.notes(sheet), gen.evidence, None) if sheet else None
+    except ValueError:
+        found = None
+    gen.stats["desk_outlines"] += bool(found)
+    return found
+
+
 def notes(gen, text, guard):
     """Checked fact notes from Qwen or, when its notes fail twice, from the editor."""
     try:
@@ -1414,11 +1572,14 @@ def _prepare(row, raw, gen, prior, resolve, research):
     private["research"] = [
         dict(url=r["url"], sha256=M.digest(r["text"])) for r in extra
     ]
+    told = None
     try:
         if len(refs) == 1:
             plan = dict(context_source=0, context_detail="", connection="")
         else:
-            plan = precision.select(gen, refs, allow_single)
+            # The reserve model did not manage both in one answer (0 of 10 tries), but each alone.
+            both = (datadesk.WITH_PLAN, datadesk.SHEET_SCHEMA) if gen.quick() else None
+            plan, told = precision.select(gen, refs, allow_single, both)
     except edu.ValidationError as exc:
         gen.stats[str(exc)] += 1
         return held(str(exc)), private
@@ -1439,22 +1600,28 @@ def _prepare(row, raw, gen, prior, resolve, research):
     plan.update(frozen, title=E.clean(row["title"]), primary_words=metrics["words"])
     private["source_plan"] = plan
     budget.timeout()
-    gen.stats["qwen_extractions"] += 1
-    facts = notes(gen, clean, guard)
+    used = [ref if i in (0, plan["context_source"]) else None for i, ref in enumerate(refs)]
+    sheet = datadesk.make(gen, used, told)
+    facts = desk_notes(gen, sheet, clean, guard)
+    # The editor writes from the report itself. The checked notes are outline enough.
+    draft = "\n".join("Fact: " + note for note in facts["what"]) if facts else ""
+    row["_outline"] = "Gemini data sheet" if facts else ""
+    if not facts:
+        gen.stats["qwen_extractions"] += 1
+        facts = notes(gen, clean, guard)
+        try:
+            draft = gen.draft(
+                facts, [refs[plan["context_source"]]] if plan["context_source"] else [], plan
+            )
+            gen.stats["qwen_drafts"] += 1
+        except ValueError as exc:
+            if str(exc) != "incomplete_generation":
+                raise
+            gen.stats["outline_from_notes"] += 1
+            draft = "\n".join("Fact: " + note for note in facts["what"])
     private["facts"] = facts
     locked = precision.anchors(plan)
     gen.stats["planned"] += 1
-    try:
-        draft = gen.draft(
-            facts, [refs[plan["context_source"]]] if plan["context_source"] else [], plan
-        )
-        gen.stats["qwen_drafts"] += 1
-    except ValueError as exc:
-        if str(exc) != "incomplete_generation":
-            raise
-        # The editor writes from the report itself. The checked notes are outline enough.
-        gen.stats["outline_from_notes"] += 1
-        draft = "\n".join("Fact: " + note for note in facts["what"])
     gen.stats["draft_omissions"] += len(precision.omissions(plan, draft))
     issue = "invalid_generation"
     feedback = []
@@ -1464,11 +1631,12 @@ def _prepare(row, raw, gen, prior, resolve, research):
             break
         try:
             a, edit = edit_article(
-                gen, row, draft, refs, guard, score, topic, previous, feedback, plan, allow_single
+                gen, row, draft, refs, guard, score, topic, previous, feedback, plan, allow_single, sheet
             )
             previous = edit
             if len(refs) > 1 and not any(a["fact_source_ids"]):
                 refs, plan = main_report_only(refs, plan, private, metrics)
+                sheet = datadesk.of_main_report(sheet)
                 gen.stats["second_source_unused"] += 1
                 print("SECOND SOURCE UNUSED: single source edition")
             budget.timeout()
@@ -1477,86 +1645,46 @@ def _prepare(row, raw, gen, prior, resolve, research):
             en = edu.english(a)
             unsure = []
             hi = translate(gen, en, locked, unsure)
-            need(
-                all(E.safe(v) and not Q.offending(v) for v in E.strings(hi))
-                and not Q.overlap({"localized": hi}, guard, locked)[0],
-                "language",
-            )
+            check_hindi(hi, guard, locked)
             gen.stats["hindi_ready"] += 1
-            sentences = repairs.numbered(edit)
-            audit = gen.ask(
-                SINGLE_AUDIT if len(refs) == 1 else AUDITOR,
-                dict(
-                    sentences=sentences,
-                    references=[
-                        ref if i in a["fact_source_ids"] else None
-                        for i, ref in enumerate(refs)
-                    ],
-                    headline=row["title"],
-                    source_plan=plan,
-                    edition=edit,
-                    hindi=hi,
-                    names_to_check=unsure,
-                    values_to_check=repairs.side_by_side(edit, refs, plan),
-                ),
-                AUDIT,
-                output=20000,
-                thinking="medium",
+            review = Review(
+                gen, row, refs, plan, guard, locked, topic, score,
+                lambda article: check_candidate(article, facts, prior), a, edit, hi, unsure, sheet,
             )
-            wrong = contradicted(audit, sentences)
-            if not (
-                audit.get("approved") is True
-                and audit.get("context_supported") is True
-                and audit.get("exact_details") is True
-                and not audit.get("problems")
-                and not wrong
-                and isinstance(audit.get("fact_checks"), list)
-                and len(audit["fact_checks"]) == 3
-                and all(v is True for v in audit["fact_checks"])
-            ):
-                feedback = [str(s)[:260] for s in (audit.get("problems") or [])[:5]]
-                print(
-                    "STUDY AUDIT rejected",
-                    *(
-                        f"{k}={audit.get(k)}"
-                        for k in ("approved", "context_supported", "exact_details", "fact_checks")
-                    ),
-                    "contradicted",
-                    len(wrong),
-                    "|",
-                    " / ".join(" ".join(s.split())[:110] for s in feedback[:3]),
-                )
-                # The sentence beside the words of the report shows the editor what to repair.
-                # The public log does not get those words.
-                feedback[:0] = [
-                    f'{said["field"]}: "{said["sentence"][:200]}" The report says: "{words[:200]}"'
-                    for said, words in wrong[:6]
-                ]
-                if audit.get("exact_details") is not True:
-                    gen.stats["detail_rejected"] += 1
-                    feedback.append(
-                        "Check every original name, number, date and role against source_plan and the cited references."
-                    )
-                if audit.get("context_supported") is not True:
-                    gen.stats["context_rejected"] += 1
-                    if len(refs) > 1 and allow_single:
-                        # An Australian judgment as background of an Indian farm project. The
-                        # report is good enough without it, so the story need not be lost.
-                        refs, plan = main_report_only(refs, plan, private, metrics)
-                        previous, draft = None, "\n".join("Fact: " + note for note in facts["what"])
-                        feedback = ["Write from reference 0 alone. Take the background from it as well."]
-                        gen.stats["context_dropped"] += 1
-                        print("SECOND SOURCE DROPPED: the auditor refused it as context")
-                    else:
-                        feedback.append(
-                            "Use relevant independent dated evidence and connect it to the news in the body or background."
-                        )
-                raise ValueError("editorial_review")
+            answer, wrong = review.look()
+            if not passed(answer, wrong):
+                refusal("STUDY AUDIT rejected", answer, wrong)
+                supported = answer.get("context_supported") is True
+                corrected = (supported or len(refs) == 1) and review.correct(answer, wrong)
+                if not corrected and passed(answer, [row for row in wrong if row["verdict"] == "contradicted"]):
+                    # The auditor approved the edition. A sentence that goes beyond the report is
+                    # corrected if it can be, but it is no reason to lose the story.
+                    gen.stats["kept_not_given"] += 1
+                    print("STUDY MEND kept: approved, nothing contradicted")
+                elif not corrected:
+                    feedback = advice(answer, wrong)
+                    if answer.get("exact_details") is not True:
+                        gen.stats["detail_rejected"] += 1
+                    if not supported:
+                        gen.stats["context_rejected"] += 1
+                        if len(refs) > 1 and allow_single:
+                            # An Australian judgment as background of an Indian farm project. The
+                            # report is good enough without it, so the story need not be lost.
+                            refs, plan = main_report_only(refs, plan, private, metrics)
+                            sheet = datadesk.of_main_report(sheet)
+                            previous, draft = None, "\n".join("Fact: " + note for note in facts["what"])
+                            feedback = ["Write from reference 0 alone. Take the background from it as well."]
+                            gen.stats["context_dropped"] += 1
+                            print("SECOND SOURCE DROPPED: the auditor refused it as context")
+                    raise ValueError("editorial_review")
+                a, edit, hi = review.article, review.edit, review.hi
+                previous = edit
             gen.stats["reviewed"] += 1
             a["protected_names"] = plan["names"]
             # Static GK is optional: keep calls in reserve for the quiz.
-            # Static GK takes 2 calls; keep 3 for the quiz, which matters more.
-            if not gen.expired() and gen.remaining >= 5 and budget.left() >= 5:
+            # Static GK takes 2 calls; keep 3 for the quiz, which matters more. On the slow
+            # reserve model the time is better spent on the next story.
+            if not gen.expired() and gen.remaining >= 5 and budget.left() >= 5 and gen.quick():
                 try:
                     gk = static_gk(gen, a)
                 except (

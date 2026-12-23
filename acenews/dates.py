@@ -43,6 +43,10 @@ _AHEAD = re.compile(
     r"|to be|is to|are to)\b",
     re.I,
 )
+# "The Speaker adjourned the House until 11:00 AM on Wednesday" means the Wednesday to come.
+_PUT_OFF = re.compile(
+    r"\b(?:adjourn|postpone|defer|extend|suspend|remand|put(?:ting)? off)\w*\b.*\b(?:until|till|to)\b(?:\s+\S+){0,5}\s*$", re.I
+)
 _PAST = re.compile(
     r"\b(?:\w{2,}ed|was|were|had|did|rose|fell|grew|met|held|won|lost|began|came|took|became|saw|went|made|gave"
     r"|said|told|hit|stood|led|left|sent|cut|ran|sold|bought|built|brought|found|struck|spoke|wrote|slid|sank)\b"
@@ -67,6 +71,8 @@ def full(day):
 def _ahead(text, start, end):
     """Does the word point forward? The words just before it decide, or the words after
     it when it opens the sentence."""
+    if _PUT_OFF.search(text[:start]):
+        return True
     before = re.split(r"[,;:()]", text[:start])[-1].split()[-10:]
     if len(before) >= 2:
         near = " ".join(before)
