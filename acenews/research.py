@@ -156,7 +156,10 @@ class Research:
             # entities, so it skips the keyword gate but not access or date rules.
             sibling = ref["url"] in prefer
             if (
-                not ref["date"]
+                # A page that will not open would only use up one of the three tries.
+                row.get("_closed")
+                or row.get("_outlet_closed")
+                or not ref["date"]
                 or not when
                 or not 0 <= (date.today() - when.date()).days <= 3
                 or not independent(primary, ref)

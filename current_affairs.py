@@ -234,6 +234,8 @@ SOURCE_FINAL_CAPS = {
     "ThePrint": 10,
     "The New Indian Express": 10,
     "Hindustan Times": 10,
+    "The Tribune": 10,
+    "Deccan Herald": 10,
     "Science Daily": 6,
     "Mongabay India": 6,
     "LiveLaw": 5,
@@ -359,7 +361,6 @@ SOURCE_PRIORITY = {
     "The New Indian Express": 83,
     "Economic Times": 80,
     "Mint": 79,
-    "Financial Express": 77,
     "UN News": 78,
     "Deccan Herald": 76,
     "The Tribune": 74,
@@ -487,7 +488,8 @@ RSS_SOURCES = [
 # (outlet, news sitemap, sections that can hold an exam question). A feed shows only the
 # last reports of its section, a sitemap all of them, see acenews/sitemaps.py. The pages of
 # The Hindu are nearly all for subscribers: its headlines tell what matters, and one of the
-# open papers has the report. The Tribune also carries the agency reports in full.
+# open papers has the report. The Tribune also carries the agency reports in full. Indian
+# Express and Financial Express have such lists too but answer 403 to GitHub's machines.
 NEWS_SITEMAPS = [
     (
         "The Hindu",
@@ -518,11 +520,6 @@ NEWS_SITEMAPS = [
         "The Tribune",
         "https://www.tribuneindia.com/sitemap-news.xml",
         r"/news/(?:india|world|defence|health|science-technology)/",
-    ),
-    (
-        "Financial Express",
-        "https://www.financialexpress.com/news-sitemap.xml",
-        r"/(?:policy|business|india-news)/",
     ),
 ]
 

@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 import current_affairs as news
-from acenews import desk, publication as pub, quality, sitemaps
+from acenews import desk, publication as pub, quality, research, sitemaps
 from acenews.fetch import FetchFailure, clean
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
@@ -136,3 +136,24 @@ def test_the_agency_frame_is_not_part_of_the_report():
         "no responsibility or liability for its accuracy, completeness, or content.)"
     )
     assert text == "India and Nepal reviewed their defence ties on Tuesday. Both sides discussed joint exercises."
+
+
+def test_closed_papers_do_not_use_up_the_search_for_a_second_source(monkeypatch):
+    monkeypatch.setenv("CONTACT_EMAIL", "test@example.org")
+    title = "ISRO tests crew module splashdown system"
+    report = "ISRO tests of the crew module splashdown system were watched by the Navy. " * 6
+    crawl = Mock()
+    crawl.get.side_effect = lambda url: Mock(url=url, text=f"<article><p>{report}</p></article>")
+    finder = research.Research(set(), crawl)
+    now = datetime.now()
+    row = lambda name, host, **more: dict(
+        source=name, link=f"https://{host}/story", title=title, date="today", datetime=now, rss_summary="", **more
+    )
+    finder.index(
+        [row(f"Closed {n}", f"closed{n}.example", _outlet_closed=True) for n in range(3)]
+        + [row("The Tribune", "www.tribuneindia.com")]
+    )
+    found = list(finder.related(
+        dict(label="Akashvani News", url="https://newsonair.gov.in/1"), research.keywords(title, []), "Another text", frozenset()
+    ))
+    assert [r["label"] for r in found] == ["The Tribune"] and crawl.get.call_count == 1
