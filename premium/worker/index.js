@@ -8,7 +8,8 @@
 // Cloudflare calls scheduled() every 5 minutes (wrangler.toml [triggers]). Each call starts the
 // premium check, which also renews subscriptions, and once an hour the account cleanup. The
 // midnight IST call also starts the nightly news edition (50 articles, published to Firestore)
-// and the exam relevance job.
+// and the exam relevance job. The 13:30 IST call starts the midday edition (25 articles), when
+// Gemini's free requests for the day have just been renewed.
 //
 // The Worker holds one secret, a GitHub token that can run workflows in acenews-backend, and no
 // Google keys or user data. Extra starts are harmless: each workflow's concurrency group keeps
@@ -22,16 +23,18 @@ const CLEANUP = "account-cleanup.yml";
 const NEWS = "current_affairs.yml";
 const RELEVANCE = "relevance.yml";
 
-const INPUTS = {
-  [NEWS]: { mode: "nightly", article_limit: "50" },
-  [RELEVANCE]: { max_articles: "50" },
-};
+const NIGHTLY = [
+  { file: NEWS, inputs: { mode: "nightly", article_limit: "50" } },
+  { file: RELEVANCE, inputs: { max_articles: "50" } },
+];
+// The exam relevance of its articles follows when the edition ends (relevance.yml workflow_run).
+const MIDDAY = [{ file: NEWS, inputs: { mode: "midday", article_limit: "25" } }];
 
-// The nightly jobs have one call a day, so a failed start is tried again in the same call.
-const NIGHTLY_TRIES = 3;
+// An edition has one call a day, so a failed start is tried again in the same call.
+const EDITION_TRIES = 3;
 const RETRY_MS = 5_000;
 
-async function startWorkflow(env, file) {
+async function startWorkflow(env, { file, inputs }) {
   const res = await fetch(
     `https://api.github.com/repos/${env.REPO}/actions/workflows/${file}/dispatches`,
     {
@@ -42,31 +45,35 @@ async function startWorkflow(env, file) {
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "acenews-premium-doorbell",
       },
-      body: JSON.stringify({ ref: "main", ...(INPUTS[file] && { inputs: INPUTS[file] }) }),
+      body: JSON.stringify({ ref: "main", ...(inputs && { inputs }) }),
     },
   );
   return res.status;
 }
 
 // The workflows to start for a timer call at this time: the cleanup runs in the call that
-// falls in minutes 15-19 of each hour, the nightly jobs in the call at 18:30-18:34 UTC
-// (midnight in India, which has no daylight saving), the premium check in every call.
+// falls in minutes 15-19 of each hour, the premium check in every call. India has no daylight
+// saving: midnight there is 18:30 UTC, the call at 18:30-18:34, and 13:30 is 08:00 UTC, the
+// call at 08:00-08:04. Gemini's day ends at midnight in California, which is 08:00 UTC in
+// winter and 07:00 UTC in summer.
 function dueWorkflows(scheduledTime) {
   const time = new Date(scheduledTime);
+  const hour = time.getUTCHours();
   const minute = time.getUTCMinutes();
-  const files = [PREMIUM];
-  if (minute >= 15 && minute < 20) files.push(CLEANUP);
-  if (time.getUTCHours() === 18 && minute >= 30 && minute < 35) files.push(NEWS, RELEVANCE);
-  return files;
+  const due = [{ file: PREMIUM }];
+  if (minute >= 15 && minute < 20) due.push({ file: CLEANUP });
+  if (hour === 18 && minute >= 30 && minute < 35) due.push(...NIGHTLY);
+  if (hour === 8 && minute < 5) due.push(...MIDDAY);
+  return due;
 }
 
-async function startDue(env, file) {
-  const tries = INPUTS[file] ? NIGHTLY_TRIES : 1;
+async function startDue(env, workflow) {
+  const tries = workflow.inputs ? EDITION_TRIES : 1;
   let status = 0;
   for (let i = 0; i < tries; i++) {
     if (i) await new Promise((resolve) => setTimeout(resolve, env.RETRY_MS ?? RETRY_MS));
     // A network error counts as a failed try, so it cannot stop the other workflows.
-    status = await startWorkflow(env, file).catch(() => 0);
+    status = await startWorkflow(env, workflow).catch(() => 0);
     if (status === 204) break;
   }
   return status;
@@ -78,7 +85,7 @@ export default {
     const now = Date.now();
     if (now - lastStart < MIN_GAP_MS) return Response.json({ started: false, reason: "recent" });
     lastStart = now;
-    const status = await startWorkflow(env, PREMIUM);
+    const status = await startWorkflow(env, { file: PREMIUM });
     if (status !== 204) {
       lastStart = 0;
       return Response.json({ started: false, reason: `github_${status}` }, { status: 502 });
@@ -87,12 +94,12 @@ export default {
   },
 
   async scheduled(event, env) {
-    const files = dueWorkflows(event.scheduledTime);
-    const statuses = await Promise.all(files.map((file) => startDue(env, file)));
-    const failed = files.filter((_, i) => statuses[i] !== 204);
+    const due = dueWorkflows(event.scheduledTime);
+    const statuses = await Promise.all(due.map((workflow) => startDue(env, workflow)));
+    const failed = due.map(({ file }, i) => [file, statuses[i]]).filter(([, status]) => status !== 204);
     // Throwing marks the call as failed in the Cloudflare dashboard; the next call retries.
     if (failed.length) {
-      throw new Error(`not started: ${failed.map((f) => `${f} (github_${statuses[files.indexOf(f)]})`).join(", ")}`);
+      throw new Error(`not started: ${failed.map(([file, status]) => `${file} (github_${status})`).join(", ")}`);
     }
   },
 };

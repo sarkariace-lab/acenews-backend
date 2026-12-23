@@ -1,8 +1,8 @@
 name: AceNews exam relevance
 
 # The Cloudflare Worker (premium/worker) starts it at midnight IST together with the news
-# edition, for articles still waiting. It runs again as soon as the edition ends, because the
-# edition saves all its articles at the end. It only reads articles and writes the relevance
+# edition, for articles still waiting. It runs again as soon as an edition ends, the nightly
+# or the midday one, for the articles that edition saved. It only reads articles and writes the relevance
 # collections, so news publishing never depends on it.
 on:
   workflow_run:
