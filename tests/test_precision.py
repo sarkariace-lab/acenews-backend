@@ -240,8 +240,7 @@ def test_format_repair_never_changes_a_number_or_converts_units():
 
 
 def test_quiz_repairs_a_local_rejection_before_only_one_audit():
-    from test_education import fixture
-    from unittest.mock import Mock
+    from test_education import examiner, fixture, replies
 
     article, _, questions = fixture()
     article["explanation_mode"] = "acebrain_study"
@@ -252,15 +251,13 @@ def test_quiz_repairs_a_local_rejection_before_only_one_audit():
     updated["localizations"]["en"]["question"] = "Who was in charge of the mission?"
     questions[1]["localizations"]["hi"]["explanation"] = "missing Hindi"
     g = edu.Generator(None)
-    g.ask = Mock(
-        side_effect=[
-            {"status": "ready", "questions": deepcopy(questions)},
-            updated,
-            {"valid": [True] * 5},
-        ]
+    g.ask = replies(
+        {"status": "ready", "questions": deepcopy(questions)},
+        updated,
+        examiner([*deepcopy(questions), deepcopy(updated)]),
     )
     result = g.quiz(article)
     assert len(result) == 5
-    assert updated["localizations"] in [q["localizations"] for q in result]
+    assert updated["localizations"]["en"]["question"] in [q["localizations"]["en"]["question"] for q in result]
     assert g.ask.call_count == 3 and g.stats["validation_retries"] == 1
-    assert sum("Independently audit" in c.args[0] for c in g.ask.call_args_list) == 1
+    assert sum(c.args[0] == edu.QUIZ_REVIEW for c in g.ask.call_args_list) == 1

@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit, urljoin, urlunsplit
 from urllib.robotparser import RobotFileParser
 import requests
 from bs4 import BeautifulSoup
-from . import config as C
+from . import config as C, recent
 
 
 def canonical(url):
@@ -71,11 +71,12 @@ def clean(text):
         text,
         maxsplit=1,
     )[0]
-    return " ".join(
+    text = " ".join(
         s.strip()
         for s in re.split(r"(?<=[.!?।])\s+|\n+", text)
         if not C.JUNK.search(s) and not C.WALL.search(s)
     ).strip()
+    return recent.spoken(recent.current(text))
 
 
 class FetchFailure(ValueError):

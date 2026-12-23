@@ -1,7 +1,7 @@
 import copy
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from education import *
 
@@ -23,6 +23,36 @@ def fixture():
                 'en':{'question':stems[i],'options':[answers[i],'Other place','Another place','Final place'],'explanation':facts[i]},
                 'hi':{'question':['मुख्यालय के लिए कौन सा शहर चुना गया?','मिशन का नेतृत्व किसने किया?','अनुसंधान पोत का नाम क्या था?','वित्तपोषण कार्यक्रम का नाम बताएँ।','पुरस्कार किस वैज्ञानिक को दिया गया?'][i], 'options':[answers[i],'दूसरा स्थान','अन्य स्थान','अंतिम स्थान'],'explanation':'यह जानकारी लेख में दी गई है।'}}})
     return article,hi,qs
+
+def examiner(questions, **faults):
+    """The review of someone who knows these questions: right marks for each one as it is
+    asked. faults={"q2": dict(...)} changes the result of the second question of the request."""
+    right = {}
+    for q in questions:
+        en = q.get('localizations', {}).get('en')
+        if not en: continue
+        option = en['options'][q['correct_option_index']]
+        parts = mcq.statements(en['question']) if q['question_type'] == 'statement' else []
+        for n, part in enumerate(parts, 1): right[part] = n in mcq.chosen(option, len(parts))
+        if not parts: right[en['question']] = option
+    def review(data):
+        results = []
+        for n, q in enumerate(data['questions'], 1):
+            en = q['en']
+            marks = ([right[part] for part in mcq.statements(en['question'])] if q['type'] == 'statements'
+                     else [option == right[en['question']] for option in en['options']])
+            result = dict(question=n, answers=['true' if m else 'false' for m in marks], valid=True, reason='ok')
+            results.append({**result, **faults.get(f'q{n}', {})})
+        return dict(results=results)
+    return review
+
+def replies(*items):
+    """ask() with these answers in turn. A function answers from the data of its request."""
+    rest = iter(items)
+    def ask(instruction, data, *args, **kwargs):
+        item = next(rest)
+        return item(data) if callable(item) else item
+    return Mock(side_effect=ask)
 
 class FakeGenerator(Generator):
     def __init__(self): super().__init__(lambda _: (None,None)); self.a,self.hi,self.qs=fixture()

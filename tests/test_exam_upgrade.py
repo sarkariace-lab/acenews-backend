@@ -2,6 +2,7 @@
 
 import copy
 from collections import Counter
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import pytest
@@ -44,7 +45,7 @@ def row(i, source, title):
 
 
 def fake_gen(points, valid):
-    gen = Mock(stats=Counter())
+    gen = Mock(stats=Counter(), second_opinion=nullcontext)
     gen.ask.side_effect = [dict(points=points), dict(valid=valid)]
     return gen
 

@@ -138,6 +138,51 @@ def longest_body(refs, plan):
     return int(plan.get("primary_words", len(refs[0]["text"].split())) * 0.75)
 
 
+_MONTHS = dict(
+    jan="January", feb="February", mar="March", apr="April", jun="June", jul="July", aug="August",
+    sep="September", sept="September", oct="October", nov="November", dec="December",
+)
+# The point after "Dec." may also end the sentence. It belongs to the month if the sentence goes on.
+_SHORT_MONTH = rf"(?P<month>{'|'.join(sorted(_MONTHS, key=len, reverse=True))})\b(?:\.(?=,?\s+(?:\d|(?-i:[a-z]))))?"
+_DAY_FIRST = re.compile(
+    rf"\b(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+{_SHORT_MONTH}(?:,?\s+(?P<year>(?:19|20)\d\d)\b)?", re.I
+)
+_MONTH_FIRST = re.compile(rf"\b{_SHORT_MONTH}(?=\s+\d)", re.I)
+# "drilling Twenty boreholes": the report began a sentence with that word.
+_COUNT_WORD = re.compile(
+    r"(?<=[a-z,;] )(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen"
+    r"|Sixteen|Seventeen|Eighteen|Nineteen|Twenty|Thirty|Forty|Fifty|Sixty|Seventy|Eighty|Ninety)(?=[ -][a-z])"
+)
+_LISTED = re.compile(r"\d(?:st|nd|rd|th)?\s*(?:,|and|to|or|&|[-–—])\s*$")
+_CAPITAL_BEFORE = re.compile(r"(?:^|\s)[A-Z][\w'’-]*,?\s$")
+
+
+def polish(value):
+    """The same way of writing in the whole article: full names of months, December 22
+    instead of 22 Dec, and number words in small letters inside a sentence."""
+    if isinstance(value, list):
+        return [polish(v) for v in value]
+    if isinstance(value, dict):
+        return {k: polish(v) for k, v in value.items()}
+    if not isinstance(value, str):
+        return value
+
+    def month(m):
+        return _MONTHS[m["month"].lower()]
+
+    def day(m):
+        if _LISTED.search(value[: m.start()]):
+            # "5 and 7 Dec 2026" keeps its order.
+            return re.sub(_SHORT_MONTH, month, m.group(), flags=re.I)
+        return f"{month(m)} {int(m['day'])}" + (f", {m['year']}" if m["year"] else "")
+
+    value = _DAY_FIRST.sub(day, value)
+    value = _MONTH_FIRST.sub(month, value)
+    return _COUNT_WORD.sub(
+        lambda m: m.group() if _CAPITAL_BEFORE.search(value[: m.start()]) else m.group().lower(), value
+    )
+
+
 _WEEKDAY = r"(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)?"
 _ASKS_WHEN = re.compile(r"\b(?:when|dates?|days?)\b", re.I)
 
