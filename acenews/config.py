@@ -82,6 +82,9 @@ WALL = patterns(
         r"upgrade and unlock|subscribe to (?:continue|read)|premium stories|verify you are human|captcha challenge|sign in to read|log in to continue|free articles remaining|metered paywall",
     ],
 )
+# A page that is rewritten all day and mixes many events is no report of any of them.
+LIVE_TITLE = re.compile(r"\bLIVE\b|\bLive\s*[:|]|\b[Ll]ive (?:[Uu]pdates?|[Bb]log|[Cc]overage)\b|\b[Aa]s it happened\b")
+LIVE_PATH = re.compile(r"/live/|\blive-?(?:updates?|blog|coverage)\b|\bas-it-happened\b", re.I)
 # Advertisements for a paid tier. On a page that declares itself free they are
 # furniture, not a wall (Mint prints "Premium Stories" in every page's menu).
 PROMOTION = patterns("promotions", [r"premium stories|upgrade and unlock"])

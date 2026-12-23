@@ -6,8 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from acenews import dates, facts as F, repairs, research
-from test_acebrain import EDIT
+from acenews import dates, facts as F, repairs, research, study
+from test_acebrain import EDIT, run
 
 POLICY = (
     "The Health Ministry has expanded the National Policy for Rare Diseases, 2021, by five diseases. The new diseases "
@@ -182,3 +182,93 @@ def test_a_paper_joins_only_a_report_on_research(monkeypatch, report, topic, ask
     row = dict(title="Story of the day", source="DD News", link="https://ddnews.gov.in/1", datetime=datetime(2026, 12, 23))
     finder.for_story(row, report, [], topic)
     assert [call.args[-1] for call in finder.lookup.call_args_list] == asked
+
+
+# --- what the auditor sees side by side -----------------------------------------------
+
+PACTS = (
+    "Commerce Minister Piyush Goyal made a statement in the Lok Sabha today. The three agreements were concluded within "
+    "five days. With these, India has concluded ten trade agreements covering 39 countries in six years. The contract "
+    "covers 70 aircraft. The government raised its target for 2026-27."
+)
+TODAY = {"today": "December 22, 2026"}
+
+
+def beside(**changed):
+    edit = {"title": "", "brief": "", "paragraphs": [], "evidence": [], "revision": [], **changed}
+    return repairs.side_by_side(edit, refs(PACTS, dates=TODAY), dict(title="", context_source=0))
+
+
+def test_a_number_that_counts_something_else_is_shown_with_its_report():
+    # Live on 23 December: "How many trade agreements has India concluded?" with the answer 39.
+    row, = beside(paragraphs=["India has concluded 39 trade agreements in six years."])
+    assert row["value"] == "39" and row["edition"] == ["India has concluded 39 trade agreements in six years."]
+    assert row["reference"] == ["With these, India has concluded ten trade agreements covering 39 countries in six years."]
+
+
+@pytest.mark.parametrize("text", [
+    "India's agreements now cover 39 countries.",
+    "The agreements reach 39 different countries.",
+    "The target for 2026-27 was raised.",
+    "Group 39 of the list and Flight 70 are names.",
+    "The number stands at 39.",
+    "India has 41 trade agreements.",  # no report has the number: the value check ends that
+])
+def test_a_number_with_the_same_noun_needs_no_second_look(text):
+    assert beside(brief=text) == []
+
+
+def test_every_day_is_shown_with_what_happened_on_it():
+    row, = beside(brief="On December 22, 2026, India finalized three agreements.",
+                  evidence=[dict(fact="The House heard the minister on December 22, 2026.", source=0)])
+    assert row["value"] == "December 22, 2026" and len(row["edition"]) == 2
+    assert row["reference"] == ["Commerce Minister Piyush Goyal made a statement in the Lok Sabha today."]
+
+
+def test_the_auditor_is_told_what_to_do_with_it():
+    for prompt in (study.AUDITOR, study.SINGLE_AUDIT):
+        assert "39 countries are not 39 agreements" in " ".join(prompt.split())
+    g, a, private = run()
+    asked = next(c for c in g.ask.call_args_list if c.args[0] in (study.AUDITOR, study.SINGLE_AUDIT))
+    assert isinstance(asked.args[1]["values_to_check"], list)
+
+
+# --- fiscal years -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("report, draft, right", [
+    ("Stake sales in 2026 were the highest in eight years. The target for 2026-27 is higher.",
+     "Stake Sales Reach Eight-Year High During 2026 Fiscal Year", "Stake Sales Reach Eight-Year High During 2026"),
+    ("Stake sales met the target for 2026-27.", "Sales rose in the fiscal year 2026.", "Sales rose in 2026-27."),
+    ("Stake sales in 2026 were high.", "Sales rose during the 2026 fiscal year.", "Sales rose during 2026."),
+    ("Stake sales met the target for 2025-26.", "Sales rose in fiscal 2026.", "Sales rose in 2025-26."),
+    ("Stake sales rose in FY26.", "Sales rose in FY2026.", "Sales rose in FY2026."),
+    ("Stake sales rose in 2026.", "Sales rose in the fiscal year 2026-27.", "Sales rose in the fiscal year 2026-27."),
+])
+def test_a_fiscal_year_is_named_as_the_report_names_it(report, draft, right):
+    edit = dict(deepcopy(EDIT), title=draft)
+    repairs.right_year(edit, refs(report), dict(title="", context_source=0))
+    assert edit["title"] == right
+
+
+# --- live pages ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("title, link, kept", [
+    ("Parliament Winter Session LIVE | Bills in the Lok Sabha today", "/india/a-1", False),
+    ("RBI policy live updates: repo rate unchanged", "/india/a-1", False),
+    ("Budget session: what the House did on Tuesday", "/india/parliament-winter-session-live-updates-key-bills-1", False),
+    ("Artemis launch Live: crew boards the capsule", "/science/a-1", False),
+    ("Session as it happened", "/news/live/world-1", False),
+    ("Indian film shortlisted in Live Action Short Film category", "/entertainment/live-action-short-film-1", True),
+    ("How gharials live with dams on the Chambal", "/science/how-gharials-live-with-dams-1", True),
+    ("Supreme Court rules on live-in relationships", "/india/live-in-relationships-1", True),
+])
+def test_pages_with_live_updates_are_no_report(title, link, kept):
+    from acenews import publication
+
+    host = "www.deccanherald.com"
+    entry = Mock(link=f"https://{host}{link}", title=title, spec=["link", "title", "get"])
+    entry.get = lambda key, default=None: {"published_parsed": datetime.now().timetuple()}.get(key, default)
+    row = publication.entry_row(Mock(hosts={host}), dict(name="Deccan Herald"), set(), entry)
+    assert bool(row) is kept

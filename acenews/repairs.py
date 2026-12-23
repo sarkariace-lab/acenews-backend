@@ -248,6 +248,32 @@ def misdated(edit, refs, plan):
                 yield field, obj, k, v
 
 
+def side_by_side(edit, refs, plan, most=10):
+    """Sentences with a day or a count beside the reports' sentences with the same value, for
+    the auditor. The value check only sees that 39 is in the report, not that it counts
+    countries there and agreements here, or that the day was the day of a statement."""
+    used = [refs[i] for i in sorted({0, plan["context_source"]})]
+    days = _days(used, plan.get("title", ""))
+    report = F.clean("\n".join(ref["text"] for ref in used))
+    counts = [(s, things) for s in F.spans(report) if (things := F.counted(report, s))]
+    found = {}
+    for _, obj, k, _ in fields(edit, refs, plan):
+        text = F.clean(obj[k])
+        for v in F.spans(text):
+            if isinstance(v.value, F.Date):
+                there = [s for dates_, s in days if v.value.day and any(F.same(d, v.value) for d in dates_)]
+            else:
+                things = F.counted(text, v)
+                same = [(s, t) for s, t in counts if things and F.same(s.value, v.value)]
+                there = [] if any(things & t for _, t in same) else [F.sentence(report, s) for s, _ in same]
+            if there:
+                row = found.setdefault(v.value, dict(value=v.raw, edition=[], reference=list(dict.fromkeys(there))[:3]))
+                sentence = F.sentence(text, v)
+                if sentence not in row["edition"]:
+                    row["edition"].append(sentence)
+    return list(found.values())[:most]
+
+
 def undate(edit, refs, plan):
     """The editor adds the day of publication to a report that names no day: "regained
     the top spot on December 22, 2026". Without that phrase the sentence is right."""
@@ -318,6 +344,34 @@ def right_house(edit, refs, plan):
                 new = new[4:] if new.startswith("the ") and "title" in field else new[0].upper() + new[1:]
                 edit[field] = edit[field].replace(sentence, new)
                 print("RIGHT HOUSE", field, houses[0])
+
+
+_FISCAL_YEAR = re.compile(
+    r"\b(?:the )?(?:(?:fiscal|financial) year |fiscal |FY ?)(?P<a>20\d\d)\b(?![-–/]\d)"
+    r"|\b(?:the )?(?P<b>20\d\d) (?:fiscal|financial) year\b",
+    re.I,
+)
+
+
+def right_year(edit, refs, plan):
+    """"In 2026" and a budget for 2026-27 became "2026 fiscal year", which a reader in India
+    takes for 2025-26. Without the word fiscal the year is what the report gives."""
+    given = F.clean("\n".join([plan.get("title", ""), *cited(refs)]))
+    known = {int(m["a"] or m["b"]) for m in _FISCAL_YEAR.finditer(given)}
+    bare = {int(y) for y in re.findall(r"(?<![\d/–-])20\d\d\b(?![-–/]\d)", given)}
+
+    def year(m):
+        y = int(m["a"] or m["b"])
+        if y in known:
+            return m.group()
+        years = [f"{a}-{(a + 1) % 100:02d}" for a in (y - 1, y)]
+        plain = str(y) if y in bare else next((s for s in years if s in given), "")
+        if plain:
+            print("RIGHT YEAR", m.group(), "->", plain)
+        return plain or m.group()
+
+    for field, obj, k, _ in list(fields(edit, refs, plan)):
+        obj[k] = _FISCAL_YEAR.sub(year, obj[k])
 
 
 def _gives(detail, text):

@@ -644,6 +644,35 @@ def in_name(text, s):
     )
 
 
+# Words after which a number's noun has ended: "39 countries | in the last six years".
+_NOT_COUNTED = frozenset(
+    "a about across after against ago all along also an and are around as at be been before being below between"
+    " but by can could did do does during each for from had has have he her his i if in including into is it its"
+    " may might more must not of on only onto or over per she should since so than that the their them then there"
+    " these they this those to under until up upon was were what when where which while who whom whose will with"
+    " within without would yet".split()
+)
+_WORD_NEXT = re.compile(r"[ \t-]*([A-Za-z][\w']*)")
+# T+2, 2026-27, Group 2, Flight 16: the number is part of a name.
+_NAMED_SO = re.compile(r"(?:\+|\d[-–/]|\b(?:Batch|Booster|Class|Day|Flight|Group|Model|Part|Round|Ship|Type|Unit|Version|Volume)\s)$")
+
+
+def counted(text, s):
+    """What a bare number counts, as stems: {trade, agreement} for 39 trade agreements.
+    Empty for an amount, a date, a name such as HTT-40 or a number that stands alone."""
+    v = s.value
+    if not isinstance(v, Quantity) or v.unit or v.currency or v.value < 2 or v.value % 1 or in_name(text, s):
+        return set()
+    text, at, things = clean(text), s.end, set()
+    if s.raw.endswith(".0") or _NAMED_SO.search(text[: s.start]):
+        return set()
+    while len(things) < 5 and (m := _WORD_NEXT.match(text, at)) and m[1].lower() not in _NOT_COUNTED:
+        word = re.sub(r"'s?$", "", m[1].lower())
+        things.add(re.sub(r"(?<!s)s$", "", re.sub(r"ies$", "y", word)))
+        at = m.end()
+    return things
+
+
 def differences(en, hi):
     """The values Hindi lost and the values it added, both as printed.
 

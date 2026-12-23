@@ -222,5 +222,9 @@ def test_literal_translations_are_replaced():
         "एक आम गलती यह मान लेना है कि सभी रॉकेट पुन: प्रयोज्य हैं।"
     )
     assert study.tidy_hindi(["वह श्रीलंका में उच्च आयुक्त हैं"]) == ["वह श्रीलंका में उच्चायुक्त हैं"]
+    # Millets are more than bajra, which is pearl millet.
+    assert study.tidy_hindi("भारतीय बाजरा निर्यात बढ़ा", False, "Indian millet exports rise") == "भारतीय श्री अन्न निर्यात बढ़ा"
+    assert study.tidy_hindi("बाजरे की खेती", False, "Farming of pearl millet") == "बाजरे की खेती"
+    assert study.tidy_hindi("बाजरा और रागी", False, "Millets such as bajra and ragi") == "बाजरा और रागी"
     # A net stays a net.
     assert study.tidy_hindi("मछुआरों ने सामान्य जालों से मछली पकड़ी।") == "मछुआरों ने सामान्य जालों से मछली पकड़ी।"

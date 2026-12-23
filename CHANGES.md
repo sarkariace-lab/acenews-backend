@@ -56,6 +56,11 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - "Parliament Approves Additional Funding" was the headline of a report in which only the Lok Sabha had approved it. If the reports know of one House only, the headline and the summary name that House. The log says RIGHT HOUSE.
 - Hindi: "common trap" had become "सामान्य जाल" (a net) in 15 of 42 articles and "High Commissioner" "उच्च आयुक्त". Articles and quizzes now say "आम गलती" and "उच्चायुक्त".
 - A research paper found by its words alone is no second source. It is looked for only if the report itself is about research. The four articles that had such a paper had long enough reports without it.
+- "Ten trade agreements covering 39 countries" had become "39 trade agreements", with a quiz question on it. The value check only sees that 39 is in the report. The auditor now gets every day, and every number that stands before another word than in the report, together with the report's own sentence (values_to_check). Over 46 live articles that is about two days per article and nine numbers in all.
+- "In 2026" had become "2026 Fiscal Year", which means 2025-26 in India. A fiscal year is now written as the report writes it. The log says RIGHT YEAR.
+- A page with live updates mixes many events and changes all day. Such pages are left out when the reports are collected.
+- Static facts have to be about something the story names or deals with, and for an index, award or day they say first who publishes or gives it. A tourism index had come with the Indian Forest Act.
+- Hindi: millets are "श्री अन्न". "बाजरा" is pearl millet only.
 
 ## Corrections of published articles (23 December)
 

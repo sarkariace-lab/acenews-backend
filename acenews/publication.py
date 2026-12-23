@@ -188,6 +188,8 @@ def entry_row(crawl, s, blocks, e):
         title = BeautifulSoup(e.title, "html.parser").get_text(" ", strip=True)
         if not title or C.WALL.search(title + " " + summary):
             return None
+        if C.LIVE_TITLE.search(title) or C.LIVE_PATH.search(urlsplit(url).path):
+            return None
         row = dict(
             id=hashlib.sha256(url.encode()).hexdigest()[:40],
             source=s["name"],
