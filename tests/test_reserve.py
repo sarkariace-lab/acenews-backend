@@ -142,6 +142,19 @@ def test_it_keeps_to_the_text_that_a_minute_allows(monkeypatch):
     assert reserve.size(dict(a="abcd" * 100)) < 120 < 190 < reserve.size(dict(a="जाँच" * 100))
 
 
+def test_a_busy_model_has_read_nothing_and_a_full_minute_is_waited_for(models):
+    """With 7,000 tokens a try, the third one after two refusals waited a minute for nothing."""
+    answer, waits = models
+    payload = dict(contents="word " * 5600)
+    asked = answer(lambda model, n: reply(503 if n < 4 else 200))
+    assert reserve.request(payload, True, True) == (OK, "gemma") and len(asked) == 4 and max(waits) < 10
+    assert reserve.room(9000, reserve.time.monotonic()) > 50
+    reserve._sent.clear()
+    waits.clear()
+    asked = answer(lambda model, n: reply(429 if n < 2 else 200))
+    assert reserve.request(payload, True, True) == (OK, "gemma") and len(asked) == 2 and max(waits) > 50
+
+
 def test_a_request_that_is_too_long_for_it_is_not_sent(models):
     answer, _ = models
     asked = answer(lambda model, n: reply(200))

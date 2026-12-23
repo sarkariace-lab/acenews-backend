@@ -24,8 +24,9 @@ ONE_TRY = 300
 ALL_TRIES = 420
 # After all these tries it is left alone for some minutes, if there is another way to go on.
 REST = 300
-# With no other model left for the day, giving up loses the story and all the work in it.
-ALONE_PAUSES = (0, 5, 10, 15, 20, 30, 30, *(60,) * 8)
+# With no other model left for the day, giving up loses the story and all the work in it. Two of
+# three tries met a busy model, most of them within a second, so it is asked again soon.
+ALONE_PAUSES = (0, 3, 5, 8, 10, 12, *(15,) * 6, *(30,) * 12)
 ALONE_TRIES = 900
 _sent = deque()
 _off = set()
@@ -77,8 +78,10 @@ def request(payload, last=False, alone=False):
                 break
             budget.wait(max(pause, room(tokens, time.monotonic())))
             began = time.monotonic()
-            _sent.append((began, tokens))
             status, answer = ask(payload)
+            if status != 503:
+                # A busy model has read nothing. A 429 says that the minute is full.
+                _sent.append((began, tokens if answer else MINUTE))
             print("Reserve model", MODEL, "answered" if answer else status, "after", round(time.monotonic() - began), "seconds")
             if answer:
                 return answer, MODEL

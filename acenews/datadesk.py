@@ -64,16 +64,26 @@ FOR_EDITOR = """
 data_sheet comes from the data desk, which read the references before you. It says of every value, act and view whose it is, what it
 means and when it was. Take each number, day, name, act and view together with exactly this owner, meaning, day, step and direction.
 Where the draft differs from data_sheet, the draft is wrong. Where when is not given, give no day. mix_ups lists the mistakes that
-you must not make. Use your own words, not those of the sheet, and never mention the sheet. The sheet is no reason to
-write less: the brief still has 40 to 50 words and the body its full length."""
+you must not make. An act with the state not done yet is only a plan: write that it will happen or was scheduled, never that it
+happened. Use your own words, not those of the sheet, and never mention the sheet. The sheet is no reason to write less: the brief
+still has 40 to 50 words and the body its full length."""
 
 # What the auditor is told about it.
 FOR_AUDITOR = """
 data_sheet was made from the references before the article was written. It says of every value, act and view whose it is, what it means
 and when it was. For each sentence look at the rows about the same thing. A value, day, name, act or view with another owner, meaning,
-day, step or direction than there is contradicted, if the references bear out the row. mix_ups names likely mistakes: look for each."""
+day, step or direction than there is contradicted, if the references bear out the row. So is an act with the state not done yet that
+the sentence tells as done: moved for will move. mix_ups names likely mistakes: look for each."""
 
 NOT_GIVEN = "not given"
+_EMPTY = re.compile(r"(?:not (?:given|known|stated|specified)|none|unknown|n/?a)?\W*", re.I)
+# How the desk begins an act that the report only announces.
+_PLAN = re.compile(
+    r"(?:(?:has|have|is|are|was|were)\s+)?(?:(?:will|shall|to|plan(?:s|ned|ning)?)\b"
+    r"|(?:about|aim(?:s|ed)?|due|expect(?:s|ed)|intend(?:s|ed)?|likely|propos(?:es|ed)|scheduled|set|slated)\s+(?:for|to)\b)",
+    re.I,
+)
+NOT_YET = "not done yet"
 # The lists of a sheet: the texts of a row and the most rows.
 ROWS = dict(data=(("value", "owner", "meaning"), 32), acts=(("who", "did"), 16), views=(("who", "said"), 12))
 
@@ -124,10 +134,16 @@ def verified(answer, refs):
         if len(quote.split()) < 3 or partial_ratio(quote, texts[source]) < 88:
             return None
         when = _words(row.get("when")) or NOT_GIVEN
+        # "Tuesday" is the word of the report. An article needs the date.
+        when = (refs[source].get("dates") or {}).get(when, when)
         if when.casefold() != NOT_GIVEN and F.unsupported(when, known[source]):
             when = NOT_GIVEN
         told = {k: as_printed(_words(row[k]), known[source]) for k in keys}
-        return dict(told, when=when, source=source) if all(told.values()) else None
+        if any(_EMPTY.fullmatch(v) for v in told.values()):
+            return None
+        if "did" in told and _PLAN.match(told["did"]):
+            told["state"] = NOT_YET
+        return dict(told, when=when, source=source)
 
     found = {
         name: [r for row in answer.get(name) or [] if (r := sound(row, *keys))][:most]

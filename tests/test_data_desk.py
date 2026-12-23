@@ -96,6 +96,25 @@ def test_the_sheet_of_the_main_report_alone():
 # --- it replaces the outline of the small local model ------------------------------------------------
 
 
+def test_a_plan_is_marked_as_not_done_yet():
+    """"Will move the Bill" became "moved the Bill" in an article, although the sheet called it planned."""
+    quote = "The Lok Sabha passed the Bill on December 21"
+    states = {}
+    for did in ("planned to move the Bill", "will take up the Bill", "is scheduled to vote on the Bill", "to visit Japan", "proposed to raise the tax",
+                "passed the Bill", "set up a panel", "proposed a new tax", "scheduled the vote for Friday"):
+        [row] = made(acts=[act(quote=quote, did=did)])["acts"]
+        states[did] = row.get("state")
+    assert [d for d, s in states.items() if s] == ["planned to move the Bill", "will take up the Bill", "is scheduled to vote on the Bill", "to visit Japan", "proposed to raise the tax"]
+    assert set(states.values()) == {datadesk.NOT_YET, None}
+    assert datadesk.NOT_YET in datadesk.FOR_EDITOR and datadesk.NOT_YET in datadesk.FOR_AUDITOR
+
+
+def test_a_row_gives_the_date_and_not_the_word_of_the_report():
+    [row] = made(value(when="Tuesday"))["data"]
+    assert row["when"] == "December 22, 2026"
+    assert made(value(meaning="not given"), value(owner="unknown"), value(value="none"))["data"] == []
+
+
 def test_a_desk_that_does_not_answer_costs_no_story(capsys):
     gen = Mock(stats=Counter())
     for gen.ask in (Mock(side_effect=edu.Unavailable("model_unavailable")), Mock(return_value={}), Mock(side_effect=edu.ValidationError("malformed_model_response"))):
@@ -139,6 +158,15 @@ def test_the_sheet_costs_no_request_when_a_second_source_is_chosen():
     assert not asked(with_sheet, datadesk.SHEET)
 
 
+def test_the_reserve_model_makes_plan_and_sheet_one_after_the_other(monkeypatch):
+    """It did not manage both in one answer in ten tries, but each alone."""
+    monkeypatch.setattr("acenews.acebrain.AceBrain.quick", lambda self: False)
+    g, article, _ = run(sheet=told())
+    [plan] = asked(g, study.precision.PLAN)
+    [sheet] = asked(g, datadesk.SHEET)
+    assert article["status"] == "published" and "acts" not in plan.args[2]["properties"] and g.stats["data_sheets"] == 1
+
+
 def test_a_story_with_one_report_gets_its_sheet_by_a_request_of_its_own():
     row = dict(ROW, source="NASA", link="https://www.nasa.gov/river", _full_report=True)
     report = SOURCE + " " + "The district has published a monitoring plan for this pilot. " * 10
@@ -179,6 +207,14 @@ def test_the_editor_and_the_auditor_get_the_sheet():
     assert datadesk.FOR_EDITOR in edit.args[0] and [r["id"] for r in sheet["acts"]] == ["A1", "A2", "A3", "A4"]
     [audit] = asked(g, (study.AUDITOR, study.SINGLE_AUDIT))
     assert audit.args[0].endswith(datadesk.FOR_AUDITOR) and audit.args[1]["data_sheet"] == sheet
+
+
+def test_an_auditor_may_judge_every_sentence_where_three_facts_were_asked_for():
+    """The reserve model answered with one value for each of 32 sentences."""
+    audit = dict(approved=True, context_supported=True, exact_details=True, problems=[])
+    assert study.passed(dict(audit, fact_checks=[True] * 3), []) and study.passed(dict(audit, fact_checks=[True] * 3 + [False] * 29), [])
+    assert not any(study.passed(dict(audit, fact_checks=facts), []) for facts in ([True] * 2, [True, False, True], None, []))
+    assert not study.passed(dict(audit, fact_checks=[True] * 32), [dict(verdict="contradicted")])
 
 
 def test_a_story_without_a_sheet_goes_on_as_before():

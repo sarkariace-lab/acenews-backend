@@ -335,8 +335,9 @@ def passed(audit, wrong):
         and not audit.get("problems")
         and not wrong
         and isinstance(facts, list)
-        and len(facts) == 3
-        and all(v is True for v in facts)
+        and len(facts) >= 3
+        # The reserve model gives one for every sentence. Those have their own verdicts in checks.
+        and all(v is True for v in facts[:3])
     )
 
 
@@ -863,6 +864,7 @@ def edit_article(
         choose_headlines(edit, alternatives, guard, row["title"] + "\n" + refs[0]["text"])
         repairs.right_house(edit, refs, plan)
         repairs.right_year(edit, refs, plan)
+        repairs.still_planned(edit, refs, plan)
         row["_last_edit"] = edit
         article = build(row, edit, refs, score, topic)
         faults = list(english_problems(article, refs, guard, plan))
@@ -951,6 +953,7 @@ def own_repairs(edit, refs, plan):
         repairs.drop_inventions,
         repairs.right_house,
         repairs.right_year,
+        repairs.still_planned,
     ):
         repair(edit, refs, plan)
 
@@ -1570,9 +1573,9 @@ def _prepare(row, raw, gen, prior, resolve, research):
         if len(refs) == 1:
             plan = dict(context_source=0, context_detail="", connection="")
         else:
-            plan, told = precision.select(
-                gen, refs, allow_single, (datadesk.WITH_PLAN, datadesk.SHEET_SCHEMA)
-            )
+            # The reserve model did not manage both in one answer (0 of 10 tries), but each alone.
+            both = (datadesk.WITH_PLAN, datadesk.SHEET_SCHEMA) if gen.quick() else None
+            plan, told = precision.select(gen, refs, allow_single, both)
     except edu.ValidationError as exc:
         gen.stats[str(exc)] += 1
         return held(str(exc)), private
