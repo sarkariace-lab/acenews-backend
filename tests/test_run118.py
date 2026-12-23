@@ -21,7 +21,7 @@ from acenews import (
 )
 from acenews.reporting import Report
 from test_acebrain import run, ROW
-from test_education import fixture
+from test_education import examiner, fixture, replies
 
 
 @pytest.mark.parametrize(
@@ -298,12 +298,7 @@ def test_pending_edition(monkeypatch):
 def test_eight_candidates_one_audit():
     a, _, qs = fixture()
     g = edu.Generator(None)
-    g.ask = Mock(
-        side_effect=[
-            dict(status="ready", questions=[{}, *deepcopy(qs), *qs[:2]]),
-            dict(valid=[True] * 5),
-        ]
-    )
+    g.ask = replies(dict(status="ready", questions=[{}, *deepcopy(qs), *deepcopy(qs[:2])]), examiner(qs))
     valid = g.quiz(a)
     assert len(valid) == 5 and g.ask.call_count == 2
     assert "8 DISTINCT" in g.ask.call_args_list[0].args[0]

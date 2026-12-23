@@ -70,6 +70,12 @@ class AceBrain(edu.Generator):
     def expired(self):
         return time.monotonic() >= self.deadline
 
+    def second_opinion(self):
+        # gemini-3.5-flash-lite writes most quizzes. This model has its own daily quota.
+        import current_affairs as news
+
+        return news.prefer_gemini_models(*news.GEMINI_FIRST_LOOK)
+
     def _infer(self, prompt, data, limit):
         if self.expired() or not self.enabled:
             raise edu.Unavailable("generation_unavailable")

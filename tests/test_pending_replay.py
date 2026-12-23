@@ -9,7 +9,7 @@ import education as edu
 from acenews import editor, precision as literals, quality, study
 from replay_pending import replay
 from test_acebrain import EDIT, REVIEW, ROW, SOURCE, REF, PLAN, run
-from test_education import fixture
+from test_education import examiner, fixture, replies
 
 
 @pytest.mark.parametrize(
@@ -164,8 +164,7 @@ def test_one_bad_quiz_item_is_dropped_and_the_rest_kept():
         hi["explanation"] = "लेख में " + hi["options"][0] + " का उल्लेख है।"
     qs[0]["source_evidence"] = "This has no basis in the article."
     g = edu.Generator(None)
-    g.ask = Mock(side_effect=[dict(status="ready", questions=qs), deepcopy(qs[0]),
-                              dict(valid=[True] * 4, reasons=["ok"] * 4)])
+    g.ask = replies(dict(status="ready", questions=qs), deepcopy(qs[0]), examiner(deepcopy(qs)))
     kept = g.quiz(a)
     assert len(kept) == 4 and [q["question_id"] for q in kept] == ["q01", "q02", "q03", "q04"]
 
@@ -226,14 +225,14 @@ def test_quiz_audit_drops_rejected_items_and_fails_below_three():
     for q in qs:
         hi = q["localizations"]["hi"]
         hi["explanation"] = "लेख में " + hi["options"][0] + " का उल्लेख है।"
-    one = dict(valid=[True, False, True, True, True], reasons=["ok", "option_order", "ok", "ok", "ok"])
+    order = dict(valid=False, reason="option_order")
     g = edu.Generator(None)
-    g.ask = Mock(side_effect=[dict(status="ready", questions=deepcopy(qs)), one])
+    g.ask = replies(dict(status="ready", questions=deepcopy(qs)), examiner(qs, q2=order))
     kept = g.quiz(a)
-    assert len(kept) == 4 and "audit" in g.ask.call_args_list[1].args[0]
-    three = dict(valid=[True, False, False, False, True],
-                 reasons=["ok", "option_order", "changed_detail", "hindi_mismatch", "ok"])
-    g.ask = Mock(side_effect=[dict(status="ready", questions=deepcopy(qs)), three])
+    assert len(kept) == 4 and g.ask.call_args_list[1].args[0] == edu.QUIZ_REVIEW
+    assert qs[1]["localizations"]["en"]["question"] not in [q["localizations"]["en"]["question"] for q in kept]
+    three = dict(q2=order, q3=dict(answers=["true"] * 4), q4=dict(valid=False, reason="hindi_mismatch"))
+    g.ask = replies(dict(status="ready", questions=deepcopy(qs)), examiner(qs, **three))
     with pytest.raises(edu.ValidationError, match="option_order"):
         g.quiz(a)
     assert g.ask.call_count == 2

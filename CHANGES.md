@@ -27,6 +27,18 @@
 - robots.txt is read as RFC 9309 defines it on every Python version: * and $ are wildcards and the longest rule wins. Python 3.11 ignored them. UN News currently refuses its feed to us with such a rule, so it is skipped as long as that rule stands.
 - A manual run may have 25 articles with 320 model requests. The free quota is about 1,000 requests a day from 13:30 IST and a full edition takes up to 600, so a second full one does not fit on the same day.
 
+## Right answers and current facts (23 December)
+
+All 28 articles and 132 questions of the first long night were read. The stories were well chosen. The faults were in the quiz and in facts that had changed.
+
+- The quiz reviewer no longer sees the key or the explanation. It marks every numbered statement as true, false or not given, and every option of a direct question as right or wrong. The code compares these marks with the key and drops a question if they differ. Shown the key, the reviewer had agreed with 132 of 135 questions, wrong ones among them. A second model does this review and the check of static GK, so that one model does not confirm its own mistake. Neither costs an extra request.
+- acenews/mcq.py writes everything in a question that has a fixed form. The options of a statement question can always express the truth: a question whose explanation called statements 1 and 3 correct had been published with the key "1 only". The key follows the explanation, and a question that contradicts itself in either language is sent back.
+- The right option of a direct question was the first one in 46 of 49 cases, and the false statement nearly always came last. The code now moves both. Statements only change places if each can stand alone, and the explanations are renumbered in both languages.
+- Explanations state the fact. "The text states that" and "as per the provided text" are taken out. A number in an explanation must come from the article or the question.
+- acenews/recent.py lists laws and official series that were replaced lately, such as the Foreigners Act, 1946 or the eight core industries. The static GK writer, its checker and the article auditor get the list. A static GK point or a quiz question that gives the old state as valid is dropped by the code. Add a line and a pattern there when a law or a series is replaced. Static GK also leaves out office-holders, ranks and counts that change from year to year.
+- The standing sentence about the eight core industries at the end of the monthly report describes the old series and is left out when the report is read. Numbers written as they are read on the radio ("one thousand 660 crore") become 1,660 crore.
+- Articles write December 22 instead of 22 Dec. A headline may not present a plan as done. Sentences about "the evidence" or "a research paper", and a replaced law in the article, get one repair and never cost the article.
+
 ## After run 118
 
 - The newsroom now cleans both references before extracting facts. It removes bylines, disclosures, related links, calendars, market widgets and reading controls. The article plan keeps at most eight required values and names through every edit and replay. The shared English and Hindi parser handles equivalent monetary amounts, units, number words, ranges and partial dates. Unsupported values and coverage below 60% still block publication. Headline rewording, name case and absent currency labels receive separate treatment. See EDUCATION.md for the full policy.

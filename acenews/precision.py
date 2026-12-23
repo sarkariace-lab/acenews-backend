@@ -406,7 +406,11 @@ def verify_question(question, article):
     source = edu.grounding(article)
     if edu.is_statement_question(question):
         # False statements differ from the source on purpose, so their values are
-        # judged by the independent quiz review. Hindi must still mirror English.
+        # judged by the independent quiz review. The explanation may repeat them and
+        # correct them, nothing else. Hindi must still mirror English.
+        edu.require(
+            not F.unsupported(en["explanation"], source + "\n" + en["question"]), "unsupported_value"
+        )
         for field in ("question", "explanation"):
             parallel(en[field], hi[field], article.get("protected_names", ()), strict_names=False)
         return
