@@ -62,10 +62,17 @@ def test_other_sentences_stay_as_they_are(sentence):
     assert told(sentence) == sentence
 
 
-def test_a_step_that_the_report_also_tells_as_done_is_left_alone():
-    done = REPORT["text"] + " Later in the day Rao moved the Bill in the House. The summit was held in Agra in 2024."
+@pytest.mark.parametrize(
+    "also",
+    [
+        "Later in the day Rao moved the Bill in the House. The summit was held in Agra in 2024.",
+        "The Bill was moved by sports minister Asha Rao. The summit, held in Agra in 2024, deals with water.",
+        "Rao, who moved the Bill, spoke for an hour. Nepal held the first summit in 2024.",
+    ],
+)
+def test_a_step_that_the_report_also_tells_as_done_is_left_alone(also):
     for sentence in ("Asha Rao moved the Clean Sport Amendment Bill in the Rajya Sabha.", "The Asian river summit was held in Jaipur."):
-        assert told(sentence, report=done) == sentence
+        assert told(sentence, report=REPORT["text"] + " " + also) == sentence
 
 
 @pytest.mark.parametrize("verb, past", [("move", "moved"), ("carry", "carried"), ("plan", "planned"), ("open", "opened"), ("play", "played"), ("hold", "held"), ("submit", "submitted")])

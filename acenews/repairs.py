@@ -503,7 +503,8 @@ def _plans(refs):
                     and not verb.endswith("ed")
                     and all(verb != p for _, p in _PAST_OF.values())
                     # The reports also tell of the same thing as done, now or at another time.
-                    or re.search(rf"\b(?:{who})\s+(?:(?:ha[sd]|have|was|were|been)\s+)*{_ADVERB}(?:{past}|{done})\b", reports, re.I)
+                    or re.search(rf"\b(?:{who})\W+(?:(?:ha[sd]|have|that|was|were|which|who|been)\s+)*{_ADVERB}(?:{past}|{done})\b", reports, re.I)
+                    or re.search(rf"\b(?:{past}|{done})(?:\W+\w+){{0,4}}\W+(?:{who})\b", reports, re.I)
                 ):
                     continue
 
