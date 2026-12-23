@@ -1,0 +1,53 @@
+name: AceNews hide articles
+
+# Takes the articles saved before a time out of the app, or brings hidden ones back. Nothing is
+# deleted. Started by hand: first "check", which only counts, then "hide" with that number.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check only counts"
+        type: choice
+        options: [check, hide, restore]
+        default: check
+      before:
+        description: "Articles first saved before this time"
+        default: "2026-12-22T00:00+05:30"
+      expect:
+        description: "The number that the check has shown; with any other nothing is changed"
+        default: ""
+      ids:
+        description: "Only these articles (ids separated by commas)"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acenews-hide
+  cancel-in-progress: false
+
+jobs:
+  hide:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sarkariace-lab/acenews-backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Count, hide or restore
+        env:
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ACTION: ${{ inputs.action }}
+          BEFORE: ${{ inputs.before }}
+          EXPECT: ${{ inputs.expect }}
+          IDS: ${{ inputs.ids }}
+        run: python -u -m acenews.hide "$ACTION" --before "$BEFORE" --expect "$EXPECT" --ids "$IDS"
