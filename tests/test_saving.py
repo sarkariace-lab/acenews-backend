@@ -158,6 +158,60 @@ def test_odd_page_does_not_end_the_queue(monkeypatch, capsys):
     assert "PAGE ERROR" in out and "AttributeError" in out and "no such tag" not in out
 
 
+def test_a_story_that_failed_our_checks_gets_one_more_try():
+    memory = history.History(Mock(), False)
+    record = lambda: memory.rejected[history.key(ROW)]
+    memory.failure(dict(ROW), "source_overlap")
+    assert record()["tries"] == 1 and not history.skip(record())
+    memory.failure(dict(ROW), "language")
+    assert record()["tries"] == 2 and history.skip(record())
+    # New code starts to count again.
+    memory.rejected[history.key(ROW)] = dict(record(), code_version="older")
+    assert not history.skip(record())
+    memory.failure(dict(ROW), "language")
+    assert record()["tries"] == 1
+    # What the page itself lacks does not change until the next edition.
+    for reason, preflight in (("thin_source", True), ("below_reader_threshold", True), ("unique", False)):
+        memory.rejected.clear()
+        memory.failure(dict(ROW), reason, preflight)
+        assert history.skip(record()), reason
+
+
+def test_a_report_that_failed_is_asked_after_the_others():
+    from acenews import desk
+
+    rows = [
+        dict(ROW, id=str(i), link=f"https://x.example/{i}", source=s, datetime=datetime(2026, 12, 23), _desk_value=90,
+             _predicted_category="National", **extra)
+        for i, (s, extra) in enumerate([("The Hindu", dict(_tried=True)), ("Deccan Herald", {})])
+    ]
+    event = desk.event(rows)
+    assert event["source"] == "Deccan Herald" and event["_siblings"][0]["source"] == "The Hindu"
+    assert event["_event"] == event["_siblings"][0]["_event"] == "1"
+
+
+def test_big_stories_without_an_article_are_listed_with_the_reason(capsys, tmp_path, monkeypatch):
+    from acenews.reporting import Report
+
+    monkeypatch.setenv("ACENEWS_REPORT", str(tmp_path / "report.json"))
+    report = Report(True)
+
+    def row(uid, value, event=None):
+        return dict(ROW, id=uid, title=f"Story {uid}", _desk_value=value, _event=event or uid)
+
+    queue = [row("a", 95), row("b", 88), row("c", 84), row("d", 79)]
+    report.record(row("a", 95), "preflight", ["restricted"])
+    report.record(row("a2", 95, "a"), "validated")
+    report.record(row("b", 88), "pending_review", ["language"])
+    report.record(row("b2", 88, "b"), "preflight", ["thin_source"])
+    report.missed(queue)
+    out = capsys.readouterr().out
+    assert "BIG STORIES 3 in the queue, 1 covered" in out
+    assert f"BIG STORY MISSED 88 | Story b | {ROW['source']}: language / {ROW['source']}: thin_source" in out
+    assert "BIG STORY MISSED 84 | Story c | not reached" in out and "Story d" not in out.split("BIG STORIES")[1]
+    assert [m["value"] for m in report.data["missed"]] == [88, 84]
+
+
 def test_bookkeeping_that_cannot_be_written_never_stops_the_run(capsys):
     db = Mock()
     db.collection.return_value.document.return_value.set.side_effect = ConnectionError("the line was lost")

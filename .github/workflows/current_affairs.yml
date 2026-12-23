@@ -280,7 +280,7 @@ jobs:
             echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
             if test -f publisher.log; then
               echo '~~~'
-              grep -E '^(EXAM DESK|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
+              grep -E '^(EXAM DESK|FURTHER REPORTS|BIG STOR|NO OPEN REPORT|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
               grep '^QUALITY REJECTED:' publisher.log | cut -d'|' -f1 | sort | uniq -c || true
               echo '~~~'
             fi

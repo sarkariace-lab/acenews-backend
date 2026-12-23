@@ -32,10 +32,22 @@ READ_HEADER = re.compile(
 )
 
 
+# A paid release in the frame of a news page is no report. Only sentences that stand below
+# such a text count: every page has "press release" or "sponsored" somewhere in its menu.
+PAID = re.compile(
+    r"(?i)\badvertorial disclaimer\b|\babove press release (?:has been|is|was|comes to you)\b"
+    r"|\bpromotional consumer connect initiative\b|\bpaid[- ]for,? sponsored (?:article|content)\b"
+    r"|\b(?:this|the above) (?:article|content|story|post) is (?:a |an )?"
+    r"(?:sponsored|paid|branded|partnered|promotional|advertorial|non-editorial)\b"
+)
+# The desk of an outlet that mostly prints the agencies' reports signs its own texts.
+AGENCY_AUTHOR = re.compile(r'"author"\s*:\s*\[?\s*\{[^{}]*"name"\s*:\s*"\s*(?:PTI|ANI|IANS|Reuters|AFP|AP)\b')
+
+
 # Remove page furniture while line boundaries are still available. Access
 # checks run against the entire unmodified response in page_text first.
 TAIL = re.compile(
-    r"(?im)^[ \t]*(?:\(?(?:disclaimer\b|the author\b|this content is sourced from a syndicated feed\b)|important note\s*(?:[:\-]|$)|(?:the )?views and recommendations\b|(?:about the author|related (?:links|stories|articles)|more on this story|read more on|timeline|you may also like|end of list)\s*[:\-]?\s*$)"
+    r"(?im)^[ \t]*(?:\(?(?:disclaimer\b|the author\b|this content is sourced from a syndicated feed\b|(?:except for|apart from) the headline\b|this (?:story|report|article|copy)\b[^.\n]{0,90}\b(?:auto-?generated|syndicated|wire feed|not been edited)\b)|important note\s*(?:[:\-]|$)|(?:the )?views and recommendations\b|(?:about the author|related (?:links|stories|articles)|more on this story|read more on|timeline|you may also like|end of list)\s*[:\-]?\s*$)"
 )
 NOISE = re.compile(
     r"(?i)^(?:(?:by|written by|edited by|reported by|author)\s+[\w .'’\-]{2,75}$|(?:share|save|print|listen|copy link|follow us|open menu|back to top|advertisement|home|next article|previous article|related|skip links|menu|navigation|also read|read also|more news|share on|recommended stories|updated on|published on|last updated|published by|economic times digital|et online|read next|list of \d+ items|list \d+ of \d+)\b|(?:\d+\s*min(?:ute)?s?\s*read)|(?:[€£$]\s*1(?:\.00)?\s*(?:=|$|[₹€£$]))|(?:(?:USD|EUR|GBP)/INR)\b|(?:mon|tue|wed|thu|fri|sat|sun)\w*,?\s+\d{1,2}\s+\w+\s+\d{4}$)"
@@ -211,6 +223,8 @@ def page_text(html, headings=None):
         raise Restricted("login")
     if wall:
         raise Restricted("subscription")
+    if PAID.search(visible):
+        raise ValueError("unreliable_page")
     story = declared_story(soup)
     for el in soup.select(
         "nav,footer,aside,header,form,script,style,figure,iframe,noscript,button, .byline, .author-bio, .timeline, .sidebar, .related-links, .price-widget, .disclaimer, .related, [data-component=byline-block],"
