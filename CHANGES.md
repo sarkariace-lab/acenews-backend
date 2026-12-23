@@ -79,6 +79,11 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - 21 of 53 articles had English in their Hindi: "Rs 24.77 lakh crore", "September 30, 2026", "Ministry of Commerce and Industry". The quiz writer had even been told that names may stay in Latin letters. acenews/hindi.py now writes amounts, dates and units in Hindi and takes the names of ministries and institutions from acenews/config/hindi_names.json. The ministries are those of the Hindi text of the Allocation of Business Rules. Other names of two or more words go through the local translator, and an answer with other figures or English left in it is not used. Acronyms, single names such as SpaceX and a name in brackets stay.
 - The check after that clean-up still asked for the Latin letters of an acronym, so "14 अरब डॉलर" for "USD 14 billion" or "संयुक्त राष्ट्र महासभा" for "UN General Assembly" sent right Hindi back. The two runs of the day asked for 14 such repairs. A currency or unit beside a figure is now left to the number check, which compares it anyway, and UN, US, ODI, BC and some 20 other acronyms may be written out as newspapers do. A missing one still fails.
 
+## A deleted account leaves nothing behind (23 December, night)
+
+- 30 days after the request, `account-cleanup.yml` used to delete the sign-in account and the request. The Premium records (`premium_requests`, `premium_status`, `_purchases`) and the reports of wrong matches stayed with the account ID. They now go with the account, as the privacy policy says. The request itself is deleted last, so the next run finishes what an error left behind.
+- The job checks first that it can read these records. Otherwise it stops before it deletes anything, and the app takes no new requests after two days.
+
 ## A desk that knows whose each number is (23 December, night)
 
 - Nine of 53 published articles gave a right value to the wrong owner: 39 countries became 39 agreements, the day of a statement became the day of the event, one House became the whole Parliament, and a statement was turned round. Stricter audits did not solve this. In a trial with two auditors both passed four of the eight mistakes that were put back, and they stopped right articles.
