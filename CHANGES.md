@@ -52,6 +52,11 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - Start the workflow "AceNews corrections" by hand. Without apply it only lists what would change. For a new correction add a file to that folder; to undo one, add a file with old and new exchanged.
 - A month at the end of a statement no longer takes the number of the next one. "... in March." followed by "2." was read as March 2, which the Hindi does not have, so a right question was thrown away.
 
+## Old articles out of the app (23 December)
+
+- The app asks for every article with is_active true, so the articles of the earlier pipelines were still in its list. acenews/hide.py takes the articles saved before a given time out of the app. Nothing is deleted: text, picture, quiz and premium analysis stay, and the field hidden notes the former state.
+- Start the workflow "AceNews hide articles" by hand. "check" only counts and lists the ids. "hide" and "restore" need the number that the check has shown and change nothing with any other. "ids" limits either to single articles.
+
 ## After run 118
 
 - The newsroom now cleans both references before extracting facts. It removes bylines, disclosures, related links, calendars, market widgets and reading controls. The article plan keeps at most eight required values and names through every edit and replay. The shared English and Hindi parser handles equivalent monetary amounts, units, number words, ranges and partial dates. Unsupported values and coverage below 60% still block publication. Headline rewording, name case and absent currency labels receive separate treatment. See EDUCATION.md for the full policy.
