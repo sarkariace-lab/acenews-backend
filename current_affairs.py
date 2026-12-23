@@ -234,6 +234,8 @@ SOURCE_FINAL_CAPS = {
     "ThePrint": 10,
     "The New Indian Express": 10,
     "Hindustan Times": 10,
+    "The Tribune": 10,
+    "Deccan Herald": 10,
     "Science Daily": 6,
     "Mongabay India": 6,
     "LiveLaw": 5,
@@ -361,6 +363,7 @@ SOURCE_PRIORITY = {
     "Mint": 79,
     "UN News": 78,
     "Deccan Herald": 76,
+    "The Tribune": 74,
     "NDTV": 72,
     "Hindustan Times": 70,
     "Times of India": 65,
@@ -480,6 +483,44 @@ RSS_SOURCES = [
     ("Indian Express Sports", "https://indianexpress.com/section/sports/feed/"),
     ("Hindustan Times Sports", _HT + "sports/rssfeed.xml"),
     ("BBC Sport", "https://feeds.bbci.co.uk/sport/rss.xml"),
+]
+
+# (outlet, news sitemap, sections that can hold an exam question). A feed shows only the
+# last reports of its section, a sitemap all of them, see acenews/sitemaps.py. The pages of
+# The Hindu are nearly all for subscribers: its headlines tell what matters, and one of the
+# open papers has the report. The Tribune also carries the agency reports in full. Indian
+# Express and Financial Express have such lists too but answer 403 to GitHub's machines.
+NEWS_SITEMAPS = [
+    (
+        "The Hindu",
+        "https://www.thehindu.com/sitemap/googlenews/all/all.xml",
+        r"/(?:news/(?:national|international)|business/(?!markets/)|sci-tech|sport/(?!races/))",
+    ),
+    (
+        "The New Indian Express",
+        "https://www.newindianexpress.com/news_sitemap.xml",
+        r"/(?:india|world|business|sport|lifestyle/science)/",
+    ),
+    (
+        "Hindustan Times",
+        "https://www.hindustantimes.com/sitemap/today.xml",
+        r"/(?:india-news/|world-news/(?!us-news/)|business/)",
+    ),
+    (
+        "Hindustan Times",
+        "https://www.hindustantimes.com/sitemap/yesterday.xml",
+        r"/(?:india-news/|world-news/(?!us-news/)|business/)",
+    ),
+    (
+        "Deccan Herald",
+        "https://www.deccanherald.com/news_sitemap.xml",
+        r"/(?:india/[^/]+$|business/(?!markets/)|world|science|environment|health)",
+    ),
+    (
+        "The Tribune",
+        "https://www.tribuneindia.com/sitemap-news.xml",
+        r"/news/(?:india|world|defence|health|science-technology)/",
+    ),
 ]
 
 # These feeds carry the complete story. Their web pages often do not.
@@ -4473,7 +4514,7 @@ def main():
     # FETCH ALL RSS SOURCES
     # ========================================================
 
-    for source_name in dict.fromkeys(name for name, _ in RSS_SOURCES):
+    for source_name in dict.fromkeys(name for name, *_ in [*RSS_SOURCES, *NEWS_SITEMAPS]):
 
         try:
             all_articles.extend(run.feeds(source_name))

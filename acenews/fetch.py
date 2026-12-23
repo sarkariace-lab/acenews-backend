@@ -35,7 +35,7 @@ READ_HEADER = re.compile(
 # Remove page furniture while line boundaries are still available. Access
 # checks run against the entire unmodified response in page_text first.
 TAIL = re.compile(
-    r"(?im)^[ \t]*(?:\(?(?:disclaimer\b|the author\b)|important note\s*(?:[:\-]|$)|(?:the )?views and recommendations\b|(?:about the author|related (?:links|stories|articles)|more on this story|read more on|timeline|you may also like|end of list)\s*[:\-]?\s*$)"
+    r"(?im)^[ \t]*(?:\(?(?:disclaimer\b|the author\b|this content is sourced from a syndicated feed\b)|important note\s*(?:[:\-]|$)|(?:the )?views and recommendations\b|(?:about the author|related (?:links|stories|articles)|more on this story|read more on|timeline|you may also like|end of list)\s*[:\-]?\s*$)"
 )
 NOISE = re.compile(
     r"(?i)^(?:(?:by|written by|edited by|reported by|author)\s+[\w .'’\-]{2,75}$|(?:share|save|print|listen|copy link|follow us|open menu|back to top|advertisement|home|next article|previous article|related|skip links|menu|navigation|also read|read also|more news|share on|recommended stories|updated on|published on|last updated|published by|economic times digital|et online|read next|list of \d+ items|list \d+ of \d+)\b|(?:\d+\s*min(?:ute)?s?\s*read)|(?:[€£$]\s*1(?:\.00)?\s*(?:=|$|[₹€£$]))|(?:(?:USD|EUR|GBP)/INR)\b|(?:mon|tue|wed|thu|fri|sat|sun)\w*,?\s+\d{1,2}\s+\w+\s+\d{4}$)"
@@ -45,8 +45,14 @@ BIO = re.compile(
 )
 
 
+# "New Delhi [India], December 22 (ANI): " opens an agency report and "(ANI)" closes it.
+AGENCY = re.compile(
+    r"(?m)^[^\n:]{2,60}\], [A-Z][a-z]+ \d{1,2} \(ANI(?:/[\w ]+)?\): ?|[ \t]*\(ANI(?:/[\w ]+)?\)[ \t]*$"
+)
+
+
 def strip_furniture(text):
-    text = TAIL.split(text, 1)[0]
+    text = AGENCY.sub("", TAIL.split(text, 1)[0])
     lines = []
     for row in text.splitlines():
         line = row.strip()

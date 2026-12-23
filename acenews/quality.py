@@ -30,6 +30,7 @@ PRIORITY = frozenset(
             "The Hindu BusinessLine",
             "The New Indian Express",
             "Deccan Herald",
+            "The Tribune",
             "Mint",
             "LiveLaw",
             "UN News",

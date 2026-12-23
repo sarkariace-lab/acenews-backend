@@ -382,6 +382,7 @@ def test_no_phantom_success_on_empty_feeds(monkeypatch):
     )
     monkeypatch.setattr(news, "initialize_firebase", lambda: db)
     monkeypatch.setattr(news, "RSS_SOURCES", [])
+    monkeypatch.setattr(news, "NEWS_SITEMAPS", [])
     save = Mock()
     monkeypatch.setattr(publication.S, "save", save)
     with pytest.raises(RuntimeError, match="Zero articles"):

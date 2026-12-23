@@ -9,11 +9,11 @@ from acenews import config as C, editor as E, storage as S, pipeline as P
 from acenews.fetch import Crawler, Restricted, canonical, feed_text, page_text
 from education import Unavailable
 from .research import Research, independent, keywords, reprint
-from . import dates, history as H
+from . import dates, history as H, sitemaps
 from .reporting import Report
 from .acebrain import AceBrain
 
-from current_affairs import FULL_TEXT_FEEDS, RSS_SOURCES
+from current_affairs import FULL_TEXT_FEEDS, NEWS_SITEMAPS, RSS_SOURCES
 
 publish_gate = P.publish_gate
 FIRESTORE_COLLECTION = "current_affairs"
@@ -22,9 +22,11 @@ FIRESTORE_COLLECTION = "current_affairs"
 def registry():
     override = C.setting("sources", {})
     result = {}
-    for name, feed in RSS_SOURCES:
+    for name, feed, *sections in [*RSS_SOURCES, *NEWS_SITEMAPS]:
+        kind = "sitemaps" if sections else "feeds"
+        entry = (feed, *sections) if sections else feed
         if name in result:
-            result[name]["feeds"].append(feed)
+            result[name][kind].append(entry)
             continue
         base = {"NDTV": "https://www.ndtv.com", "BBC World": "https://www.bbc.com"}.get(
             name, "https://" + urlsplit(feed).hostname
@@ -32,12 +34,13 @@ def registry():
         item = dict(
             name=name,
             base_url=base,
-            feed=feed,
-            feeds=[feed],
+            feeds=[],
+            sitemaps=[],
             full_text_feed=name in FULL_TEXT_FEEDS,
             fetch_mode="rss_summary" if name.startswith("Google News") else "full_text",
             blocked=False,
         )
+        item[kind].append(entry)
         item.update(override.get(name, {}))
         if item["fetch_mode"] not in {"rss_summary", "full_text", "disabled"}:
             raise ValueError("invalid fetch_mode")
@@ -59,7 +62,7 @@ def crawler(blocks):
         urlsplit(url).hostname
         for s in registry().values()
         if active(s, blocks)
-        for url in (s["base_url"], *s["feeds"])
+        for url in (s["base_url"], *s["feeds"], *(url for url, _ in s["sitemaps"]))
     }
     # A feed on www.newsonair.gov.in links to newsonair.gov.in, and the reverse.
     hosts |= {
@@ -71,13 +74,18 @@ def crawler(blocks):
     )
 
 
-def read_feed(crawl, s, url, failures):
-    """Entries of one feed, or None when it stayed closed after the retries."""
+def read_feed(crawl, s, url, failures, sections=None):
+    """Entries of one feed, or None when it stayed closed after the retries. sections
+    names the parts of a news sitemap that are wanted."""
     items = []
     for attempt in range(3):
         try:
             response = crawl.get(url)
-            items = feedparser.parse(response.content).entries
+            items = (
+                sitemaps.listed(response.content, sections)
+                if sections
+                else feedparser.parse(response.content).entries
+            )
             if not items:
                 print(
                     "FEED",
@@ -141,8 +149,10 @@ def entries(crawl, s, blocks, failures=None):
         return
     found = {}
     shut = 0
-    for url in s.get("feeds") or [s["feed"]]:
-        items = read_feed(crawl, s, url, failures)
+    # The feeds come first: their entries also have a summary.
+    feeds = s["feeds"] if "feeds" in s else [s["feed"]]
+    for url, sections in [*((url, None) for url in feeds), *s.get("sitemaps", ())]:
+        items = read_feed(crawl, s, url, failures, sections)
         if items is None:
             # An outlet that stays closed must not hold up the night for each feed.
             shut += 1

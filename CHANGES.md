@@ -39,6 +39,13 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - The standing sentence about the eight core industries at the end of the monthly report describes the old series and is left out when the report is read. Numbers written as they are read on the radio ("one thousand 660 crore") become 1,660 crore.
 - Articles write December 22 instead of 22 Dec. A headline may not present a plan as done. Sentences about "the evidence" or "a research paper", and a replaced law in the article, get one repair and never cost the article.
 
+## The whole day of the big papers (23 December)
+
+- A feed shows only the last reports of its section. At midnight on 22 December the national feed of The Hindu reached back 3.7 hours, and 156 of its national reports of that day were never seen by the exam desk. NEWS_SITEMAPS in current_affairs.py lists the news sitemaps that five papers declare in robots.txt for news readers. Each has every report of about two days with headline and time. acenews/sitemaps.py takes the last 30 hours of the sections named there. City news, markets, entertainment and press releases stay out.
+- The Hindu marks every page as paid (14 of 14 looked at). Its headline tells the desk that an event matters, and an open paper has the report. On 23 December 19 of its headlines had an open report among the feeds, with the sitemaps more than 60. Closed papers no longer use up the three tries for a second source.
+- The Tribune is new. Its pages are open, and it has the agency reports in full. Indian Express and Financial Express answer 403 to GitHub's machines. The place and "(ANI)" at the start of such a report and the note at its end are taken off.
+- The desk reads up to 2,400 headlines instead of 1,400. An edition has about 1,900, which costs about 11 more requests.
+
 ## Corrections of published articles (23 December)
 
 - Five of the 28 articles had facts or answers that were wrong when they went live. acenews/config/corrections/2026-12-23.json holds the exact old and new wording of each, the reason and the pages it was checked against. acenews/corrections.py replaces the wording in every copy, renews the hashes, runs the checks of a new article and writes the article and its questions in one transaction. A withdrawn, blocked or meanwhile changed article is left alone, and a second run changes nothing.
