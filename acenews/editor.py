@@ -230,11 +230,13 @@ def extract(gen, raw, title):
     raise ValueError("invalid_facts")
 
 
-def score(text, section="", low=True):
+def score(text, section="", low=True, among=None):
     if low and C.LOW.search(text):
         return 10, "regional"
     hits = {
-        k: len(re.findall(r"\b(?:" + p + r")\b", text, re.I)) for k, p in C.THEMES.items()
+        k: len(re.findall(r"\b(?:" + p + r")\b", text, re.I))
+        for k, p in C.THEMES.items()
+        if among is None or k in among
     }
     matches = [k for k, n in hits.items() if n]
     if not matches:

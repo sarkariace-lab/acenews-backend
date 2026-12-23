@@ -14,7 +14,7 @@ on:
         description: "Maximum articles; use 1 for bounded live verification"
         type: choice
         default: "1"
-        options: ["1", "5", "15", "50"]
+        options: ["1", "5", "15", "25", "50"]
   push:
     branches: [main]
     paths: ["**.py", "requirements*.txt", "acenews/config/*.json", ".github/workflows/current_affairs.yml"]
@@ -108,7 +108,9 @@ jobs:
       GEMINI_FALLBACK_MODEL_3: "gemini-3.5-flash"
       GEMINI_FALLBACK_MODEL_4: "gemini-3.6-flash"
       # An accepted article takes 8 to 10 requests, a rejected one 3 or 4, the exam desk 40.
-      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '800' || '220' }}
+      # The free quota is about 1,000 a day from 13:30 IST. An edition needs up to 600 of them,
+      # so a second one on the same day may have 25 articles at most.
+      ACENEWS_EDUCATION_MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.mode == 'nightly') && '800' || (inputs.article_limit == '25' && '320' || '220') }}
       IMAGE_BACKEND_BASE_URL: "https://acenews-image-backend.onrender.com"
 
     steps:

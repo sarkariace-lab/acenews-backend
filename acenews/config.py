@@ -52,14 +52,17 @@ HERO = setting("hero_threshold", 70)
 # for the featured card.
 READER_MIN = setting("reader_threshold", 55)
 ATTEMPTS = min(3, setting("attempts", 3))
-# English study edit passes (first edit + repairs). More passes rarely fixed a
-# draft and pushed articles into repeat_stop or article_timeout.
-EDIT_ROUNDS = max(1, min(3, setting("edit_rounds", 2)))
+# English study edit passes (first edit + repairs). A pass that leaves the same
+# problems is the last one. In the run of 22 December four of seven rejected articles
+# had only a new, small problem after the second pass.
+EDIT_ROUNDS = max(1, min(3, setting("edit_rounds", 3)))
 TITLE = min(90, setting("title_length", 90))
 CARD = min(70, setting("card_length", 70))
 MIN_BODY_WORDS = max(90, setting("min_body_words", 90))
 # Minimum spare room between MIN_BODY_WORDS and the 75%-of-source body cap.
 BODY_MARGIN = max(0, setting("body_margin", 40))
+# The fewest words with which a short report can be the second source of another one.
+SHORT_REPORT = max(35, setting("short_report", 60))
 SUBSCRIPTION_STREAK = max(1, setting("subscription_streak", 3))
 SUBSCRIPTION_PROBE = max(2, setting("subscription_probe", 4))
 MIN_WORDS = setting("source_words", 15)
@@ -85,8 +88,16 @@ PROMOTION = patterns("promotions", [r"premium stories|upgrade and unlock"])
 JUNK = patterns(
     "boilerplate",
     [
-        r"\b(?:subscri\w+|log[ -]?in|sign[ -]?(?:in|up)|cookies?|newsletters?|upgrade|premium stories|captcha|(?:translation|content|update|summary|preparation) (?:is )?pending|pending (?:translation|update|review)|not connected|coming soon|publisher rights retained|original report|click here|read more)\b",
-        r"\b(?:follow us|join our|download (?:the|our) app|on (?:whatsapp|telegram)|share this (?:story|article)|sponsored (?:post|content)|also read|advertisement|stock picks?|stocks? to (?:buy|watch)|target price|investment advice)\b",
+        r"\b(?:log[ -]?in|sign[ -]?(?:in|up)|cookies?|newsletters?|premium stories|captcha|(?:translation|content|update|summary|preparation) (?:is )?pending|pending (?:translation|update|review)|not connected|coming soon|publisher rights retained|original report|click here|read more)\b",
+        # Only a website's own offers. Pension and mobile subscribers, an issue that was
+        # subscribed twice, One Nation One Subscription and a rating upgrade are news.
+        r"(?:^|[.!?|•:]\s*)subscri(?:be|ption)\b|\bto subscribe\s*[.!]?$|\b(?:please|must|and|or) subscribe\b"
+        r"|\bsubscribe (?:now|today|here|for (?:free|more|just|full|unlimited)|to (?:our|us|continue|read|unlock|get|receive|access|(?:[\w'-]+ ){0,4}(?:channel|premium|prime|e-?paper|digital|edition)))\b"
+        r"|\ban? subscriber\b(?=\s*[?.!]|\s+(?:to|of) (?:read|continue|our|us|this (?:site|paper)))|\bsubscribers?[ -]only\b|\b(?:our|paid|premium|digital|for|to) subscribers? only\b|\b(?:our|premium|digital) subscribers?\b"
+        r"|\b(?:your|our|digital|premium|buy|get|renew|cancel|manage) (?:[\w-]+ )?subscriptions?\b|\bsubscription (?:plans?|required|offers?|to (?:read|continue|access|unlock))\b"
+        r"|\bupgrade (?:now|and unlock|to (?:premium|prime|read|continue|unlock|our)|your (?:plan|account|browser))\b",
+        r"\b(?:follow us|join our|download (?:the|our) app|on (?:whatsapp|telegram)|share this (?:story|article)|sponsored (?:post|content)|also read|stock picks?|stocks? to (?:buy|watch)|target price|investment advice)\b",
+        r"^\W*advertisements?\W*$",
         r"\b(?:investors?|readers?|traders?|you) (?:should|must|can consider|are advised to)\b|\b(?:buy|sell|hold) (?:these |the )?(?:shares|stocks)\b",
         # Only placeholder phrases. Bare लंबित ("pending") and सदस्यता
         # ("membership", e.g. NATO membership) are ordinary news Hindi.

@@ -14,6 +14,19 @@
 - The run summary shows the desk's counts. The log lists every chosen event with its value and the reports joined to it.
 - GitHub's late fallback only looks for an edition started since midnight in India. One started by hand during the day no longer cancels the next night's fallback.
 
+## After the first 50-article night (22 December)
+
+- Stories were lost to our own checks. "Subscriber" in a pension story was cut as website text, a day of publication that no report gives stopped a cricket story, and 218 MT was not read as 218 million tonnes. The website filter now only matches a site's own offers, such a date is taken out and its sentence kept, and MT, LMT and MMT are units.
+- Two short reports of one event by independent outlets are joined: the longer one leads, the other is the second source, both are cited and their words count together. The log says SHORT REPORTS JOINED.
+- If the only fault of an article is that its second source found no place in it, and the main report is long enough alone, it becomes a single-source edition after the full checks. The log says SECOND SOURCE UNUSED.
+- The editor gets up to three passes instead of two. Several wrong figures are repaired in one request. The same faults twice still end the article.
+- The exam desk's category decides where an article is filed. Keywords only refine it, so a visa story with the word technology is no longer filed under Science.
+- Headlines name the scheme, law, body, place or person. The reader never sees "the source says".
+- There is one Hindi prompt with names in Devanagari. A repeat tells what was wrong, and English words left in the Hindi text get one more try. Translated terms such as Foreign Portfolio Investors are left to the audit.
+- Quiz labels are an enum in the request, and an answer such as "SSC_CGL/SSC_CHSL" is read as meant. It no longer costs the question.
+- robots.txt is read as RFC 9309 defines it on every Python version: * and $ are wildcards and the longest rule wins. Python 3.11 ignored them. UN News currently refuses its feed to us with such a rule, so it is skipped as long as that rule stands.
+- A manual run may have 25 articles with 320 model requests. The free quota is about 1,000 requests a day from 13:30 IST and a full edition takes up to 600, so a second full one does not fit on the same day.
+
 ## After run 118
 
 - The newsroom now cleans both references before extracting facts. It removes bylines, disclosures, related links, calendars, market widgets and reading controls. The article plan keeps at most eight required values and names through every edit and replay. The shared English and Hindi parser handles equivalent monetary amounts, units, number words, ranges and partial dates. Unsupported values and coverage below 60% still block publication. Headline rewording, name case and absent currency labels receive separate treatment. See EDUCATION.md for the full policy.

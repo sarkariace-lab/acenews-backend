@@ -562,7 +562,9 @@ INSTITUTION = re.compile(
     r"plateau|peninsula|reserve|sanctuary|park|corridor|port|summit|conference|"
     r"treaty|agreement|accord|pact|convention|act|bill|policy|scheme|yojana|index|"
     r"report|survey|levels?|readiness|technology|coalition|alliance|front|award|prize|"
-    r"day|week|festival|games|cup|championship|league|telescope|satellite|spacecraft)\b",
+    r"day|week|festival|games|cup|championship|league|telescope|satellite|spacecraft|"
+    r"investors?|systems?|boosters?|rockets?|regions?|zones?|representatives|senate|house|republic|"
+    r"states?|affairs|development|disarmament|peace|security|bodies|industries|warfare)\b",
     re.I,
 )
 
@@ -595,7 +597,9 @@ def parallel(en, hi, locked, strict_names=True):
             print("HINDI NAME soft", problem, repr(token))
             unsure.append(token)
         elif problem:
-            raise edu.ValidationError(f"The name {token} is {problem}. Write it in Devanagari as Hindi newspapers do.")
+            raise edu.ValidationError(
+                f"The name {token} is {problem}. Spell a person or company in Devanagari as Hindi newspapers do and translate an office, body or law."
+            )
     return unsure
 
 

@@ -279,6 +279,10 @@ UNITS = {
         ("mph", "mph"),
         ("kg", "kg kgs kilograms kilogram किलोग्राम किग्रा किलो"),
         ("tonne", "tonne tonnes ton tons टन टनों"),
+        # Office style. LMT is lakh and MMT million tonnes. MT has two meanings, see same().
+        ("MT", "mt एमटी"),
+        ("LMT", "lmt एलएमटी"),
+        ("MMT", "mmt mtpa mmtpa एमएमटी"),
         ("mile", "mile miles मील मीलों"),
         ("F", "fahrenheit फ़ारेनहाइट फारेनहाइट"),
         ("C", "celsius सेल्सियस"),
@@ -379,6 +383,9 @@ SUFFIX = re.compile(
 RANGE = re.compile(r"\s*(?:to|[-–—]|से)\s*", re.I)
 
 
+_TONNES = {"LMT": 10**5, "MMT": 10**6}
+
+
 def adjacent(text, a, b):
     bridge = text[a.end : b.start]
     return RANGE.fullmatch(bridge) or (
@@ -430,6 +437,8 @@ def number(text, m):
     cur = CURRENCY.get((m["cur"] or suffix["cur"] or "").strip().casefold(), "")
     unit = UNITS.get((suffix["unit"] or "").casefold(), "")
     value = (total + acc) * (-1 if m["sign"] and m["sign"] != "+" else 1)
+    if unit in _TONNES:
+        value, unit = value * _TONNES[unit], "tonne"
     raw = text[m.start() : suffix.end()]
     if re.fullmatch(YEAR, raw):
         return Span(m.start(), suffix.end(), raw, Date(None, None, int(value)))
@@ -579,6 +588,10 @@ def same(source, draft, allow_omitted=True):
         return bool(shared) and all(shared)
     if not isinstance(source, Quantity) or not isinstance(draft, Quantity):
         return False
+    if "MT" in (source.unit, draft.unit):
+        # Ministries write 915 MT of cargo for million tonnes and 540 MT for metric tonnes.
+        a, b = ({v.value, v.value * 10**6} if v.unit == "MT" else {v.value} for v in (source, draft))
+        return {source.unit, draft.unit} <= {"MT", "tonne"} and bool(a & b)
     return (source.value, source.unit, source.kind) == (
         draft.value,
         draft.unit,
@@ -791,6 +804,8 @@ def proper_name(phrase, ordinary):
         first = re.sub(r"'s$", "", tokens[0].casefold())
         if (
             first in _OPENERS
+            # State-owned, Two-rate: an adjective in front of the name.
+            or re.fullmatch(r"[A-Z]\w*-[a-z]+", tokens[0])
             or first in CARD
             or (len(tokens) > 1 and tokens[1] in _JOIN and first in ordinary)
         ):

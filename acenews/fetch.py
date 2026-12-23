@@ -3,7 +3,7 @@
 from collections import OrderedDict
 from email.utils import parsedate_to_datetime
 import hashlib, json, os, re, time
-from urllib.parse import urlsplit, urljoin, urlunsplit
+from urllib.parse import unquote, urlsplit, urljoin, urlunsplit
 from urllib.robotparser import RobotFileParser
 import requests
 from bs4 import BeautifulSoup
@@ -278,6 +278,43 @@ def wait_seconds(value):
             return 60
 
 
+class Robots(RobotFileParser):
+    """robots.txt as RFC 9309 defines it: * and $ are wildcards and the longest rule wins.
+    Python before 3.14 reads both as plain letters and takes the first rule that fits."""
+
+    def parse(self, lines):
+        lines = list(lines)
+        super().parse(lines)
+        self.agents_rules = {}
+        names, heading = [], False
+        for line in lines:
+            key, _, value = line.split("#", 1)[0].partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if key == "user-agent":
+                names = [*names, value.lower()] if heading else [value.lower()]
+                heading = True
+                self.agents_rules.setdefault(names[-1], [])
+            elif key:
+                heading = False
+                if key in ("allow", "disallow") and value:
+                    for name in names:
+                        self.agents_rules[name].append((unquote(value), key == "allow"))
+
+    def can_fetch(self, agent, url):
+        token = agent.split("/")[0].lower()
+        own = [name for name in self.agents_rules if name and name != "*" and name in token]
+        rules = [rule for name in own or ["*"] for rule in self.agents_rules.get(name, [])]
+        p = urlsplit(url)
+        path = unquote((p.path or "/") + ("?" + p.query if p.query else ""))
+
+        def fits(rule):
+            pattern = ".*".join(map(re.escape, rule.rstrip("$").split("*")))
+            return (re.fullmatch if rule.endswith("$") else re.match)(pattern, path, re.S)
+
+        # Of two rules of the same length the one that allows wins.
+        return max(((len(rule), allow) for rule, allow in rules if fits(rule)), default=(0, True))[1]
+
+
 class Crawler:
     def __init__(self, hosts, blocked=lambda u: False):
         contact = os.getenv("CONTACT_EMAIL", "").strip()
@@ -335,7 +372,7 @@ class Crawler:
                 break
         if resp.status_code not in (200, 404, 410):
             raise FetchFailure("robots_unavailable", resp.status_code)
-        rules = RobotFileParser()
+        rules = Robots()
         rules.parse(resp.text.splitlines() if resp.status_code == 200 else [])
         return rules
 

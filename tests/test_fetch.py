@@ -1,6 +1,6 @@
 from unittest.mock import Mock
 import pytest
-from acenews.fetch import Crawler, clean, page_text, wait_seconds
+from acenews.fetch import Crawler, Robots, clean, page_text, wait_seconds
 
 
 def test_disallow(monkeypatch):
@@ -205,3 +205,53 @@ def test_redirected_robots_file_is_followed_only_to_our_hosts(monkeypatch):
         c.get("https://example.org/paid")
     with pytest.raises(ValueError, match="robots_unavailable"):
         crawler("https://elsewhere.example/robots.txt").get("https://example.org/a")
+
+
+ROBOTS = """
+User-agent: *
+Disallow: /admin/
+Disallow: */news/   # lists
+Disallow: /*?page=
+Disallow: /*.pdf$
+Disallow: /story/
+Allow: /story/open/
+Crawl-delay: 2
+
+User-agent: NewsReader
+User-agent: AceNewsBot
+Disallow: /private/
+
+User-agent: Feedfetcher-Google
+Allow: /feed/
+"""
+
+
+@pytest.mark.parametrize("path, allowed", [
+    ("/feed/en/news/all.xml", False),
+    ("/feed/en/newsletter.xml", True),
+    ("/en/story/2026/12", True),
+    ("/list?page=2", False),
+    ("/list?pages=2", True),
+    ("/file.pdf", False),
+    ("/file.pdf?download=1", True),
+    ("/story/a", False),
+    ("/story/open/a", True),
+    ("/admin/x", False),
+])
+def test_wildcards_and_the_longest_rule_of_a_robots_file(path, allowed):
+    """Python 3.11 on the runner reads */news/ as plain text and allowed what it forbids."""
+    rules = Robots()
+    rules.parse(ROBOTS.splitlines())
+    assert rules.can_fetch("OtherBot/1.0", "https://example.org" + path) is allowed
+    assert rules.crawl_delay("OtherBot/1.0") == 2
+
+
+def test_a_group_for_our_own_agent_replaces_the_general_one():
+    rules = Robots()
+    rules.parse(ROBOTS.splitlines())
+    agent = "AceNewsBot/1.0 (+contact: test@example.org)"
+    assert rules.can_fetch(agent, "https://example.org/admin/x")
+    assert not rules.can_fetch(agent, "https://example.org/private/x")
+    empty = Robots()
+    empty.parse([])
+    assert empty.can_fetch(agent, "https://example.org/anything")
