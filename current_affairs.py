@@ -3091,11 +3091,13 @@ def request_gemini_with_fallback(payload):
     waited = False
     for pause in (*GEMINI_BUSY_PAUSES, None):
         data, model, busy = ask_gemini_models(payload)
-        last = not busy or pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT
+        # Waiting for a large model with 20 requests a day is no use once the small ones are used up.
+        alone = reserve.available() and not small_model_left()
+        last = not busy or alone or pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT
         if data is None and (waited or last):
-            # A quick model that is merely busy mostly answers 20 seconds later, and that is
+            # A small model that is merely busy mostly answers 20 seconds later, and that is
             # still sooner than the reserve does.
-            data, model = reserve.request(payload, alone=not busy)
+            data, model = reserve.request(payload, last, alone)
         if data is not None or last:
             return data, model
         waited = True

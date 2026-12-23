@@ -74,10 +74,26 @@ def test_the_last_model_of_the_day_is_asked_with_patience(models):
     assert news.gemini_available() and not news.small_model_left()
 
 
+def test_nobody_waits_for_a_large_model_once_the_small_ones_are_used_up(models, monkeypatch):
+    """A large model has 20 requests a day and may stay busy for hours."""
+    answer, waits = models
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["first", "second", "large"])
+    monkeypatch.setattr(news, "GEMINI_SCARCE_MODELS", ("large",))
+    monkeypatch.setattr(reserve, "_rest_until", reserve.time.monotonic() + 1000)
+    replies = dict(gemma=reply(200), large=reply(503))
+    asked = answer(lambda model, n: replies.get(model) or reply(429, DAY))
+    for _ in range(3):
+        assert news.request_gemini_with_fallback({}) == (OK, "gemma")
+    assert asked.count("large") <= 6 and max(waits) < 5
+    # Without a reserve the large model is all there is, and the request waits for it as before.
+    monkeypatch.setattr(reserve, "MODEL", "")
+    assert news.request_gemini_with_fallback({}) == (None, None) and news.GEMINI_BUSY_PAUSES[0] in waits
+
+
 def test_a_request_that_it_cannot_read_does_not_switch_it_off(models):
     answer, _ = models
     asked = answer(lambda model, n: reply(400))
-    assert reserve.request({}, alone=True) == (None, None) and asked == ["gemma"]
+    assert reserve.request({}, True, True) == (None, None) and asked == ["gemma"]
     answer(lambda model, n: reply(200))
     assert reserve.request({}) == (OK, "gemma")
 

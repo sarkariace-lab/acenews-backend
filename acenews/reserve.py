@@ -22,7 +22,7 @@ PAUSES = (0, 5, 15, 30, 60)
 # A quiz in two languages is the longest answer.
 ONE_TRY = 300
 ALL_TRIES = 420
-# After all these tries it is left alone for some minutes.
+# After all these tries it is left alone for some minutes, if there is another way to go on.
 REST = 300
 # With no other model left for the day, giving up loses the story and all the work in it.
 ALONE_PAUSES = (0, 5, 10, 15, 20, 30, 30, *(60,) * 8)
@@ -62,13 +62,13 @@ def room(tokens, now):
     return wait
 
 
-def request(payload, alone=False):
+def request(payload, last=False, alone=False):
     """The answer and the model, or (None, None). The article does not pay for the time it takes.
-    alone: no other model can answer any more today."""
+    last: without an answer the story is lost. alone: the small models are used up for today."""
     global _rest_until
     payload = adapted(payload)
     tokens = size(payload)
-    if not available() or tokens > MINUTE or not alone and time.monotonic() < _rest_until:
+    if not available() or tokens > MINUTE or not last and time.monotonic() < _rest_until:
         return None, None
     end = time.monotonic() + (ALONE_TRIES if alone else ALL_TRIES)
     with budget.off_the_clock():
