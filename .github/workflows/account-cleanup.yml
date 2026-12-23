@@ -44,6 +44,20 @@ jobs:
           now = marker.get().read_time
           cutoff = now - timedelta(days=30)
           queue = db.collection('account_deletions')
+          # Collections whose rows name their account in the field uid.
+          RECORDS = ('_purchases', 'match_reports')
+
+          def rows(name, uid):
+              return db.collection(name).where(filter=FieldFilter('uid', '==', uid))
+
+          def forget(uid):
+              """Everything else that holds this account ID: Premium and the reports of wrong matches."""
+              # The open request goes first, so that the premium check cannot write a new status.
+              db.collection('premium_requests').document(uid).delete()
+              for name in RECORDS:
+                  for row in rows(name, uid).stream():
+                      row.reference.delete()
+              db.collection('premium_status').document(uid).delete()
 
           def remove_if_due(doc):
               data = doc.to_dict()
@@ -68,10 +82,14 @@ jobs:
                   auth.delete_user(uid)
               except auth.UserNotFoundError:
                   pass
+              forget(uid)
+              # Last, so that the next run finishes what an error left behind.
               doc.reference.delete(option=LastUpdateOption(doc.update_time))
 
-          # Check the service can read Auth before enabling new requests.
+          # Check the service can read Auth and these records before enabling new requests.
           auth.list_users(max_results=1)
+          for name in RECORDS:
+              list(rows(name, 'nobody').limit(1).stream())
           failed = 0
           processed = 0
           for doc in queue.where(filter=FieldFilter('requestedAt', '<=', cutoff)).limit(100).stream():
