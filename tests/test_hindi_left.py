@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 
 import education as edu
-from acenews import acebrain as A, facts as F, hindi, mcq, study
+from acenews import acebrain as A, facts as F, hindi, mcq, precision, study
 from acenews.indic import TranslationError
 from test_quiz_form import gst
 
@@ -106,3 +106,40 @@ def test_the_writer_of_the_quiz_is_asked_for_hindi_names():
 def test_an_article_shows_no_english_amounts():
     text = "2026 year तक, इन कार्यक्रमों ने Rs 24.77 lakh crore का उत्पादन किया। September 30, 2026 तक Lok Sabha ने"
     assert study.tidy_hindi(text) == "वर्ष 2026 तक, इन कार्यक्रमों ने 24.77 लाख करोड़ रुपये का उत्पादन किया। 30 सितंबर 2026 तक लोकसभा ने।"
+
+
+@pytest.mark.parametrize("en, hi", [
+    # The figure is compared together with its unit or currency.
+    ("The deal is worth USD 14 billion.", "यह सौदा 14 अरब डॉलर का है।"),
+    ("The plant has 300 MW of capacity.", "संयंत्र की क्षमता 300 मेगावाट है।"),
+    ("It covers 125 KM of road.", "इसमें 125 किलोमीटर सड़क शामिल है।"),
+    ("The launch was at 11:00 AM IST.", "प्रक्षेपण भारतीय समयानुसार सुबह 11:00 बजे हुआ।"),
+    # Hindi newspapers write these out.
+    ("The UN General Assembly met.", "संयुक्त राष्ट्र महासभा की बैठक हुई।"),
+    ("The US Senate passed it.", "अमेरिकी सीनेट ने इसे पारित किया।"),
+    ("She leads the ODI ranking.", "वह वनडे रैंकिंग में शीर्ष पर हैं।"),
+    ("The caves date from the 3rd century BC.", "ये गुफाएं तीसरी शताब्दी ईसा पूर्व की हैं।"),
+])
+def test_units_and_acronyms_may_be_written_out(en, hi):
+    edu.validate_pair(en, hi, "brief")
+    assert not precision.parallel(en, hi, [])
+
+
+@pytest.mark.parametrize("en, hi", [
+    ("The deal is worth USD 14 billion.", "यह सौदा 14 अरब का है।"),
+    ("The deal is worth USD 14 billion.", "यह सौदा 14 अरब रुपये का है।"),
+    ("The plant has 300 MW of capacity.", "संयंत्र की क्षमता 300 है।"),
+    ("The RBI raised the rate.", "बैंक ने दर बढ़ाई।"),
+    ("The UN met.", "परिषद की बैठक हुई।"),
+    ("The MP spoke.", "मंत्री ने भाषण दिया।"),
+])
+def test_a_lost_unit_or_acronym_still_fails(en, hi):
+    with pytest.raises(edu.ValidationError):
+        edu.validate_pair(en, hi, "brief")
+    with pytest.raises(edu.ValidationError):
+        precision.parallel(en, hi, [])
+
+
+def test_the_official_names_pass_the_check_that_follows_them():
+    for name, official in hindi.NAMES.items():
+        edu.validate_pair(f"The {name} met.", official + " की बैठक हुई।", "brief")
