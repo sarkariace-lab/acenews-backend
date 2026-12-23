@@ -79,6 +79,12 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - 21 of 53 articles had English in their Hindi: "Rs 24.77 lakh crore", "September 30, 2026", "Ministry of Commerce and Industry". The quiz writer had even been told that names may stay in Latin letters. acenews/hindi.py now writes amounts, dates and units in Hindi and takes the names of ministries and institutions from acenews/config/hindi_names.json. The ministries are those of the Hindi text of the Allocation of Business Rules. Other names of two or more words go through the local translator, and an answer with other figures or English left in it is not used. Acronyms, single names such as SpaceX and a name in brackets stay.
 - The check after that clean-up still asked for the Latin letters of an acronym, so "14 अरब डॉलर" for "USD 14 billion" or "संयुक्त राष्ट्र महासभा" for "UN General Assembly" sent right Hindi back. The two runs of the day asked for 14 such repairs. A currency or unit beside a figure is now left to the number check, which compares it anyway, and UN, US, ODI, BC and some 20 other acronyms may be written out as newspapers do. A missing one still fails.
 
+## Two editions a day (23 December, evening)
+
+- The news runs twice a day: 50 articles at midnight in India and 25 at 13:30, when Gemini's free requests for the day have just been renewed. The Cloudflare Worker starts both (mode nightly and mode midday). GitHub's own schedule at 00:00 and 13:40 is only the fallback and publishes nothing if the Worker's edition of that time already ran.
+- Both editions use the requests of one day, which begins at 13:30: at most 400 for the midday edition, and the night needs up to 620 of about 1,060.
+- A story that is already published, or was refused for good, is not written again. What the night could not reach comes first at midday if it is still among the best.
+
 ## Corrections of published articles (23 December)
 
 - Five of the 28 articles had facts or answers that were wrong when they went live. acenews/config/corrections/2026-12-23.json holds the exact old and new wording of each, the reason and the pages it was checked against. acenews/corrections.py replaces the wording in every copy, renews the hashes, runs the checks of a new article and writes the article and its questions in one transaction. A withdrawn, blocked or meanwhile changed article is left alone, and a second run changes nothing.

@@ -6,8 +6,9 @@ workers_dev = true
 [vars]
 REPO = "sarkariace-lab/acenews-backend"
 
-# Timer: starts the premium check every 5 minutes, the account cleanup once an hour, and the
-# nightly news edition and exam relevance at midnight IST (index.js scheduled()).
+# Timer: starts the premium check every 5 minutes, the account cleanup once an hour, the nightly
+# news edition and exam relevance at midnight IST, and the midday edition at 13:30 IST
+# (index.js scheduled()).
 # GitHub's own schedule skipped almost every run.
 [triggers]
 crons = ["*/5 * * * *"]
