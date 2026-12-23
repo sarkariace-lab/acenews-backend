@@ -190,10 +190,12 @@ def save_failure(db, article_id, state, content_hash, error):
 
 
 def cleanup(db, limit=300):
-    """Remove premium analysis of articles that were taken down or deleted."""
+    """Remove premium analysis of articles that were taken down or deleted. One that is only
+    hidden (acenews/hide.py) keeps its analysis, because it can come back."""
     states = list(db.collection(STATE).limit(limit).stream())
     refs = [db.collection(ARTICLES).document(s.id) for s in states]
-    live = {d.id for d in db.get_all(refs) if d.exists and (d.to_dict() or {}).get("is_active") is True}
+    docs = {d.id: d.to_dict() or {} for d in db.get_all(refs) if d.exists}
+    live = {i for i, doc in docs.items() if doc.get("is_active") is True or doc.get("hidden")}
     removed = 0
     for s in states:
         if s.id not in live:
