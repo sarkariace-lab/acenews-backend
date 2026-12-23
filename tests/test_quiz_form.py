@@ -430,3 +430,11 @@ def test_a_month_at_the_end_of_a_statement_takes_no_number(text, dates):
     """"... in March." and the "2." of the next statement were read as March 2. The Hindi has
     no such date, so a right question was thrown away."""
     assert [s.raw for s in facts.spans(text) if isinstance(s.value, facts.Date)] == dates
+
+
+def test_a_quiz_uses_the_words_of_hindi_newspapers():
+    hi = dict(question="भारत के उच्च आयुक्त कौन हैं?", options=["उप उच्च आयुक्त", "क", "ख", "ग"], explanation="एक सामान्य जाल यह है।")
+    q = dict(localizations=dict(en=dict(question="", options=[], explanation="A common trap."), hi=hi))
+    mcq.tidy(q)
+    assert (hi["question"], hi["options"][0]) == ("भारत के उच्चायुक्त कौन हैं?", "उप उच्चायुक्त")
+    assert "आम गलती" in hi["explanation"]

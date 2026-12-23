@@ -54,6 +54,7 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - Of 141 days in the articles that were live, this takes out the wrong ones only.
 - "Sorts diseases into two groups" is taken out if no report gives that number. The report had only named Group 1 and Group 2 for five new diseases. The log says DROPPED COUNT.
 - "Parliament Approves Additional Funding" was the headline of a report in which only the Lok Sabha had approved it. If the reports know of one House only, the headline and the summary name that House. The log says RIGHT HOUSE.
+- Hindi: "common trap" had become "सामान्य जाल" (a net) in 15 of 42 articles and "High Commissioner" "उच्च आयुक्त". Articles and quizzes now say "आम गलती" and "उच्चायुक्त".
 - A research paper found by its words alone is no second source. It is looked for only if the report itself is about research. The four articles that had such a paper had long enough reports without it.
 
 ## Corrections of published articles (23 December)

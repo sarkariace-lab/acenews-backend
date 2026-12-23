@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import re
 import os
-from . import facts as F, budget, dates, recent, repairs
+from . import facts as F, budget, dates, mcq, recent, repairs
 from urllib.parse import urlsplit
 
 from rapidfuzz.fuzz import token_sort_ratio
@@ -128,7 +128,8 @@ for Indian exam aspirants. Translate EVERY sentence of every requested field in 
 English. Keep each number, date, amount and unit with the same value in ASCII digits (Rs 350 crore →
 350 करोड़ रुपये, $5 million → 50 लाख डॉलर, FY26 → वित्त वर्ष 2026). Write every name of a person, place,
 company, body or law in Devanagari as Hindi newspapers do (Ministry of Defence → रक्षा मंत्रालय, Bharat
-Electronics Ltd → भारत इलेक्ट्रॉनिक्स लिमिटेड). Only acronyms such as RBI or ISRO stay in Latin capital letters.
+Electronics Ltd → भारत इलेक्ट्रॉनिक्स लिमिटेड, High Commissioner → उच्चायुक्त, informant of an FIR → सूचनाकर्ता).
+Translate the meaning, not the words (a common trap → एक आम गलती). Only acronyms such as RBI or ISRO stay in Latin capital letters.
 Add nothing and leave nothing out. Keep array lengths and the blank line between paragraphs. Every revision item is a Hindi
 question ending with ?, the separator →, and its Hindi answer. End sentences with । and use no quotation
 marks or markdown. problems says for each field what was wrong with the previous attempt. Fix exactly
@@ -1070,11 +1071,13 @@ def finalize(a, refs, hi, quiz, guard, prior, facts, resolve, plan=None):
 
 
 def tidy_hindi(value, prose=True):
-    """Fix only punctuation: a danda typed as a bar, quotation marks, a missing final stop."""
+    """Fix punctuation (a danda typed as a bar, quotation marks, a missing final stop) and
+    literal translations. Everything else is left to the editor."""
     if isinstance(value, list):
         return [tidy_hindi(v, False) for v in value]
     if not isinstance(value, str):
         return value
+    value = mcq.hindi_wording(value)
     value = re.sub(r"\s*(?:\|+|॥)(?=\s|$)", "।", value)
     value = re.sub(r"[\"“”„‟]|(?<!\w)['‘]|['’](?!\w)", "", value)
     value = re.sub(r"\s*(?:\.{2,}|…)", "।", value)

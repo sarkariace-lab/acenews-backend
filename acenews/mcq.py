@@ -263,10 +263,19 @@ def plain(explanation, lang="en"):
     return " ".join(explanation.split())
 
 
+def hindi_wording(text):
+    """Two literal translations that no Hindi newspaper uses: "common trap" became a net
+    to catch animals in, and a High Commissioner a high-ranking commissioner."""
+    text = re.sub(r"(?:सामान्य|आम) जाल(?![\u0900-\u097f])", "आम गलती", text)
+    return text.replace("उच्च आयुक्त", "उच्चायुक्त")
+
+
 def tidy(q):
     """The explanations as a student should read them, the same in both languages."""
     en, hi = q["localizations"]["en"], q["localizations"]["hi"]
     en["explanation"], hi["explanation"] = plain(en["explanation"]), plain(hi["explanation"], "hi")
+    hi["question"], hi["explanation"] = hindi_wording(hi["question"]), hindi_wording(hi["explanation"])
+    hi["options"] = [hindi_wording(option) for option in hi["options"]]
     if re.fullmatch(r"Both statements are correct\.?", en["explanation"]):
         hi["explanation"] = "दोनों कथन सही हैं।"
 
