@@ -138,6 +138,34 @@ def test_a_reported_day_stays():
     assert e["what_happened"] == text
 
 
+ANTI_DOPING = dict(
+    text=(
+        "The Rajya Sabha is scheduled to take up the National Anti-Doping (Amendment) Bill for consideration on "
+        "Wednesday. The Bill was introduced in the Upper House on Monday by Union Minister Mansukh Mandaviya. "
+        "The Lok Sabha passed the Sports Governance Bill on December 23, 2026."
+    ),
+    dates={"Monday": "December 21, 2026", "Wednesday": "December 23, 2026"},
+)
+
+
+@pytest.mark.parametrize("text, kept", [
+    # It was the day of the debate.
+    ("Union Minister Mansukh Mandaviya introduced the National Anti-Doping (Amendment) Bill in the Rajya Sabha on December 23, 2026.",
+     "Union Minister Mansukh Mandaviya introduced the National Anti-Doping (Amendment) Bill in the Rajya Sabha."),
+    ("On December 23, 2026, Union Minister Mansukh Mandaviya introduced the National Anti-Doping (Amendment) Bill in Parliament.",
+     "Union Minister Mansukh Mandaviya introduced the National Anti-Doping (Amendment) Bill in Parliament."),
+    # The right day, another step, another Bill.
+    ("Union Minister Mansukh Mandaviya introduced the National Anti-Doping (Amendment) Bill on December 21, 2026.", None),
+    ("The Rajya Sabha takes up the National Anti-Doping (Amendment) Bill of Minister Mandaviya on December 23, 2026.", None),
+    ("The Lok Sabha passed the Sports Governance Bill of Minister Mandaviya on December 23, 2026.", None),
+    ("The minister said on December 23, 2026, that he introduced the National Anti-Doping (Amendment) Bill this week.", None),
+])
+def test_a_step_keeps_no_day_of_another_step(text, kept):
+    e = edit(what_happened=text)
+    repairs.undate(e, [dict(REFS[0], **ANTI_DOPING)], PLAN)
+    assert e["what_happened"] == (kept or text)
+
+
 # --- repairs ------------------------------------------------------------------------
 
 
@@ -349,3 +377,151 @@ def test_a_smaller_second_edition_of_the_day():
 
 def test_config_keeps_three_edit_passes():
     assert C.EDIT_ROUNDS == 3
+
+
+# --- the edition of the afternoon of 23 December ------------------------------------
+
+
+def test_a_small_count_is_no_required_detail():
+    # The India-Germany summit was refused twice because the article did not say "two".
+    assert not F.weighty("two") and not F.weighty("Three")
+    assert F.weighty("20 December") and F.weighty("Rs 2 crore") and F.weighty("two years") and F.weighty("24")
+    assert not F.missing(["two"], "The two nations signed eight agreements.")
+    assert F.missing(["two"], "India and Germany signed eight agreements.") == ["two"]
+
+
+@pytest.mark.parametrize("required, blocked", [(["two"], False), (["two", "three"], False), (["Rs 40 crore"], True)])
+def test_only_weighty_details_stop_an_article(required, blocked):
+    _, article, _ = run()
+    refs = [dict(ref, text="\n".join(study.E.strings(edu.english(article)))) for ref in article["evidence_sources"]]
+    plan = dict(required=required, context_source=1, context_detail="sampling", names=[], numbers=[], dates=[],
+                primary_words=400)
+    codes = {code for _, code, _ in study.english_problems(article, refs, study.E.Guard("", ""), plan)}
+    assert ("missing_literals" in codes) is blocked
+
+
+@pytest.mark.parametrize("en, hi, right", [
+    ("Two women aged 50 and 59 are stable.", "50 और 59 वर्ष की दो महिलाएं स्थिर हैं।", True),
+    ("Mandhana, 30, leads the list.", "30 वर्षीय मंधाना सूची में सबसे आगे हैं।", True),
+    ("The patients are between 59 and 80 years old.", "मरीजों की आयु 59 और 80 के बीच है।", True),
+    ("Mandhana, 30, leads the list.", "31 वर्षीय मंधाना सूची में सबसे आगे हैं।", False),
+    ("The fund gives Rs 30 crore.", "कोष 30 वर्ष देता है।", False),
+    ("The treaty of 1,960 pages.", "1,960 वर्ष की संधि।", False),
+])
+def test_an_age_reads_the_same_in_hindi(en, hi, right):
+    assert F.parallel(en, hi) is right
+
+
+UNRELATED = dict(
+    approved=False, context_supported=False, exact_details=True, fact_checks=[True, False, True],
+    problems=["Reference 1 is a judgment of another country."],
+)
+
+
+def test_a_refused_second_source_is_left_out_and_not_the_story(monkeypatch, capsys):
+    from test_acebrain import REVIEW
+
+    g, article, private = single(monkeypatch, edit=[deepcopy(EDIT), deepcopy(ALONE)], review=[UNRELATED, REVIEW])
+    assert article["status"] == "published" and article["source_mode"] == "single_source"
+    assert len(article["evidence_sources"]) == 1 and private["research"] == []
+    assert g.stats["context_dropped"] == g.stats["context_rejected"] == 1
+    second = [c for c in g.ask.call_args_list if c.args[0].startswith((study.EDIT, study.SINGLE_EDIT))][-1].args[1]
+    assert len(second["references"]) == 1 and REF["text"] not in str(second)
+    assert "SECOND SOURCE DROPPED" in capsys.readouterr().out
+
+
+def test_a_weak_report_is_still_held_if_its_second_source_is_refused():
+    g, held, _ = run(edit=[deepcopy(EDIT), deepcopy(EDIT)], review=[UNRELATED, UNRELATED])
+    assert held["status"] == "held" and not g.stats["context_dropped"]
+
+
+def test_a_cited_detail_that_the_background_leaves_out_costs_one_repair(monkeypatch):
+    plain = edit(background=ALONE["background"])
+    g, article, _ = single(monkeypatch, edit=[plain, deepcopy(plain)])
+    assert article["status"] == "published" and 1 in article["fact_source_ids"]
+    assert g.stats["unused_context"] == g.stats["section_repairs"] == 1
+
+
+def test_a_report_of_160_words_carries_an_important_story():
+    row = dict(FULL, _full_report=True, _desk_value=86, category="National", _predicted_category="National")
+    words = "The government named Tarun Chhabra as head of BSNL for three years on Wednesday".split()
+    report = lambda n: " ".join((words * 20)[: n - 1] + ["today."])
+    assert study.reader_score(dict(row), report(159))[0] == 86
+    with pytest.raises(ValueError, match="thin_source"):
+        study.reader_score(dict(row), report(150))
+    assert C.MIN_BODY_WORDS + C.BODY_MARGIN <= 159 * 0.75
+
+
+def test_the_editor_hears_why_its_notes_were_refused(capsys):
+    from acenews import acebrain as A
+
+    gen = A.AceBrain(None, infer=Mock(return_value="nothing useful"), translator=Mock())
+    good = ["Mandhana regained first ODI place", "Opener made 117 against Sri Lanka", "Points tally reached 811 this week"]
+    gen.ask = Mock(side_effect=[
+        dict(notes=["Mandhana scored 212 in Colombo", "The India opener scored 117 runs in the last match", *good[:1]]),
+        dict(notes=good),
+    ])
+    facts = study.notes(gen, REPORT, study.E.Guard(PLAN["title"], REPORT))
+    assert facts["what"] == good and gen.stats["editor_notes"] == 1
+    first, second = (c.args for c in gen.ask.call_args_list)
+    assert len(second[1]["refused"]) == 2
+    assert "Write new ones." in second[0] and "Write new ones." not in first[0]
+    assert "EDITOR NOTES refused" in capsys.readouterr().out
+
+
+def test_notes_that_stay_unusable_end_the_story():
+    from acenews import acebrain as A
+
+    gen = A.AceBrain(None, infer=Mock(return_value="nothing useful"), translator=Mock())
+    gen.ask = Mock(return_value=dict(notes=["Mandhana scored 212 in Colombo"]))
+    with pytest.raises(ValueError, match="invalid_facts"):
+        study.notes(gen, REPORT, study.E.Guard(PLAN["title"], REPORT))
+    assert gen.ask.call_count == 2
+
+
+# --- the auditor gives a verdict on every sentence before it decides ------------------
+
+
+def test_every_sentence_of_an_edition_is_numbered_for_the_auditor():
+    rows = repairs.numbered(edit(brief="The U.S. gave Rs. 5 crore. It asks for no return."))
+    assert [r["n"] for r in rows] == list(range(1, len(rows) + 1))
+    assert [r["sentence"] for r in rows if r["field"] == "brief"] == ["The U.S. gave Rs. 5 crore.", "It asks for no return."]
+    text = " ".join(r["sentence"] for r in rows)
+    for value in (EDIT["title"], *EDIT["paragraphs"], EDIT["background"], EDIT["evidence"][2]["fact"], EDIT["revision"][2]["answer"]):
+        assert value in text
+
+
+def test_the_auditor_decides_after_it_has_looked_at_every_sentence():
+    assert list(study.AUDIT["properties"])[0] == "checks" and list(study.AUDIT["properties"])[-1] == "approved"
+    assert "First fill checks" in study.SINGLE_AUDIT and "First fill checks" in study.AUDITOR
+
+
+def test_a_contradicted_sentence_is_repaired_although_the_edition_was_approved(capsys):
+    from test_acebrain import REVIEW, audit_call
+
+    words = "ten agreements that cover 39 countries"
+    review = dict(REVIEW, checks=[
+        dict(n=1, evidence="six river stations", verdict="supported"),
+        dict(n=2, evidence=words, verdict="contradicted"),
+        dict(n=3, evidence="none", verdict="general"),
+        dict(n=99, evidence="no such sentence", verdict="contradicted"),
+    ])
+    fine = dict(REVIEW, checks=[dict(n=1, evidence="six river stations", verdict="supported")])
+    g, article, _ = run(edit=[deepcopy(EDIT), deepcopy(EDIT)], review=[review, fine])
+    assert article["status"] == "published"
+    asked = audit_call(g.ask)
+    assert asked.args[1]["sentences"] == repairs.numbered(asked.args[1]["edition"])
+    assert asked.kwargs == dict(output=20000, thinking="medium")
+    repair = [c.args[1] for c in g.ask.call_args_list if c.args[0].startswith((study.EDIT, study.SINGLE_EDIT))][-1]
+    second = asked.args[1]["sentences"][1]
+    assert repair["problems"][0] == f'{second["field"]}: "{second["sentence"]}" The report says: "{words}"'
+    # The log of the public repository shows no words of a report.
+    out = capsys.readouterr().out
+    assert "contradicted 1" in out and words not in out
+
+
+def test_an_answer_without_verdicts_still_counts():
+    from test_acebrain import REVIEW
+
+    assert study.contradicted(REVIEW, repairs.numbered(EDIT)) == []
+    assert study.contradicted(dict(checks=["x", dict(verdict="contradicted")]), repairs.numbered(EDIT)) == []

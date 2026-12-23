@@ -129,6 +129,16 @@ def sentences(text):
     return out
 
 
+def numbered(edit):
+    """Every sentence of an edition with a number and its field, for the auditor."""
+    parts = [(k, edit[k]) for k in ("title", "brief", "what_happened", "background")]
+    parts += [("paragraphs", p) for p in edit["paragraphs"]] + [("why_it_matters", edit["why_it_matters"])]
+    rows = [(k, s) for k, text in parts for s in sentences(text)]
+    rows += [("evidence", e["fact"]) for e in edit["evidence"]]
+    rows += [("revision", f"{r['question']} {r['answer']}") for r in edit["revision"]]
+    return [dict(n=n, field=k, sentence=" ".join(s.split())) for n, (k, s) in enumerate(rows, 1)]
+
+
 def _length(parts):
     return len(" ".join(parts).split())
 
@@ -195,10 +205,47 @@ _SPEAKER = re.compile(
     r"(?:added|announced|cautioned|confirmed|estimated|forecast|highlighted|indicated|noted|observed|predicted"
     r"|projected|reported|said|stated|warned)\s+(?:\w+\s+){0,2}on\s+$"
 )
+_MONTH_NAMES = frozenset(m.casefold() for m in _MONTHS.values())
 _NO_NAME = frozenset(
     "central chief commission committee council department experts government he india indian it minister"
     " ministry national officials prime researchers scientists she state they this union".split()
 )
+
+
+# "introduced the Bill in the Rajya Sabha on December 23": a step and its day.
+_STEP = (
+    r"(?P<step>adopted|appointed|approved|commissioned|completed|delivered|elected|enacted|inaugurated|inducted"
+    r"|introduced|launched|notified|passed|presented|ratified|released|signed|tabled)\b"
+)
+_NEW_THOUGHT = r"[,;:]|\b(?:after|although|and|as|because|before|but|for|since|that|though|until|when|where|which|while|who)\b"
+_STEP_BEFORE = re.compile(rf"\b{_STEP}(?:(?!{_NEW_THOUGHT}).)*\son\s+{_WEEKDAY}$", re.I)
+_STEP_AFTER = re.compile(rf",?(?:(?!{_NEW_THOUGHT}|\b{_STEP.replace('?P<step>', '?:')}).){{0,120}}\s{_STEP}", re.I)
+
+
+def _steps(text):
+    """Which step a sentence puts on which day: [("introduced", December 21, 2026)]."""
+    for v in F.spans(text):
+        if isinstance(v.value, F.Date) and v.value.day:
+            head = text[: v.start]
+            m = _STEP_BEFORE.search(head)
+            if not m and re.fullmatch(rf"\s*On\s+{_WEEKDAY}", head):
+                m = _STEP_AFTER.match(text[v.end :])
+            if m:
+                yield m["step"].lower(), v.value
+
+
+def _dated_sentences(refs):
+    """The sentences of the reports, with the date that their "on Monday" stands for."""
+    out = []
+    for ref in refs:
+        for line in F.clean(ref["text"]).split("\n"):
+            for s in sentences(line):
+                for word, day in (ref.get("dates") or {}).items():
+                    s = re.sub(rf"\b{re.escape(word)}\b(?!,?\s+(?:\d|[A-Z][a-z]+\s\d))", day, s)
+                days = [v.value for v in F.spans(s) if isinstance(v.value, F.Date) and v.value.day]
+                if days:
+                    out.append((s, days, list(_steps(s))))
+    return out
 
 
 def _days(refs, title):
@@ -235,8 +282,11 @@ def _speaks_of(text, who):
 def misdated(edit, refs, plan):
     """Days that no report connects with what the sentence says. The day a report came out
     is not the day of the event. "The RBI warned on December 22" took the day of another
-    body: the UN agency spoke then, the RBI weeks before."""
-    days = _days([refs[i] for i in sorted({0, plan["context_source"]})], plan.get("title", ""))
+    body: the UN agency spoke then, the RBI weeks before. And "introduced the Bill on
+    December 23" took the day of the debate, two days after the introduction."""
+    used = [refs[i] for i in sorted({0, plan["context_source"]})]
+    days = _days(used, plan.get("title", ""))
+    reported = _dated_sentences(used)
     for field, obj, k, _ in fields(edit, refs, plan):
         text = F.clean(obj[k])
         for v in F.spans(text):
@@ -244,8 +294,33 @@ def misdated(edit, refs, plan):
                 continue
             found = [s for dates_, s in days if any(F.same(d, v.value) for d in dates_)]
             speaker = _SPEAKER.search(text[: v.start])
-            if not found or speaker and not any(_speaks_of(s, speaker["who"]) for s in found):
+            sentence = F.sentence(text, v)
+            if (
+                not found
+                or speaker
+                and not any(_speaks_of(s, speaker["who"]) for s in found)
+                or any(
+                    F.same(day, v.value) and _on_another_day(step, day, sentence, reported)
+                    for step, day in _steps(sentence)
+                )
+            ):
                 yield field, obj, k, v
+
+
+def _on_another_day(step, day, sentence, reported):
+    """True if the reports put this step on another day, and nothing of the kind on this one."""
+    if any(step[:6] in s.casefold() and any(F.same(d, day) for d in days) for s, days, _ in reported):
+        return False
+    return any(
+        same == step and not F.same(other, day) and _shared_names(sentence, s)
+        for s, _, steps in reported
+        for same, other in steps
+    )
+
+
+def _shared_names(a, b):
+    names = lambda text: {w.casefold() for w in re.findall(r"\b[A-Z][\w-]{3,}", text)} - _NO_NAME - _MONTH_NAMES
+    return names(a) & names(b)
 
 
 def side_by_side(edit, refs, plan, most=10):

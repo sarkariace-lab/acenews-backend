@@ -59,8 +59,9 @@ EDIT_ROUNDS = max(1, min(3, setting("edit_rounds", 3)))
 TITLE = min(90, setting("title_length", 90))
 CARD = min(70, setting("card_length", 70))
 MIN_BODY_WORDS = max(90, setting("min_body_words", 90))
-# Minimum spare room between MIN_BODY_WORDS and the 75%-of-source body cap.
-BODY_MARGIN = max(0, setting("body_margin", 40))
+# Minimum spare room between MIN_BODY_WORDS and the 75%-of-source body cap. With 40 a
+# report needed 174 words, and all three open ones on the new head of BSNL had 158 to 163.
+BODY_MARGIN = max(0, setting("body_margin", 25))
 # The fewest words with which a short report can be the second source of another one.
 SHORT_REPORT = max(35, setting("short_report", 60))
 SUBSCRIPTION_STREAK = max(1, setting("subscription_streak", 3))

@@ -25,6 +25,7 @@ def gemini(monkeypatch):
     monkeypatch.setattr(news, "GEMINI_CIRCUIT_STATE", {})
     monkeypatch.setattr(news, "_last_reviewer", None)
     monkeypatch.setattr(news, "_busy_seconds", 0)
+    monkeypatch.setattr(news, "_patient_seconds", 0)
     waits = []
     monkeypatch.setattr(budget, "wait", waits.append)
 
@@ -130,6 +131,22 @@ def test_busy_judge_of_the_exam_desk_gets_more_time(gemini, monkeypatch):
     waits.clear()
     assert news.request_gemini_with_fallback({}) == (OK, "second")
     assert asked == [judge] * 3 + ["second"] and sum(waits) < 5
+
+
+def test_the_exam_desk_stops_waiting_for_busy_models(gemini, monkeypatch):
+    answer, waits = gemini
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["small"])
+    monkeypatch.setattr(news, "GEMINI_PATIENT_LIMIT", 100)
+    monkeypatch.setattr(news, "get_enabled_gemini_models", lambda: [*news.GEMINI_SCARCE_MODELS, "small"])
+    asked = answer(lambda model, n: reply(200 if model == "small" else 503))
+    with news.prefer_gemini_models(*news.GEMINI_SCARCE_MODELS):
+        assert news.request_gemini_with_fallback({}) == (OK, "small")
+        # 56 seconds for the first model, 44 for the second one. The third gets one try.
+        assert waits == [8, 16, 32, 8, 16] and sum(waits) < 100
+        assert [asked.count(m) for m in news.GEMINI_SCARCE_MODELS] == [4, 3, 1]
+        asked.clear(), waits.clear()
+        assert news.request_gemini_with_fallback({}) == (OK, "small")
+        assert asked == [*news.GEMINI_SCARCE_MODELS, "small"] and not waits
 
 
 def test_preferred_models_of_an_outer_block_come_back(gemini):

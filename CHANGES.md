@@ -64,10 +64,24 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - "The report does not state that ..." is no answer for a student. The editor gets one chance to write it anew, as for other talk about sources.
 - Hindi: millets are "श्री अन्न". "बाजरा" is pearl millet only.
 
+## Big stories that small things cost, and English in the Hindi (23 December, afternoon)
+
+- The run of the afternoon reached its 25 articles, but seven stories with an exam value above 80 fell on the way. Each reason is now gone or costs one repair instead of the story:
+  - "two" as a word in a report was a missing figure for the India-Germany summit. A bare small count may now be missing or written as a digit.
+  - "Mandhana, 30," and "30 वर्षीय" are the same age. The value check saw a number without its unit.
+  - A detail of the second source that is cited but not explained costs one repair, never the article.
+  - If the auditor refuses the second source as context, the article is written again from the main report alone. The log says SECOND SOURCE DROPPED.
+  - Notes of the editor that are refused are asked for a second time, with the reasons. The log says EDITOR NOTES refused.
+  - The shortest report has 154 words instead of 174 (body_margin 25). The three open reports on the new head of BSNL had 158 to 163.
+- The exam desk waited 20 minutes for three overloaded models. All waiting of this kind together may now take 8 minutes, after that the next model is asked.
+- The auditor writes a verdict on every sentence, with the words of the report that settle it, before it decides. It had approved "39 trade agreements" from a report on ten agreements with 39 countries, because it had to answer "approved" first. Tried on real articles with their reports and on five with one fact turned round: it finds the 39 agreements in all four places, a Security Council that "appoints" instead of recommending, and a wrong city, and it approves the right articles as before. One reversed statement of a politician still gets through. An edition with a contradicted sentence never passes, and the editor gets the sentence beside the words of the report.
+- "Introduced the Bill on December 23" had the day of the debate, the Bill had come two days earlier. A step such as introduced, passed or signed keeps no day if the reports put the same step on another day. In 48 live articles this finds that Bill only. The log says DROPPED DATE.
+- 21 of 53 articles had English in their Hindi: "Rs 24.77 lakh crore", "September 30, 2026", "Ministry of Commerce and Industry". The quiz writer had even been told that names may stay in Latin letters. acenews/hindi.py now writes amounts, dates and units in Hindi and takes the names of ministries and institutions from acenews/config/hindi_names.json. The ministries are those of the Hindi text of the Allocation of Business Rules. Other names of two or more words go through the local translator, and an answer with other figures or English left in it is not used. Acronyms, single names such as SpaceX and a name in brackets stay.
+
 ## Corrections of published articles (23 December)
 
 - Five of the 28 articles had facts or answers that were wrong when they went live. acenews/config/corrections/2026-12-23.json holds the exact old and new wording of each, the reason and the pages it was checked against. acenews/corrections.py replaces the wording in every copy, renews the hashes, runs the checks of a new article and writes the article and its questions in one transaction. A withdrawn, blocked or meanwhile changed article is left alone, and a second run changes nothing.
-- Start the workflow "AceNews corrections" by hand. Without apply it only lists what would change. For a new correction add a file to that folder; to undo one, add a file with old and new exchanged.
+- Start the workflow "AceNews corrections" by hand. Without apply it only lists what would change. For a new correction add a file to that folder; to undo one, add a file with old and new exchanged. Pairs under "hi" change the Hindi side only.
 - A month at the end of a statement no longer takes the number of the next one. "... in March." followed by "2." was read as March 2, which the Hindi does not have, so a right question was thrown away.
 
 ## Old articles out of the app (23 December)

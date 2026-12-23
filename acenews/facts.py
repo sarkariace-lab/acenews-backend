@@ -673,6 +673,19 @@ def counted(text, s):
     return things
 
 
+def _age(a, b):
+    """True for 30 and 30 years. "Mandhana, 30," and "women aged 50 and 59" are
+    "30 वर्षीय" and "50 और 59 वर्ष की" in Hindi, which cannot leave out the word."""
+    return (
+        isinstance(a, Quantity)
+        and isinstance(b, Quantity)
+        and a.value == b.value
+        and 0 < a.value <= 120
+        and {a.unit, b.unit} == {"", "year"}
+        and not (a.currency or b.currency)
+    )
+
+
 def differences(en, hi):
     """The values Hindi lost and the values it added, both as printed.
 
@@ -686,7 +699,9 @@ def differences(en, hi):
     remaining = list(found)
     lost = []
     for item in sorted(spans(en), key=lambda s: len(s.raw), reverse=True):
-        match = next((s for s in remaining if same(item.value, s.value, False)), None)
+        match = next((s for s in remaining if same(item.value, s.value, False)), None) or next(
+            (s for s in remaining if _age(item.value, s.value)), None
+        )
         if match is not None:
             remaining.remove(match)
         elif not (
@@ -933,10 +948,17 @@ def freeze(title, source):
     )
 
 
+def weighty(raw):
+    """False for a bare count such as two in "the two countries". Leaving it out is no fault."""
+    return not all(_small(s.value) for s in spans(raw))
+
+
 def missing(required, article):
     absent = []
     for raw in required:
         targets = spans(raw)
+        if targets and not weighty(raw) and all(_mentions(int(s.value.value), article) for s in targets):
+            continue
         matches = [
             [s for s in spans(article) if same(item.value, s.value)] for item in targets
         ]

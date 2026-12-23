@@ -6,7 +6,7 @@ import hashlib
 import re
 from itertools import permutations
 
-from . import facts as F
+from . import facts as F, hindi
 
 HEAD = dict(
     en="Consider the following statements:",
@@ -274,13 +274,18 @@ def hindi_wording(text, en=""):
     return text.replace("उच्च आयुक्त", "उच्चायुक्त")
 
 
+def each_hindi(q, change):
+    hi = q["localizations"]["hi"]
+    hi["question"], hi["explanation"] = change(hi["question"]), change(hi["explanation"])
+    hi["options"] = [change(option) for option in hi["options"]]
+
+
 def tidy(q):
     """The explanations as a student should read them, the same in both languages."""
     en, hi = q["localizations"]["en"], q["localizations"]["hi"]
     en["explanation"], hi["explanation"] = plain(en["explanation"]), plain(hi["explanation"], "hi")
     said = " ".join([en["question"], en["explanation"], *en["options"]])
-    hi["question"], hi["explanation"] = hindi_wording(hi["question"], said), hindi_wording(hi["explanation"], said)
-    hi["options"] = [hindi_wording(option, said) for option in hi["options"]]
+    each_hindi(q, lambda text: hindi.clean(hindi_wording(text, said)))
     if re.fullmatch(r"Both statements are correct\.?", en["explanation"]):
         hi["explanation"] = "दोनों कथन सही हैं।"
 

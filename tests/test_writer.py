@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import education as edu
-from acenews import editor as E, study
+from acenews import editor as E, hindi, study
 
 SOURCE = (
     "The Union Cabinet approved a national mission on critical minerals with an outlay of "
@@ -115,8 +115,11 @@ def test_english_words_left_in_the_hindi_get_one_more_try():
     gen = Desk({}, english, HI)
     assert study.translate(gen, EN, ["Asha Menon"]) == HI
     assert gen.asked[1][1]["problems"] == {"key_facts": "Write Asha Menon in Devanagari as Hindi newspapers do."}
+    # If it stays, the local translator writes the name.
+    gen, unsure = Desk({"Asha Menon": "आशा मेनन"}, english, english), []
+    assert study.translate(gen, EN, ["Asha Menon"], unsure) == HI and unsure == []
     # Readable all the same, so it does not end the article or need the audit.
-    gen, unsure = Desk({}, english, english), []
+    gen, unsure = Desk({"Asha Menon": "Asha मेनन and Co"}, english, english), []
     assert study.translate(gen, EN, ["Asha Menon"], unsure) == english and unsure == []
 
 
@@ -129,11 +132,11 @@ def test_english_words_left_in_the_hindi_get_one_more_try():
         ("EW Systems की खरीद", "EW Systems"),
         ("रक्षा मंत्रालय ने BEL के साथ ₹440 करोड़ का अनुबंध किया।", ""),
         ("75 MSME और RBI, SEBI ने भाग लिया।", ""),
-        ("March में 79 नतीजे मिले।", ""),
+        ("March में 79 नतीजे मिले।", "March"),
     ],
 )
 def test_english_words_are_found_but_acronyms_may_stay(hi, left):
-    assert study.english_words(hi) == left
+    assert hindi.english_words(hi) == left
 
 
 def test_changed_figure_never_passes_however_often_it_is_repeated():
