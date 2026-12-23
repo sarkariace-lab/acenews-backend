@@ -77,6 +77,29 @@ def test_daily_quota_disables_the_model_without_retries(gemini, capsys):
     assert not news.gemini_available() and not waits
 
 
+def test_a_used_up_model_is_asked_again_after_a_rest(gemini, monkeypatch, capsys):
+    """Google said "in 17 hours", and 43 minutes later the model answered 14 requests in a row."""
+    answer, waits = gemini
+    clock = [5000.0]
+    monkeypatch.setattr(news, "time", Mock(monotonic=lambda: clock[0]))
+    day = "GenerateRequestsPerDayPerProjectPerModel-FreeTier"
+    used_up = {"first"}
+    asked = answer(lambda model, n: reply(429, day) if model in used_up else reply(200))
+    ask = lambda: news.request_gemini_with_fallback({})[1]
+    assert ask() == ask() == "second" and asked == ["first", "second", "second"]
+    assert "asked again in 20 minutes" in capsys.readouterr().out
+    # Still nothing: that costs one short question, then it rests again.
+    news._last_reviewer = None
+    clock[0] += news.GEMINI_USED_UP_REST + 1
+    assert ask() == ask() == "second" and asked.count("first") == 2 and not waits
+    used_up.clear()
+    news._last_reviewer = None
+    assert ask() == "second" and asked.count("first") == 2
+    news._last_reviewer = None
+    clock[0] += news.GEMINI_USED_UP_REST + 1
+    assert ask() == ask() == "first"
+
+
 def test_the_model_that_wrote_a_quiz_does_not_review_it(gemini, monkeypatch):
     """On 23 December one model wrote and reviewed all 25 quizzes of the day."""
     from acenews import acebrain

@@ -1,5 +1,6 @@
 """What the auditor refuses is corrected instead of the story being lost."""
 
+from collections import Counter
 from copy import deepcopy
 from unittest.mock import Mock
 
@@ -151,6 +152,20 @@ def test_an_approved_edition_is_not_lost_over_a_sentence_that_goes_beyond_the_re
 def test_an_edition_that_cannot_be_corrected_is_written_anew():
     g, article, _ = run(edit=[deepcopy(EDIT), deepcopy(EDIT)], review=[refusing(EVENT), REVIEW], mended=[[]])
     assert article["status"] == "published" and len(asked(g, (study.EDIT, study.SINGLE_EDIT))) == 2
+
+
+def test_only_the_wrong_hindi_of_a_corrected_edition_is_asked_for():
+    """The other fields have passed. A new text for all of them costs time and may be wrong elsewhere."""
+    _, article, _ = run()
+    en = study.edu.english(article)
+    hi = {key: article["localizations"]["hi"][key] for key in en}
+    key = max((k for k in hi if isinstance(hi[k], str) and k not in ("title", "content")), key=lambda k: len(hi[k]))
+    gen = Mock(stats=Counter(), remaining=20, expired=lambda: False)
+    gen.ask = Mock(return_value={key: hi[key]})
+    assert study.translate(gen, en, draft={**hi, key: None}, changed=[key]) == hi
+    [question] = gen.ask.call_args_list
+    assert question.args[1]["return_only"] == [key] == list(question.args[1]["english"]) == list(question.args[1]["problems"])
+    assert not gen.translator.translate.called
 
 
 def test_a_corrected_edition_must_pass_our_own_checks_too():

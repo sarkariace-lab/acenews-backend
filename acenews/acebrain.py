@@ -44,7 +44,7 @@ def note_fault(note, evidence, guard):
         return "needs 5 to 10 words"
     if not E.safe(note):
         return "is no plain statement"
-    if not guard.ok(note):
+    if guard and not guard.ok(note):
         return "repeats the wording of the report"
     if E.F.unsupported(note, evidence):
         return "has a number or date that the report does not give"

@@ -74,6 +74,42 @@ def test_the_last_model_of_the_day_is_asked_with_patience(models):
     assert news.gemini_available() and not news.small_model_left()
 
 
+def test_a_small_model_that_has_requests_again_takes_over_from_a_busy_reserve(models, monkeypatch):
+    answer, waits = models
+    clock = [5000.0]
+    for module in (news, reserve):
+        monkeypatch.setattr(module, "time", Mock(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(budget, "wait", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(news, "GEMINI_USED_UP_REST", 60)
+    asked = answer(lambda model, n: reply(200) if model == "second" and clock[0] > 5060 else reply(503) if model == "gemma" else reply(429, DAY))
+    assert news.request_gemini_with_fallback({}) == (OK, "second")
+    # Nobody bothers the used-up models before their rest is over.
+    assert asked[:3] == ["first", "second", "gemma"] and asked[-2:] == ["first", "second"] and set(asked[2:-2]) == {"gemma"}
+    assert clock[0] < 5100 and news.small_model_left()
+
+
+BOTH = dict(generationConfig=dict(responseSchema=dict(properties=dict(primary_ids={}, acts={}))))
+
+
+def test_the_reserve_is_spared_the_plan_together_with_the_sheet(models):
+    """Ten tries got no answer. The caller then asks for the two parts one after the other."""
+    answer, waits = models
+    asked = answer(lambda model, n: reply(200) if model == "gemma" else reply(429, DAY))
+    assert news.request_gemini_with_fallback(BOTH) == (None, None) and "gemma" not in asked and not waits
+    assert news.request_gemini_with_fallback({}) == (OK, "gemma")
+
+
+def test_nobody_waits_long_for_what_can_be_asked_in_two_parts(models):
+    answer, waits = models
+    asked = answer(lambda model, n: reply(200) if model == "gemma" else reply(503))
+    assert news.request_gemini_with_fallback(BOTH) == (None, None) and "gemma" not in asked
+    assert [w for w in waits if w >= 20] == [news.GEMINI_BUSY_PAUSES[0]]
+    # A small model that is back after the first wait still answers both.
+    news.GEMINI_CIRCUIT_STATE.clear()
+    asked = answer(lambda model, n: reply(503 if n <= 6 else 200))
+    assert news.request_gemini_with_fallback(BOTH)[0] == OK
+
+
 def test_nobody_waits_for_a_large_model_once_the_small_ones_are_used_up(models, monkeypatch):
     """A large model has 20 requests a day and may stay busy for hours."""
     answer, waits = models

@@ -11,7 +11,7 @@ import re
 from rapidfuzz.fuzz import partial_ratio
 
 import education as edu
-from . import dates, facts as F
+from . import dates, editor as E, facts as F
 
 SHEET = """You keep the data for a news desk that writes for Indian exam aspirants. An editor will write an article from the
 references and must never give a number, day, act or opinion to the wrong owner. Read the references alone and write the data
@@ -177,9 +177,15 @@ def make(gen, refs, told=None):
     return found
 
 
-def notes(data_sheet):
+def notes(data_sheet, limit=12):
     """The sheet as short notes, one a line."""
     rows = [f"{r['who']} {r['did']}" for r in data_sheet["acts"]]
     rows += [f"{r['who']}: {r['said']}" for r in data_sheet["views"]]
     rows += [f"{r['value']}: {r['meaning']}" for r in data_sheet["data"]]
-    return "\n".join("- " + " ".join(row.split()[:12]).rstrip(",;:. ") for row in rows)
+    short = []
+    for row in map(str.split, rows):
+        # "1991-2020" is one word here and two for the check of the notes.
+        while len(E.words(" ".join(row))) > limit:
+            row.pop()
+        short.append("- " + " ".join(row).rstrip(",;:. "))
+    return "\n".join(short)

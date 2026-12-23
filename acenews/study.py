@@ -1276,7 +1276,9 @@ def translate(gen, en, locked=(), unsure=None, draft=None, changed=()):
     if not corrections:
         unsure.extend(dict.fromkeys(doubtful))
         return draft
-    corrections = {}
+    if not given:
+        # One hand writes the whole Hindi edition if the local model got a part of it wrong.
+        corrections = {}
     for attempt in range(C.ATTEMPTS + 1):
         if gen.expired() or gen.remaining < 2:
             break
@@ -1498,7 +1500,9 @@ def desk_notes(gen, sheet, text, guard):
     The small local model needs two minutes for notes and a draft and sees the first 4,200 letters."""
     gen.read(text, guard)
     try:
-        found = parse_notes(datadesk.notes(sheet), gen.evidence, guard) if sheet else None
+        # Nobody reads these notes but the editor, who has the report itself. The wording is
+        # checked in the finished article. Here that check cost most rows of a short report.
+        found = parse_notes(datadesk.notes(sheet), gen.evidence, None) if sheet else None
     except ValueError:
         found = None
     gen.stats["desk_outlines"] += bool(found)

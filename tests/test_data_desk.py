@@ -142,6 +142,28 @@ def test_the_editor_starts_from_the_sheet_and_the_small_model_rests():
     assert g.stats["desk_outlines"] == g.stats["data_sheets"] == 1 and not g.stats["qwen_drafts"]
 
 
+def test_the_notes_of_the_sheet_may_keep_the_words_of_the_report(monkeypatch):
+    """A short report left fewer than three notes, and the small model took a minute more for its own.
+    Only the editor reads these notes. The finished article is still checked for copied wording."""
+    seen = []
+    parse = study.parse_notes
+    monkeypatch.setattr(study, "parse_notes", lambda *a: seen.append(a[2]) or parse(*a))
+    copied = told()
+    sentences = [s.split() for s in SOURCE.replace("\n", " ").split(". ") if len(s.split()) >= 8]
+    for row, words in zip(copied["acts"], sentences):
+        row.update(who=words[0], did=" ".join(words[1:8]))
+    g, article, private = run(sheet=copied)
+    assert article["status"] == "published" and not g.infer.called and seen == [None]
+    assert " ".join(sentences[0][:8]) in private["facts"]["what"]
+
+
+def test_a_note_is_cut_to_the_length_that_its_check_allows():
+    base = "The period 1991-2020 is the base for all of the temperature measurements in this report"
+    rows = made(value(quote=base, value="1991-2020", meaning="period used as the base for all of the temperature measurements in this report"), refs=(dict(REPORT, text=base),))
+    [note] = [n for n in datadesk.notes(rows).splitlines() if "1991" in n]
+    assert len(study.E.words(note)) == 12 and note.startswith("- 1991-2020: period used")
+
+
 def test_without_a_useful_sheet_the_small_model_drafts_as_before():
     for sheet in (None, told(["These words stand in no report of the day"] * 4)):
         g, article, _ = run(sheet=sheet)

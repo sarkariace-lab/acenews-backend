@@ -63,13 +63,22 @@ def room(tokens, now):
     return wait
 
 
-def request(payload, last=False, alone=False):
+def too_much(payload):
+    """The source plan together with the data sheet got no answer in ten tries. Each alone took one or two."""
+    fields = ((payload.get("generationConfig") or {}).get("responseSchema") or {}).get("properties") or {}
+    return "primary_ids" in fields and "acts" in fields
+
+
+def request(payload, last=False, alone=False, others=None):
     """The answer and the model, or (None, None). The article does not pay for the time it takes.
-    last: without an answer the story is lost. alone: the small models are used up for today."""
+    last: without an answer the story is lost. alone: the small models are used up for today.
+    others: asks a small model that may have requests again."""
     global _rest_until
-    payload = adapted(payload)
+    if not available() or too_much(payload):
+        return None, None
+    original, payload = payload, adapted(payload)
     tokens = size(payload)
-    if not available() or tokens > MINUTE or not last and time.monotonic() < _rest_until:
+    if tokens > MINUTE or not last and time.monotonic() < _rest_until:
         return None, None
     end = time.monotonic() + (ALONE_TRIES if alone else ALL_TRIES)
     with budget.off_the_clock():
@@ -77,6 +86,10 @@ def request(payload, last=False, alone=False):
             if time.monotonic() >= end:
                 break
             budget.wait(max(pause, room(tokens, time.monotonic())))
+            if alone and others:
+                answer, model = others(original)
+                if answer:
+                    return answer, model
             began = time.monotonic()
             status, answer = ask(payload)
             if status != 503:
