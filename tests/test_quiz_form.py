@@ -254,6 +254,16 @@ def test_none_of_the_above_stays_last():
     ("hi", "कथन 1 पाठ के अनुसार सही है। कथन 2 गलत है क्योंकि पाठ में कहा गया है कि प्रतिनिधित्व असमान है।",
      "कथन 1 सही है। कथन 2 गलत है क्योंकि प्रतिनिधित्व असमान है।"),
     ("hi", "दिए गए पाठ के आधार पर दोनों कथन सही हैं।", "दोनों कथन सही हैं।"),
+    ("en", "The text explicitly identifies the Ministry of Commerce and Industry as the nodal ministry for trade.",
+     "The Ministry of Commerce and Industry is the nodal ministry for trade."),
+    ("hi", "पाठ स्पष्ट रूप से गृह मंत्रालय को वीजा नीतियों के लिए जिम्मेदार नोडल प्राधिकरण के रूप में पहचानता है।",
+     "गृह मंत्रालय वीजा नीतियों के लिए जिम्मेदार नोडल प्राधिकरण है।"),
+    ("en", "Statement 2 is incorrect because the text suggests current caps are not the primary barrier.",
+     "Statement 2 is incorrect because current caps are not the primary barrier."),
+    # No clause follows: without its verb the sentence would be broken.
+    ("en", "Statement 2 is incorrect because the text states a different year.",
+     "Statement 2 is incorrect because the text states a different year."),
+    ("hi", "पाठ में बताए अनुसार राष्ट्रपति ने दो न्यायाधीशों की नियुक्ति की।", "राष्ट्रपति ने दो न्यायाधीशों की नियुक्ति की।"),
 ])
 def test_an_explanation_states_the_fact_itself(lang, text, plain):
     assert mcq.plain(text, lang) == plain

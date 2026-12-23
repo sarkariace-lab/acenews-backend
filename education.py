@@ -77,6 +77,9 @@ def compose_localized_content(fields, hindi=False):
 def protected_acronyms(en):
     # Editorial labels are translated; institution acronyms within prose are retained.
     prose = '\n'.join(line for line in en.splitlines() if line.strip() not in HEADINGS)
+    prose = re.sub(r'(?<=\d)\s?[AP]M\b', '', F.clean(prose))  # सुबह 11:00 बजे
+    # USD 5 billion and 300 MW are compared as quantities: 5 बिलियन डॉलर, 300 मेगावाट.
+    for span in reversed(F.spans(prose)): prose = prose[:span.start] + ' ' + prose[span.end:]
     return set(re.findall(r'\b[A-Z]{2,}\b', prose)) - {'NOT','TRUE','FALSE','AND','THE','ONLY','EXCEPT','OR','IT'}
 
 _HI_LETTERS = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (
@@ -84,7 +87,8 @@ _HI_LETTERS = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (
     'एन', 'ओ', 'पी', 'क्यू', 'आर', 'एस', 'टी', 'यू', 'वी', 'डब्ल्यू', 'एक्स', 'वाई', 'ज़ेड')))
 
 def acronym_in(acronym, hi):
-    """An acronym may stay in Latin script, be read as a word (नासा) or spelled out (बीबीसी)."""
+    """An acronym may stay in Latin script, be read as a word (नासा), spelled out (बीबीसी)
+    or replaced by the name it stands for (UN: संयुक्त राष्ट्र)."""
     if re.search(r'\b' + re.escape(acronym) + r'\b', hi):
         return True
     spelled = '[\\s.-]?'.join(_HI_LETTERS[c] for c in acronym if c in _HI_LETTERS)

@@ -244,6 +244,18 @@ _SPOKEN_OF = (
     (re.compile(rf"{_START}{_TEXT} {_SAYS}(\w)", re.I), lambda m: m[1].upper()),
     (re.compile(rf"{_START}{_AS_PER} {_TEXT}, ?(\w)", re.I), lambda m: m[1].upper()),
     (re.compile(rf",? {_AS_PER} {_TEXT}(?=[.,;])", re.I), ""),
+    # Without "that" only before a clause: "because the text suggests current caps are not the barrier".
+    (
+        re.compile(
+            rf"\b(because|as|since) {_TEXT} (?:says|states|suggests|indicates|notes)"
+            r" (?=[^.;]*\b(?:is|are|was|were|has|have|had|will|can|cannot|does|did)\b)", re.I,
+        ),
+        r"\1 ",
+    ),
+    (
+        re.compile(rf"{_START}{_TEXT} (?:(?:explicitly|clearly|specifically) )?identifies (?!both\b)(\w)([^.]*?) as ([^.]*\.)", re.I),
+        lambda m: f"{m[1].upper()}{m[2]} is {m[3]}",
+    ),
 )
 _HI_TEXT = r"(?:(?:दिए गए|प्रदान किए गए|उपरोक्त|इस) )?(?:पाठ|लेख)"
 _HI_SPOKEN_OF = (
@@ -255,6 +267,11 @@ _HI_SPOKEN_OF = (
         "",
     ),
     (re.compile(rf"{_HI_TEXT} के (?:अनुसार|आधार पर),? "), ""),
+    (re.compile(rf"{_HI_TEXT} में (?:बताए|दिए|कहे)(?: गए)? अनुसार,? "), ""),
+    (
+        re.compile(rf"{_HI_TEXT} (?:(?:स्पष्ट रूप से|साफ तौर पर) )?([^।]+?) को ([^।]+) के रूप में (?:पहचानता|बताता) है।"),
+        r"\1 \2 है।",
+    ),
 )
 
 
