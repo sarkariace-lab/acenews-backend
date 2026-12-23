@@ -287,6 +287,39 @@ def undate(edit, refs, plan):
             print("DROPPED DATE", field, v.raw)
 
 
+_PASSED = r"(?:adopt|approv|clear|enact|pass|return)(?:e[ds]|s)\b"
+# "Once Parliament passes the Bill" speaks of a day to come.
+_OPEN = re.compile(r"\b(?:awaits?|before|if|must|needs?|once|should|to be|unless|until|when|will|would|yet)\b", re.I)
+
+
+def _passed_by(body):
+    """A pattern for "body on Tuesday passed" and "passed the Bill by voice vote in body"."""
+    word = r"[^\S\n]+[\w'’(),-]+"
+    return re.compile(
+        rf"(?P<first>\b{_PASSED}(?:{word}){{0,8}}?[^\S\n]+(?:by|in)[^\S\n]+)(?:the[^\S\n]+)?{body}\b"
+        rf"|\b(?:the[^\S\n]+)?{body}\b(?!['’])(?=(?:{word}){{0,5}}?[^\S\n]+{_PASSED})",
+        re.I,
+    )
+
+
+def right_house(edit, refs, plan):
+    """"Parliament approves" is wrong as long as the reports know of one House only. Which
+    House has passed a Bill is a question of its own in an exam."""
+    given = "\n".join([plan.get("title", ""), *cited(refs)])
+    houses = [h for h in ("Lok Sabha", "Rajya Sabha") if _passed_by(h).search(given)]
+    if len(houses) != 1 or _passed_by("(?:Parliament|both Houses)").search(given):
+        return
+    for field in ("title", "story_title", "brief", "what_happened"):
+        for sentence in sentences(edit.get(field) or ""):
+            if houses[0] in sentence or _OPEN.search(sentence):
+                continue
+            new = _passed_by("Parliament").sub(lambda m: (m["first"] or "") + "the " + houses[0], sentence, count=1)
+            if new != sentence:
+                new = new[4:] if new.startswith("the ") and "title" in field else new[0].upper() + new[1:]
+                edit[field] = edit[field].replace(sentence, new)
+                print("RIGHT HOUSE", field, houses[0])
+
+
 def _gives(detail, text):
     return F.contains(detail, text) or F.named(detail, text)
 

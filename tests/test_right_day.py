@@ -1,4 +1,4 @@
-"""Days, counts and studies that an article may not add to its reports (23 December 2026)."""
+"""Days, counts, studies and Houses that an article may not add to its reports (23 December 2026)."""
 
 from copy import deepcopy
 from datetime import date, datetime
@@ -132,6 +132,39 @@ def test_two_named_groups_are_not_all_groups():
     edit = dict(deepcopy(EDIT), exam_relevance=text)
     repairs.drop_inventions(edit, refs(POLICY + " The policy has 2 groups."), dict(title="", context_source=0))
     assert edit["exam_relevance"] == text
+
+
+# --- one House or Parliament --------------------------------------------------------
+
+
+@pytest.mark.parametrize("report, title, right", [
+    ("Meanwhile, Lok Sabha approved more money for solar power.", "Parliament Approves More Money for Solar Power",
+     "Lok Sabha Approves More Money for Solar Power"),
+    ("The Bill was passed by voice vote in the Rajya Sabha.", "Delhi Bill Passed by Parliament",
+     "Delhi Bill Passed by the Rajya Sabha"),
+    # Both Houses, or the report itself says Parliament.
+    ("The Rajya Sabha passed the Bill. The Lok Sabha had cleared it on Monday.", "Parliament Passes Sports Bill", None),
+    ("Parliament on Tuesday passed the Bill after the Rajya Sabha approved it.", "Parliament Passes Sports Bill", None),
+    ("The minister spoke in the Lok Sabha.", "Parliament Passes Sports Bill", None),
+])
+def test_one_house_is_not_parliament(report, title, right):
+    edit = dict(deepcopy(EDIT), title=title)
+    repairs.right_house(edit, refs(report), dict(title="", context_source=0))
+    assert edit["title"] == (right or title)
+
+
+@pytest.mark.parametrize("text, right", [
+    ("Parliament has approved more money for solar power. It goes to roofs.",
+     "The Lok Sabha has approved more money for solar power. It goes to roofs."),
+    ("The minister said that Parliament approved the money on Tuesday.",
+     "The minister said that the Lok Sabha approved the money on Tuesday."),
+    ("The money flows once Parliament approves the demand.", None),
+    ("Parliament's committee approved the report.", None),
+])
+def test_a_sentence_names_the_house(text, right):
+    edit = dict(deepcopy(EDIT), what_happened=text)
+    repairs.right_house(edit, refs("Lok Sabha approved the money."), dict(title="", context_source=0))
+    assert edit["what_happened"] == (right or text)
 
 
 # --- research papers ----------------------------------------------------------------

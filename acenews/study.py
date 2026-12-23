@@ -767,6 +767,7 @@ def edit_article(
         # Leave a big cut to the editor first.
         repairs.fit_body(edit, refs, plan, 1.0 if attempt else 0.25)
         choose_headlines(edit, alternatives, guard, row["title"] + "\n" + refs[0]["text"])
+        repairs.right_house(edit, refs, plan)
         row["_last_edit"] = edit
         article = build(row, edit, refs, score, topic)
         faults = list(english_problems(article, refs, guard, plan))
