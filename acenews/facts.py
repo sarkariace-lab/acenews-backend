@@ -131,13 +131,16 @@ MONTHS = {
     if i
 }
 MONTHS.update(sept=9, फ़रवरी=2, सितम्बर=9, नवम्बर=11, दिसम्बर=12)
-MONTH = rf"(?:{choices(MONTHS)})\.?"
+# Only a short month has a point of its own, as in "Dec. 22". "... in March." ends a sentence,
+# and so does a new line: the number after it belongs to the next statement of a question.
+MONTH = rf"(?:(?:{choices([m for m in (*calendar.month_abbr[1:], 'Sept') if m != 'May'])})\.|{choices(MONTHS)})"
+_GAP = r"[^\S\n]+"
 DAY = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
 YEAR = r"(?:1[89]|20|21)\d{2}"
 # Indian offices also write 31.03.2026 for 31 March 2026.
 NUMERIC = rf"(?:0?[1-9]|[12]\d|3[01])(?P<mark>[./-])(?:0?[1-9]|1[0-2])(?P=mark){YEAR}"
 DATE = re.compile(
-    rf"(?<![\w.])(?:\d{{4}}-\d\d-\d\d|{NUMERIC}|(?:{DAY}(?:\s+of)?\s+{MONTH}|{MONTH}\s+{DAY})(?:,?\s+{YEAR})?|{MONTH}\s+{YEAR})(?!\w)",
+    rf"(?<![\w.])(?:\d{{4}}-\d\d-\d\d|{NUMERIC}|(?:{DAY}(?:{_GAP}of)?{_GAP}{MONTH}|{MONTH}{_GAP}{DAY})(?:,?{_GAP}{YEAR})?|{MONTH}{_GAP}{YEAR})(?!\w)",
     re.I,
 )
 # Several days of one month: "November 5, 7 and 18", "December 16-21, 2026", "16-21 दिसंबर".
