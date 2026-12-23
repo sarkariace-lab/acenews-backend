@@ -106,7 +106,7 @@ def test_the_article_is_filed_where_the_desk_put_it():
     ("The ICC, on Tuesday, December 22, 2026, placed her at the top of its list.",
      "The ICC placed her at the top of its list."),
     ("She regained the top spot on December 22, 2026, after a century against Sri Lanka.",
-     "She regained the top spot, after a century against Sri Lanka."),
+     "She regained the top spot after a century against Sri Lanka."),
     ("The India opener returned to the top of the batting list in December 2026.",
      "The India opener returned to the top of the batting list."),
 ])
@@ -131,7 +131,7 @@ def test_a_date_that_carries_the_sentence_is_left_to_the_editor(field, value):
 
 
 def test_a_reported_day_stays():
-    refs = [dict(REFS[0], dates={"tuesday": "22 December 2026"})]
+    refs = [dict(REFS[0], text=REFS[0]["text"] + " The new list came out on Tuesday.", dates={"Tuesday": "December 22, 2026"})]
     text = "Smriti Mandhana regained the top spot in the rankings on December 22, 2026."
     e = edit(what_happened=text)
     repairs.undate(e, refs, PLAN)

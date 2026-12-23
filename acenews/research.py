@@ -126,6 +126,9 @@ def reprint(first, second):
     return bool(a and b and len(a & b) >= 0.45 * min(len(a), len(b)))
 
 
+_RESEARCH = re.compile(r"\b(?:journal|researchers?|scientists?|stud(?:y|ies))\b", re.I)
+
+
 class Research:
     def __init__(self, blocks, news_crawl=None):
         self.news_crawl = news_crawl
@@ -215,7 +218,12 @@ class Research:
         prefer = frozenset(s["url"] for s in row.get("_cluster") or ())
         chosen = list(self.related(primary, keywords(title, notes), raw, prefer))
         science = topic in {"science", "environment", "sports", "defence"}
+        # A paper found by its words alone adds filler: an article on the UN climate fund
+        # learnt that vulnerability indices are "unfit for purpose".
+        papers = _RESEARCH.search(title + " " + raw[:1200])
         for kind in (topic, "economy" if science else "science"):
+            if not papers and kind in {"science", "environment", "sports", "defence"}:
+                continue
             for ref in self.lookup(title, notes, kind):
                 if (
                     independent(primary, ref)

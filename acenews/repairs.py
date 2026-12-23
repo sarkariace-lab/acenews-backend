@@ -185,32 +185,105 @@ def polish(value):
 
 _WEEKDAY = r"(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)?"
 _ASKS_WHEN = re.compile(r"\b(?:when|dates?|days?)\b", re.I)
+# "The plan, released on December 22, 2026, offers" needs the whole aside or none of it.
+_RELEASED = r"(?:announced|dated|held|issued|launched|made|notified|published|released|shared|signed|unveiled)"
+# The comma after the year of "on December 22, 2026, that" goes with the date, this one stays.
+_NEW_CLAUSE = re.compile(r"(?:although|as|but|though|when|where|while|which|who|whose|with|\w+ing)\b", re.I)
+_PASSIVE = re.compile(rf"\b(?:am|are|be|been|being|is|was|were)(?:\s+\w+)?\s+{_RELEASED}$", re.I)
+_SPEAKER = re.compile(
+    r"(?P<who>[A-Z][\w'.&-]*(?:\s+(?:(?:and|for|in|of|the)\s+){0,2}[A-Z][\w'.&-]*)*(?:\s+\w+){0,2})\s+"
+    r"(?:added|announced|cautioned|confirmed|estimated|forecast|highlighted|indicated|noted|observed|predicted"
+    r"|projected|reported|said|stated|warned)\s+(?:\w+\s+){0,2}on\s+$"
+)
+_NO_NAME = frozenset(
+    "central chief commission committee council department experts government he india indian it minister"
+    " ministry national officials prime researchers scientists she state they this union".split()
+)
+
+
+def _days(refs, title):
+    """What the reports say about single days: (dates, a sentence with the one before it)."""
+    out = []
+    for ref in [dict(text=title), *refs]:
+        words = {w: [x.value for x in F.spans(d)] for w, d in (ref.get("dates") or {}).items()}
+        parts = [s for line in F.clean(ref["text"]).split("\n") for s in sentences(line)]
+        for i, s in enumerate(parts):
+            named = [x.value for x in F.spans(s)]
+            for word, value in words.items():
+                if re.search(rf"\b{re.escape(word)}\b", s, re.I):
+                    named += value
+            days = [v for v in named if isinstance(v, F.Date) and v.day]
+            if days:
+                out.append((days, " ".join(parts[max(0, i - 1) : i + 1])))
+    return out
+
+
+def _speaks_of(text, who):
+    """True if a text names this body, also by its initials or in full."""
+    words = [w for w in re.findall(r"[\w'-]+", who) if w[0].isupper() and w not in ("The", "A", "An")]
+    known = set(re.findall(r"[\w'-]+", text.casefold()))
+    names = {w.casefold() for w in words} - _NO_NAME
+    initials = "".join(re.findall(r"\b[A-Z]", text))
+    return (
+        not names
+        or bool(names & known)
+        or "".join(w[0] for w in words).casefold() in known
+        or any(len(w) > 1 and w.isupper() and w in initials for w in words)
+    )
+
+
+def misdated(edit, refs, plan):
+    """Days that no report connects with what the sentence says. The day a report came out
+    is not the day of the event. "The RBI warned on December 22" took the day of another
+    body: the UN agency spoke then, the RBI weeks before."""
+    days = _days([refs[i] for i in sorted({0, plan["context_source"]})], plan.get("title", ""))
+    for field, obj, k, _ in fields(edit, refs, plan):
+        text = F.clean(obj[k])
+        for v in F.spans(text):
+            if not isinstance(v.value, F.Date) or not v.value.day:
+                continue
+            found = [s for dates_, s in days if any(F.same(d, v.value) for d in dates_)]
+            speaker = _SPEAKER.search(text[: v.start])
+            if not found or speaker and not any(_speaks_of(s, speaker["who"]) for s in found):
+                yield field, obj, k, v
 
 
 def undate(edit, refs, plan):
     """The editor adds the day of publication to a report that names no day: "regained
     the top spot on December 22, 2026". Without that phrase the sentence is right."""
-    for field, obj, k, _, v, _, _ in list(repairs(edit, refs, plan)):
-        if not isinstance(v.value, F.Date) or not v.value.month:
-            continue
+    unknown = [
+        (field, obj, k, v)
+        for field, obj, k, _, v, _, _ in repairs(edit, refs, plan)
+        if isinstance(v.value, F.Date) and v.value.month
+    ]
+    for field, obj, k, v in [*unknown, *misdated(edit, refs, plan)]:
         if field == "revision" and _ASKS_WHEN.search(obj.get("question", "")):
             continue
         text = F.clean(obj[k])
+        aside = re.compile(rf",\s+{_RELEASED}\s+on\s+{_WEEKDAY}{re.escape(v.raw)}(?=[,.])", re.I)
         phrase = re.compile(
-            rf"(?P<before>,)?(?:^|(?<=\s)|\s)(?:{'on|dated' if v.value.day else 'in'})\s+{_WEEKDAY}"
+            rf"(?P<before>,)?(?:^|(?<=\s)|\s)(?:{'on|dated|as of|as on' if v.value.day else 'in|as of'})\s+{_WEEKDAY}"
             rf"{re.escape(v.raw)}(?![\w%])(?!\s*(?:and|or|to|-|–)\s*\d)(?P<after>,)?",
             re.I,
         )
         m = phrase.search(text)
+        if aside.search(text):
+            obj[k] = re.sub(rf"({aside.pattern}),?", "", text, flags=re.I)
+            print("DROPPED DATE", field, v.raw)
+            continue
         if not m:
             continue
         head, tail = text[: m.start()].rstrip(), text[m.end() :].lstrip()
+        if re.search(rf"\b{_RELEASED}$", head, re.I) and not _PASSIVE.search(head):
+            continue
         if not head or head[-1] in ".!?":
             tail = tail[:1].upper() + tail[1:]
-        elif m["after"] and not m["before"]:
+        elif m["after"] and not m["before"] and (not v.value.year or _NEW_CLAUSE.match(tail)):
             head += ","
         if len(F.sentence(text, v).split()) - len(m.group().split()) >= 5:
-            obj[k] = re.sub(r"\s+([.,;:!?])", r"\1", f"{head} {tail}".strip())
+            kept = re.sub(r"\s+([.,;:!?])", r"\1", f"{head} {tail}".strip())
+            # "22 Dec." takes the full stop with it.
+            obj[k] = kept + "." * (v.raw.endswith(".") and kept[-1] not in ".!?")
             print("DROPPED DATE", field, v.raw)
 
 
@@ -224,9 +297,34 @@ def _correctable(text, value, options):
     return len(options) == 1 and not F.in_name(text, value)
 
 
+_SCHEME = re.compile(
+    r"\b(?P<n>" + "|".join(w for w, n in F.CARD.items() if w.isascii() and 2 <= n <= 12) + r"|\d{1,2})[\s-]+"
+    r"(?:[a-z-]+\s+){0,2}?(?P<noun>categor|class(?=es)|group|phase|pillar|stage|tier|type)(?:ies|y|es|s)?\b",
+    re.I,
+)
+_NUMBERED = re.compile(r"\b(?:categor(?:y|ies)|class(?:es)?|groups?|phases?|pillars?|stages?|tiers?|types?)\s+$", re.I)
+
+
+def _schemes(text):
+    """{(2, "group")} for "sorts diseases into two groups", nothing for "Group 2"."""
+    return {
+        (int(m["n"]) if m["n"].isdigit() else F.CARD[m["n"].lower()], m["noun"].lower())
+        for m in _SCHEME.finditer(text)
+        if not _NUMBERED.search(text[: m.start()])
+    }
+
+
 def drop_inventions(edit, refs, plan):
     """Take out a sentence whose figure is in no reference, if the section can do
-    without it. A figure with one possible original is left for a correction."""
+    without it. A figure with one possible original is left for a correction. The same
+    goes for the size of a scheme: a report that puts five new diseases in Group 1 and
+    Group 2 does not say that the policy has two groups."""
+    for field, obj, k, source in list(fields(edit, refs, plan)):
+        if field in SHORTEST and _schemes(obj[k]) - _schemes(source):
+            keep = [s for s in sentences(obj[k]) if _schemes(s) <= _schemes(source)]
+            if _length(keep) >= SHORTEST[field]:
+                obj[k] = " ".join(keep)
+                print("DROPPED COUNT", field)
     found = [
         (field, obj, k, v)
         for field, obj, k, _, v, options, _ in repairs(edit, refs, plan)

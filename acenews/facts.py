@@ -746,11 +746,21 @@ def sentence(text, s):
     return text[start:]
 
 
+def _finer(draft, source):
+    """True if a date says more than its source: 2026 does not support December 23, 2026.
+    Only the year may be added to a day and month."""
+    return isinstance(draft, Date) and bool(
+        (draft.day and not source.day) or (draft.month and not source.month)
+    )
+
+
 def match_values(text, source):
     """Match every draft span, requiring a single source sentence for a range."""
     values = spans(source)
     draft = spans(text)
-    candidates = [[c for c in values if same(c.value, d.value)] for d in draft]
+    candidates = [
+        [c for c in values if same(c.value, d.value) and not _finer(d.value, c.value)] for d in draft
+    ]
     for i, (a, b) in enumerate(zip(draft, draft[1:])):
         if (
             adjacent(clean(text), a, b)

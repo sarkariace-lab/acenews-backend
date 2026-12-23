@@ -46,6 +46,15 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - The Tribune is new. Its pages are open, and it has the agency reports in full. Indian Express and Financial Express answer 403 to GitHub's machines. The place and "(ANI)" at the start of such a report and the note at its end are taken off.
 - The desk reads up to 2,400 headlines instead of 1,400. An edition has about 1,900, which costs about 11 more requests.
 
+## Days, counts and studies that no report gives (23 December)
+
+- An article on rare diseases was dated December 23, the day its report came out. The policy had changed the day before. The value check accepted the date because the source had the year 2026 in "2026-27". A date must now be given as exactly as the article states it. Only the year may be added to a day and month.
+- "This financial support" was read as the financial year 2026-27, and "over the previous year" was counted from today even if the sentence spoke of 2025-26. Both are fixed in acenews/dates.py.
+- A day stays only if a sentence or the headline of a report speaks of it. The day on which the second report came out no longer counts. "The RBI warned on December 22" also needs a report in which the RBI spoke that day: it had taken the day of the UN weather agency. Otherwise the day is taken out and the sentence kept. The log says DROPPED DATE.
+- Of 141 days in the articles that were live, this takes out the wrong ones only.
+- "Sorts diseases into two groups" is taken out if no report gives that number. The report had only named Group 1 and Group 2 for five new diseases. The log says DROPPED COUNT.
+- A research paper found by its words alone is no second source. It is looked for only if the report itself is about research. The four articles that had such a paper had long enough reports without it.
+
 ## Corrections of published articles (23 December)
 
 - Five of the 28 articles had facts or answers that were wrong when they went live. acenews/config/corrections/2026-12-23.json holds the exact old and new wording of each, the reason and the pages it was checked against. acenews/corrections.py replaces the wording in every copy, renews the hashes, runs the checks of a new article and writes the article and its questions in one transaction. A withdrawn, blocked or meanwhile changed article is left alone, and a second run changes nothing.
