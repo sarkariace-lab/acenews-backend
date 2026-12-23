@@ -19,7 +19,7 @@ from .research import STOP
 
 # The publishing bar. A weaker story never takes a writer's turn.
 MIN_VALUE = C.READER_MIN
-READ_LIMIT = C.setting("desk_headlines", 1400)
+READ_LIMIT = C.setting("desk_headlines", 2400)
 # Small models lose count in long lists, so they get short ones.
 BATCH = C.setting("desk_batch", 50)
 GROUP_BATCH = C.setting("desk_group_batch", 90)
