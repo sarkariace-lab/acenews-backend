@@ -6,6 +6,8 @@ import hashlib
 import re
 from itertools import permutations
 
+from . import facts as F
+
 HEAD = dict(
     en="Consider the following statements:",
     hi="निम्नलिखित कथनों पर विचार कीजिए:",
@@ -320,6 +322,45 @@ def true_statements(q):
     parts = statements(en["question"])
     truth = chosen(en["options"][q["correct_option_index"]], len(parts))
     return [part for n, part in enumerate(parts, 1) if n in truth]
+
+
+# Words that say nothing about the event of a day.
+_NO_EVENT = frozenset(
+    "about above after also announced been before correct date does during following from given have into its month"
+    " official officially over recent recently said says statement statements that their them then there these they"
+    " this those under were what when where which while whose will with year".split()
+)
+
+
+def _event(text):
+    """The beginnings of the ordinary words, without names: {appro, opera, guide, centr}."""
+    out = set()
+    for word in re.findall(r"(?<![\w'-])[a-z]{4,}", text):
+        if word not in _NO_EVENT:
+            end = next((e for e in ("ing", "ed", "es", "s") if word.endswith(e) and len(word) - len(e) >= 4), "")
+            out.add(word.removesuffix(end)[:5])
+    return out
+
+
+def day_of_another_event(q, stated, source):
+    """What the key calls right although the article tells something else of that day.
+    "The Secretary approved the guidelines on December 20" was made from a review on
+    December 20 and an approval without a date. Every name and value is in the article,
+    so only the words beside the day show it."""
+    en = q["localizations"]["en"]
+    told = true_statements(q) if stated(q) else [f"{en['question']} {en['options'][q['correct_option_index']]}"]
+    # The sentence that a direct question quotes is checked with its answer.
+    quoted = [] if stated(q) else F.spans(q["source_evidence"])
+    days = [(s, F.sentence(source, s)) for s in F.spans(source) if isinstance(s.value, F.Date) and s.value.day]
+    for text in told:
+        for v in F.spans(text):
+            if not isinstance(v.value, F.Date) or not v.value.day or any(F.same(s.value, v.value) for s in quoted):
+                continue
+            there = [sentence for s, sentence in days if F.same(s.value, v.value)]
+            words = _event(text)
+            if words and there and not any(words & _event(s) for s in there):
+                return text
+    return ""
 
 
 def expected(q, stated):

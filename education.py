@@ -418,6 +418,7 @@ class Generator:
             require(not fault,fault)
             facts=[q["source_evidence"],*(mcq.true_statements(q) if is_statement_question(q) else [])]
             require(not any(map(recent.outdated,facts)),"outdated_fact")
+            require(not mcq.day_of_another_event(q,is_statement_question,source),"day_of_another_event")
             if precision:verify_question(q,article)
             stem=stem_key(q)
             require(all(SequenceMatcher(None,stem,other).ratio()<.88 for other in stems),"duplicate_question")

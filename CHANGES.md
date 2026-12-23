@@ -60,6 +60,8 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - "In 2026" had become "2026 Fiscal Year", which means 2025-26 in India. A fiscal year is now written as the report writes it. The log says RIGHT YEAR.
 - A page with live updates mixes many events and changes all day. Such pages are left out when the reports are collected.
 - Static facts have to be about something the story names or deals with, and for an index, award or day they say first who publishes or gives it. A tourism index had come with the Indian Forest Act.
+- A quiz called "The Secretary approved the guidelines on December 20" correct. The article has a review on December 20 and an approval without a day. A statement that the key calls right now has to share a word for its event with a sentence of the article on that day, otherwise the question is asked for again (day_of_another_event). Among 246 live questions it finds this one only.
+- "The report does not state that ..." is no answer for a student. The editor gets one chance to write it anew, as for other talk about sources.
 - Hindi: millets are "श्री अन्न". "बाजरा" is pearl millet only.
 
 ## Corrections of published articles (23 December)

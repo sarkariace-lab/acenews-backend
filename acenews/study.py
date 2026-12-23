@@ -648,6 +648,7 @@ SOURCE_TALK = re.compile(
     r"|\b(?:the|this|available|current|supplied|provided) (?:evidence|sources?|references?|article|document|passage|news report) "
     r"(?:only |also |does not |do not |cannot |clearly )?(?:confirm|state|say|show|note|prove|mention|specif|describe|detail|suggest"
     r"|indicate|establish|report|highlight|add|reveal|provide)\w*"
+    r"|\bthe report (?:does|did) not (?:say|state|mention|specify|indicate|suggest|confirm|clarify|provide|give)\b"
     r"|\b(?:first|second|primary|secondary|other|additional) (?:source|reference|document|report) \w+s\b"
     r"|\b(?:research|academic) (?:paper|study) (?:\w+ )?(?:notes|identifies|states|says|finds|indicates|describes|argues|shows)\b"
     r"|\bresearch (?:indicates|shows|suggests) that\b",
