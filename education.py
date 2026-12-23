@@ -142,6 +142,97 @@ def is_statement_question(q):
     en = (q.get('localizations') or {}).get('en') or {}
     return q.get('question_type') == 'statement' and bool(statement_parts(en.get('question', '')))
 
+# The options of a statement question are fixed phrases. Written by the code they can always
+# express the truth, are the same in both languages and never lack the right combination.
+def combination(*numbers):
+    en, hi = (f'{", ".join(map(str, numbers[:-1]))} {word} {numbers[-1]}' for word in ('and', '\u0914\u0930'))
+    return frozenset(numbers), f'{en} only', f'\u0915\u0947\u0935\u0932 {hi}'
+
+def single(n):
+    return frozenset([n]), f'{n} only', f'\u0915\u0947\u0935\u0932 {n}'
+
+ALL_THREE = (frozenset([1, 2, 3]), '1, 2 and 3', '1, 2 \u0914\u0930 3')
+PAIR = [single(1), single(2),
+        (frozenset([1, 2]), 'Both 1 and 2', '1 \u0914\u0930 2 \u0926\u094b\u0928\u094b\u0902'),
+        (frozenset(), 'Neither 1 nor 2', '\u0928 \u0924\u094b 1 \u0914\u0930 \u0928 \u0939\u0940 2')]
+TRIPLE = [combination(1, 2), combination(2, 3), combination(1, 3), ALL_THREE]
+TRIPLE_SINGLE = [single(1), single(2), single(3), ALL_THREE]
+
+def chosen(option, count):
+    """The statements that an option such as "1 and 2 only" calls correct."""
+    if re.search(r'\b(?:neither|none)\b', option, re.I):
+        return frozenset()
+    numbers = frozenset(int(n) for n in re.findall(r'[1-4]', option))
+    if not numbers and re.search(r'\b(?:all|both)\b', option, re.I):
+        return frozenset(range(1, count + 1))
+    return numbers
+
+SAID = re.compile(r'\bstatements?\s+((?:[1-4](?:\s*(?:,|and|&)\s*)*)+)\s*(?:is|are)\s+(?:both\s+|also\s+|therefore\s+|thus\s+)?'
+                  r'(not\s+)?(correct|true|right|supported|accurate|incorrect|false|wrong|inaccurate|unsupported)\b', re.I)
+SAID_ALL = re.compile(r'\b(?:both|all)(?: (?:of )?the)?(?: (?:two|three|four))?(?: given)? statements are (correct|true|right|supported|accurate|incorrect|false|wrong)\b', re.I)
+
+def verdicts(explanation, count):
+    """The statements that the explanation calls correct, or None if it does not rule on each."""
+    found = {}
+    for m in SAID_ALL.finditer(explanation):
+        for n in range(1, count + 1):
+            found[n] = m[1].lower() in ('correct', 'true', 'right', 'supported', 'accurate')
+    if re.search(r'\bneither (?:of the statements|statement)\b', explanation, re.I):
+        found.update({n: False for n in range(1, count + 1)})
+    for m in SAID.finditer(explanation):
+        good = m[3].lower() in ('correct', 'true', 'right', 'supported', 'accurate')
+        for n in re.findall(r'[1-4]', m[1]):
+            found[int(n)] = good != bool(m[2])
+    if set(found) != set(range(1, count + 1)):
+        return None
+    return frozenset(n for n, good in found.items() if good)
+
+def settle_statements(q):
+    """Give a question with two or three statements the standard options and the key that its
+    own explanation states. "1 and 3 only" was no option, so "1 only" was called correct."""
+    en, hi = (q['localizations'][lang] for lang in ('en', 'hi'))
+    count = len(statement_parts(en['question']))
+    if count not in (2, 3):
+        return
+    truth = verdicts(en['explanation'], count)
+    if truth is None:
+        truth = chosen(en['options'][q['correct_option_index']], count)
+    options = PAIR if count == 2 else TRIPLE if len(truth) > 1 else TRIPLE_SINGLE
+    require(any(truth == numbers for numbers, _, _ in options), 'no statement is correct')
+    en['options'] = [text_en for _, text_en, _ in options]
+    hi['options'] = [text_hi for _, _, text_hi in options]
+    q['correct_option_index'] = next(i for i, (numbers, _, _) in enumerate(options) if numbers == truth)
+
+def unkeyed(q):
+    """A question as the reviewer sees it: no key and no explanation that gives it away."""
+    return {'type': 'statements' if is_statement_question(q) else 'direct', 'exam_tags': q['exam_tags'],
+            **{lang: {k: q['localizations'][lang][k] for k in ('question', 'options')} for lang in ('en', 'hi')}}
+
+def same_answer(q, answers):
+    """True if the reviewer, who was not told the key, came to the same answer."""
+    answers = [a if isinstance(a, str) else '' for a in answers] if isinstance(answers, list) else []
+    en, index = q['localizations']['en'], q['correct_option_index']
+    if is_statement_question(q):
+        count = len(statement_parts(en['question']))
+        truth = chosen(en['options'][index], count)
+        return answers == ['true' if n in truth else 'false' for n in range(1, count + 1)]
+    return len(answers) == 4 and [i for i, a in enumerate(answers) if a == 'true'] == [index]
+
+def spread_answers(questions):
+    """Models write the right option first: 46 of 49 direct questions had the answer A.
+    Move it to a place that follows from the text, so that a replay gives the same quiz."""
+    seed = hashlib.sha256('\n'.join(q['localizations']['en']['question'] for q in questions).encode()).digest()
+    places = sorted(range(4), key=lambda i: seed[i])
+    direct = [q for q in questions if not is_statement_question(q)]
+    for n, q in enumerate(direct):
+        old, new = q['correct_option_index'], places[n % 4]
+        for lang in ('en', 'hi'):
+            options = list(q['localizations'][lang]['options'])
+            options.insert(new, options.pop(old))
+            q['localizations'][lang]['options'] = options
+        q['correct_option_index'] = new
+    return questions
+
 def stem_key(q):
     """Compare question stems without the shared statement-question wording."""
     return normalize(STEM_BOILERPLATE.sub(' ', q['localizations']['en']['question']))
@@ -377,7 +468,7 @@ class Generator:
         exact = (" Write whole sentences in natural Devanagari Hindi. Only numbers, acronyms and proper names may stay in Latin. Translate ordinary words. Retain values and units. Avoid title case. Use simple language." if precision else "")
         lead = ('FALLBACK: write every question from verified_facts only; source_evidence is an exact quotation of one verified fact. '
                 'Prefer direct one-line questions; statement questions are optional. ') if focus else ''
-        response = self.ask(lead + 'Create 8 DISTINCT government exam MCQs grounded ONLY in supplied content. Appropriate SSC_CGL/SSC_CHSL/UPSC/BANKING_IBPS/RAILWAYS/STATE_PSC exam_tags; difficulty easy/medium/hard; question_type factual/institution/comprehension/conceptual/statement/application. Each question has en and natural Devanagari hi question/options/explanation, exactly four plausible distinct options in SAME logical order, one shared correct_option_index 0..3. Keep amounts, dates, and institution acronyms accurate. Mix two styles. (a) At least 3 DIRECT one-line questions for SSC/Banking/Railways (question_type factual or institution): source_evidence must be an EXACT quotation of supplied text containing the English correct option verbatim. (b) At least 4 UPSC-style STATEMENT questions (question_type statement, tags UPSC and STATE_PSC, difficulty medium or hard) worded exactly: "Consider the following statements:" then 2 or 3 numbered statements on separate lines ("1. ...", "2. ..."), then "Which of the statements given above is/are correct?". Options for two statements: "1 only", "2 only", "Both 1 and 2", "Neither 1 nor 2"; for three: "1 only", "1 and 2 only", "2 and 3 only", "1, 2 and 3". Every true statement must be supported by the supplied text; a false statement changes exactly one supplied detail. For statement questions source_evidence is an EXACT quotation of supplied text supporting the true statement(s). In Hindi start with "निम्नलिखित कथनों पर विचार कीजिए:", keep the same numbering, and write options like "केवल 1", "1 और 2 दोनों", "न तो 1 और न ही 2". No outside knowledge. Questions must be answerable and relevant, with a unique correct answer. If five legitimate questions are impossible return status=insufficient_source, questions=[]. Otherwise status=ready.' + exact, {'source': source, 'category': article.get('category', ''), **({'verified_facts': focused(article)} if focus else {})}, QUIZ_SCHEMA)
+        response = self.ask(lead + 'Create 8 DISTINCT government exam MCQs grounded ONLY in supplied content. Appropriate SSC_CGL/SSC_CHSL/UPSC/BANKING_IBPS/RAILWAYS/STATE_PSC exam_tags; difficulty easy/medium/hard; question_type factual/institution/comprehension/conceptual/statement/application. Each question has en and natural Devanagari hi question/options/explanation, exactly four plausible distinct options in SAME logical order, one shared correct_option_index 0..3. Keep amounts, dates, and institution acronyms accurate. Mix two styles. (a) At least 3 DIRECT one-line questions for SSC/Banking/Railways (question_type factual or institution): source_evidence must be an EXACT quotation of supplied text containing the English correct option verbatim. (b) At least 4 UPSC-style STATEMENT questions (question_type statement, tags UPSC and STATE_PSC, difficulty medium or hard) worded exactly: "Consider the following statements:" then 2 or 3 numbered statements on separate lines ("1. ...", "2. ..."), then "Which of the statements given above is/are correct?". Options for two statements: "1 only", "2 only", "Both 1 and 2", "Neither 1 nor 2"; for three: "1 and 2 only", "2 and 3 only", "1 and 3 only", "1, 2 and 3". Every true statement must be supported by the supplied text; a false statement changes exactly one supplied detail so that the text contradicts it. Vary the place of the false statement: in half of these questions it comes first. The explanation rules on every statement, for example "Statement 2 is correct. Statement 1 is incorrect because ...". For statement questions source_evidence is an EXACT quotation of supplied text supporting the true statement(s). In Hindi start with "निम्नलिखित कथनों पर विचार कीजिए:", keep the same numbering, and write options like "केवल 1", "1 और 2 दोनों", "न तो 1 और न ही 2". Wrong options are of the same kind and size as the right one (for Article 262: Article 263, Article 246, Article 280), never absurd. Ask about the subject, never about the text, the evidence or a source. No outside knowledge. Questions must be answerable and relevant, with a unique correct answer. If five legitimate questions are impossible return status=insufficient_source, questions=[]. Otherwise status=ready.' + exact, {'source': source, 'category': article.get('category', ''), **({'verified_facts': focused(article)} if focus else {})}, QUIZ_SCHEMA)
         require(isinstance(response, dict), 'malformed quiz response')
         if response.get('status') == 'insufficient_source': return None
         require(response.get('status') == 'ready', 'invalid quiz response status')
@@ -388,7 +479,11 @@ class Generator:
         stems=[]
         rejects=[]
         def keep(q):
-            if isinstance(q,dict):tidy_labels(q)
+            if isinstance(q,dict):
+                tidy_labels(q)
+                try:
+                    if is_statement_question(q):settle_statements(q)
+                except (KeyError,TypeError,IndexError,AttributeError):pass
             validate_question(q,source)
             if precision:verify_question(q,article)
             stem=stem_key(q)
