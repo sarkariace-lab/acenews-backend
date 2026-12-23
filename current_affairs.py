@@ -5202,7 +5202,7 @@ def main():
             raise RuntimeError("Zero articles possible because no sources are configured")
         if internal_errors:
             raise RuntimeError("Internal publisher errors. See the rejection report.")
-        if run.report.data["counts"].get("unavailable") and not generation.expired() and not generation.stats["qwen_drafts"]:
+        if run.report.data["counts"].get("unavailable") and not generation.expired() and not generation.stats["planned"]:
             raise RuntimeError("Generation service unavailable. See the rejection report.")
         return
     if internal_errors:
