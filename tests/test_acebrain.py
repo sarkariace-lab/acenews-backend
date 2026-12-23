@@ -106,7 +106,11 @@ def run(
     row=ROW,
     source=SOURCE,
     repaired_brief=None,
+    mended=None,
+    points=None,
+    sheet=None,
 ):
+    """mended: answers of the correction, each a list of parts. sheet: the model's rows for the data sheet."""
     g = A.AceBrain(
         None,
         infer=Mock(
@@ -130,7 +134,11 @@ def run(
                     EDIT["brief"] if isinstance(edit, list) else (edit or EDIT)["brief"]
                 )
             }
-        if prompt == study.SINGLE_AUDIT:
+        if prompt == study.STATIC_GK and points is not None:
+            return dict(points=points)
+        if prompt.startswith(study.mending.MEND):
+            return dict(parts=deepcopy(mended.pop(0)) if mended else [])
+        if prompt.startswith((study.AUDITOR, study.SINGLE_AUDIT)):
             prompt = study.AUDITOR
         if prompt.startswith((study.EDIT, study.SINGLE_EDIT)):
             prompt = study.EDIT
@@ -152,7 +160,11 @@ def run(
                 ],
                 context_id=selected,
                 connection=goal["connection"],
+                # The first request for a plan brings the data sheet along.
+                **(deepcopy(sheet or {}) if prompt.endswith(study.datadesk.SHEET) else {}),
             )
+        if prompt == study.datadesk.SHEET:
+            return deepcopy(sheet or {})
         if prompt == study.HINDI and isinstance(hi, list):
             return deepcopy(hi.pop(0))
         if prompt == study.EDIT and isinstance(edit, list):

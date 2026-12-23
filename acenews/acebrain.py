@@ -87,10 +87,15 @@ class AceBrain(edu.Generator):
         mcq.each_hindi(q, lambda text: hindi.names(text, self.translator.translate))
 
     def second_opinion(self):
-        # gemini-3.5-flash-lite writes most quizzes. This model has its own daily quota.
         import current_affairs as news
 
-        return news.prefer_gemini_models(*news.GEMINI_FIRST_LOOK)
+        return news.another_gemini_model()
+
+    def quick(self):
+        """False on a day whose quick models are used up. Then every request takes a minute."""
+        import current_affairs as news
+
+        return news.small_model_left()
 
     def _infer(self, prompt, data, limit):
         if self.expired() or not self.enabled:
@@ -101,7 +106,8 @@ class AceBrain(edu.Generator):
         self.stats["qwen_calls"] += 1
         return self.infer(prompt, data, limit)
 
-    def extract(self, raw, guard):
+    def read(self, raw, guard):
+        """Keep the report as the evidence for the notes."""
         if not raw or C.WALL.search(raw):
             raise ValueError("restricted")
         self.topic = guard.title
@@ -109,6 +115,9 @@ class AceBrain(edu.Generator):
         self.evidence = text[:6500].rsplit(" ", 1)[0] if len(text) > 6500 else text
         if len(set(E.words(self.evidence))) < C.MIN_WORDS:
             raise ValueError("thin_source")
+
+    def extract(self, raw, guard):
+        self.read(raw, guard)
         for retry in ("", " Give shorter notes, paraphrase the events."):
             try:
                 return parse_notes(

@@ -1,6 +1,9 @@
 """Gemini outages and daily quotas must not burn the stories of the queue."""
 
+import subprocess
+import sys
 import time
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -72,6 +75,50 @@ def test_daily_quota_disables_the_model_without_retries(gemini, capsys):
     answer(lambda model, n: reply(429, day))
     assert news.request_gemini_with_fallback({}) == (None, None)
     assert not news.gemini_available() and not waits
+
+
+def test_the_model_that_wrote_a_quiz_does_not_review_it(gemini, monkeypatch):
+    """On 23 December one model wrote and reviewed all 25 quizzes of the day."""
+    from acenews import acebrain
+
+    monkeypatch.setattr(news, "GEMINI_MODELS", ["first", "second", "gemini-3.6-flash"])
+    gen = acebrain.AceBrain(news.request_gemini_with_fallback, translator=Mock())
+    answer, _ = gemini
+    busy = set()
+    asked = answer(lambda model, n: reply(503 if model in busy else 200))
+    with gen.second_opinion():  # nothing was written yet
+        assert news.request_gemini_with_fallback({})[1] == "second"
+    assert news.request_gemini_with_fallback({})[1] == "first"
+    with gen.second_opinion():
+        assert news.request_gemini_with_fallback({})[1] == "second"
+    # The review does not change who writes the next story.
+    assert news.request_gemini_with_fallback({})[1] == "first"
+    busy.add("first")
+    assert news.request_gemini_with_fallback({})[1] == "second"
+    busy.clear()
+    with gen.second_opinion():
+        assert news.request_gemini_with_fallback({})[1] == "first"
+    # A busy second model does not cost the quiz: the writer answers itself.
+    busy.add("first")
+    with gen.second_opinion():
+        assert news.request_gemini_with_fallback({})[1] == "second"
+    assert "gemini-3.6-flash" not in asked
+
+
+def test_the_script_and_its_parts_share_one_module():
+    """GitHub runs the file as a script. A second copy had its own choice of a model."""
+    script = """
+import argparse, runpy, sys
+def begin(self):
+    import current_affairs
+    from acenews import publication
+    print(current_affairs is sys.modules["__main__"], publication.RSS_SOURCES is current_affairs.RSS_SOURCES)
+    raise SystemExit
+argparse.ArgumentParser.parse_args = begin
+runpy.run_path("current_affairs.py", run_name="__main__")
+"""
+    out = subprocess.run([sys.executable, "-c", script], cwd=Path(news.__file__).parent, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split()[-2:] == ["True", "True"], out.stderr[-600:]
 
 
 def test_minute_quota_is_retried(gemini):

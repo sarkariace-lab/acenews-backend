@@ -6,6 +6,7 @@ import time
 import json
 import os
 import hashlib
+import sys
 
 from bs4 import BeautifulSoup
 from contextlib import contextmanager
@@ -15,6 +16,12 @@ from urllib.parse import urlparse
 import firebase_admin
 from firebase_admin import credentials
 from firebase_admin import firestore
+
+# GitHub starts this file as a script, so its name is "__main__". The parts in acenews import
+# it as current_affairs and got a second copy, whose choice of a model reached no request:
+# until 23 December the model that wrote a quiz also reviewed it.
+if __name__ == "__main__":
+    sys.modules["current_affairs"] = sys.modules["__main__"]
 
 
 # ============================================================
@@ -2833,9 +2840,27 @@ def prefer_gemini_models(*names):
         _preferred_models = before
 
 
+def another_gemini_model():
+    """For a second opinion: the small models, but the one that has just answered comes last."""
+    small = [m for m in dict.fromkeys(GEMINI_MODELS) if m and m not in GEMINI_SCARCE_MODELS]
+    writer = _last_reviewer or (small or [""])[0]
+    return prefer_gemini_models(*sorted(small, key=lambda m: m == writer))
+
+
+def small_model_left():
+    """Can one of the quick models with 500 requests a day still answer today?"""
+    return any(
+        not get_gemini_circuit_state(model)["permanently_unavailable"]
+        for model in get_enabled_gemini_models()
+        if model not in GEMINI_SCARCE_MODELS
+    )
+
+
 def gemini_available():
     """False once every configured model is retired or out of today's requests."""
-    return any(
+    from acenews import reserve
+
+    return reserve.available() or any(
         not get_gemini_circuit_state(model)["permanently_unavailable"]
         for model in get_enabled_gemini_models()
     )
@@ -3054,7 +3079,7 @@ def request_gemini_with_fallback(payload):
     or the quiz. The article deadline still bounds the retries of one round.
     """
     global _busy_seconds
-    from acenews import budget
+    from acenews import budget, reserve
 
     if not GEMINI_API_KEY:
         print("Gemini API key is missing.")
@@ -3063,18 +3088,22 @@ def request_gemini_with_fallback(payload):
         print("No Gemini models are configured.")
         return None, None
     budget.reserve()
+    waited = False
     for pause in (*GEMINI_BUSY_PAUSES, None):
         data, model, busy = ask_gemini_models(payload)
-        if data is not None or not busy:
+        last = not busy or pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT
+        if data is None and (waited or last):
+            # A quick model that is merely busy mostly answers 20 seconds later, and that is
+            # still sooner than the reserve does.
+            data, model = reserve.request(payload, alone=not busy)
+        if data is not None or last:
             return data, model
-        if pause is None or _busy_seconds + pause > GEMINI_BUSY_LIMIT:
-            break
+        waited = True
         print("Gemini busy on every model: waiting", pause, "seconds")
         _busy_seconds += pause
         budget.pause(pause)
         for state in GEMINI_CIRCUIT_STATE.values():
             state["skip_calls_remaining"] = 0
-    return None, None
 
 
 def ask_gemini_models(

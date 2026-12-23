@@ -145,7 +145,7 @@ def value(name, mode="", schedule="", limit=""):
 
 def test_each_edition_has_its_size_time_and_requests():
     names = ("ACENEWS_MAX_ARTICLES", "ACENEWS_RUN_SECONDS", "ACENEWS_EDUCATION_MAX_CALLS", "ACENEWS_PUBLISH")
-    night, midday = ["50", "16200", "800", "1"], ["25", "10800", "400", "1"]
+    night, midday = ["50", "17400", "800", "1"], ["25", "10800", "400", "1"]
     assert [value(n, "nightly", limit="50") for n in names] == night
     assert [value(n, schedule="0 0 * * *") for n in names] == night
     assert [value(n, "midday", limit="25") for n in names] == midday

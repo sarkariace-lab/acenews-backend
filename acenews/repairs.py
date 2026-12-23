@@ -129,14 +129,33 @@ def sentences(text):
     return out
 
 
+def places(edit):
+    """Every text of an edition with its field and its place in a list: (field, i, text)."""
+    for k in ("title", "story_title", "brief", "what_happened", "background"):
+        yield k, 0, edit.get(k) or ""
+    for i, text in enumerate(edit["paragraphs"]):
+        yield "paragraphs", i, text
+    for k in ("why_it_matters", "exam_relevance"):
+        yield k, 0, edit.get(k) or ""
+    for i, item in enumerate(edit["evidence"]):
+        yield "evidence", i, item["fact"]
+    for i, item in enumerate(edit["revision"]):
+        yield "revision", i, f"{item['question']} {item['answer']}"
+
+
+def located(edit):
+    """Every sentence with its place: [(field, i, sentence)]. A fact and a revision item count as one."""
+    return [
+        (field, i, " ".join(s.split()))
+        for field, i, text in places(edit)
+        for s in ([text] if field in ("evidence", "revision") else sentences(text))
+        if s.strip()
+    ]
+
+
 def numbered(edit):
     """Every sentence of an edition with a number and its field, for the auditor."""
-    parts = [(k, edit[k]) for k in ("title", "brief", "what_happened", "background")]
-    parts += [("paragraphs", p) for p in edit["paragraphs"]] + [("why_it_matters", edit["why_it_matters"])]
-    rows = [(k, s) for k, text in parts for s in sentences(text)]
-    rows += [("evidence", e["fact"]) for e in edit["evidence"]]
-    rows += [("revision", f"{r['question']} {r['answer']}") for r in edit["revision"]]
-    return [dict(n=n, field=k, sentence=" ".join(s.split())) for n, (k, s) in enumerate(rows, 1)]
+    return [dict(n=n, field=field, sentence=s) for n, (field, _, s) in enumerate(located(edit), 1)]
 
 
 def _length(parts):

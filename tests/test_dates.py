@@ -58,6 +58,17 @@ def test_other_words_get_no_date(text):
     assert not dates.calendar_dates(text, TUESDAY)
 
 
+@pytest.mark.parametrize("text, expected", [
+    ("The Speaker announced the adjournment of the proceedings until 11:00 AM on Wednesday.", "December 23, 2026"),
+    ("The court postponed the hearing to 2 pm on Wednesday.", "December 23, 2026"),
+    ("The House was adjourned for the day on Wednesday.", "December 16, 2026"),
+    ("Rain continued until Wednesday.", "December 16, 2026"),
+])
+def test_a_sitting_is_put_off_to_a_day_to_come(text, expected):
+    """An article of 22 December said that the House met again on December 16."""
+    assert dates.calendar_dates(text, date(2026, 12, 22)) == {"Wednesday": expected}
+
+
 def test_word_with_two_meanings_in_one_report_is_left_out():
     text = "The House rose on Friday. The committee will meet on Friday."
     assert dates.calendar_dates(text, TUESDAY) == {}
