@@ -155,9 +155,9 @@ def test_the_files_can_be_applied_and_undone():
     for uid, items in changes.items():
         assert re.fullmatch(r"[0-9a-f]{40}", uid)
         for change in items:
-            assert set(change) <= {"why", "checked", "set", "text", "quiz"} and change["why"] and change["checked"]
-            for scope in [change, *change.get("quiz", {}).values()]:
-                pairs = scope.get("text", [])
+            assert set(change) <= {"why", "checked", "set", "text", "hi", "quiz"} and change["why"] and change["checked"]
+            scopes = [change, *change.get("quiz", {}).values()]
+            for pairs in [scope.get(key, []) for scope in scopes for key in ("text", "hi")]:
                 olds, news = [p[0] for p in pairs], [p[1] for p in pairs]
                 assert len(set(olds)) == len(olds) and all(len(p) == 2 for p in pairs)
                 # No old wording inside a new one: a second run would change it again.
