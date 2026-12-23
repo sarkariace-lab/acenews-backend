@@ -15,7 +15,11 @@ TEXT_FIELDS = ('title', 'brief', 'content', 'what_happened', 'background', 'why_
 LIST_FIELDS = ('key_facts', 'revision_points')
 EXAMS = {'SSC_CGL', 'SSC_CHSL', 'UPSC', 'BANKING_IBPS', 'RAILWAYS', 'STATE_PSC'}
 TYPES = {'factual', 'institution', 'comprehension', 'conceptual', 'statement', 'application'}
+LEVELS = {'easy', 'medium', 'hard'}
 STR = {'type': 'STRING'}
+
+def one_of(values):
+    return {'type': 'STRING', 'enum': sorted(values)}
 
 def obj(properties):
     return {'type': 'OBJECT', 'properties': properties, 'required': list(properties)}
@@ -25,7 +29,7 @@ def arr(item):
 
 LOCALIZATION_SCHEMA = obj({**{k: STR for k in TEXT_FIELDS}, **{k: arr(STR) for k in LIST_FIELDS}})
 QUESTION_SCHEMA = obj({
-    'exam_tags': arr(STR), 'difficulty': STR, 'question_type': STR,
+    'exam_tags': arr(one_of(EXAMS)), 'difficulty': one_of(LEVELS), 'question_type': one_of(TYPES),
     'localizations': obj({lang: obj({'question': STR, 'options': arr(STR), 'explanation': STR}) for lang in ('en', 'hi')}),
     'correct_option_index': {'type': 'INTEGER'}, 'source_evidence': STR,
 })
@@ -210,11 +214,38 @@ def validate_statement_question(q, evidence, source):
     # checked by the independent quiz review, which sees the whole source.
     require(F.contains(evidence, source), 'unsupported evidence')
 
+EXAM_NAMES = {'BANKING': 'BANKING_IBPS', 'BANK': 'BANKING_IBPS', 'IBPS': 'BANKING_IBPS', 'SSC': 'SSC_CGL',
+              'CGL': 'SSC_CGL', 'CHSL': 'SSC_CHSL', 'RAILWAY': 'RAILWAYS', 'RRB': 'RAILWAYS', 'PSC': 'STATE_PSC',
+              'STATE': 'STATE_PSC', 'UPSC_CSE': 'UPSC', 'CSE': 'UPSC'}
+
+def tidy_labels(q):
+    """Tags, level and type only sort a question. An answer like "SSC_CGL/SSC_CHSL" or
+    "Factual" is read as meant instead of paying for a new question. A question worded
+    as statements is a statement question, whatever type it was given."""
+    def parts(value):
+        for part in re.split(r'[/,|;]+', value if isinstance(value, str) else ''):
+            yield re.sub(r'[\s-]+', '_', part.strip())
+    en = q.get('localizations')
+    en = en.get('en') if isinstance(en, dict) else None
+    stem = en.get('question') if isinstance(en, dict) else None
+    statement = (text(stem) and len(statement_parts(stem)) >= 2
+                 and bool(re.search(r'which of the statements given above', stem, re.I)))
+    tags = q.get('exam_tags')
+    names = [name.upper() for tag in (tags if isinstance(tags, list) else [tags]) for name in parts(tag)]
+    names = [EXAM_NAMES.get(name, name) for name in names]
+    q['exam_tags'] = list(dict.fromkeys(name for name in names if name in EXAMS)) or (
+        ['UPSC', 'STATE_PSC'] if statement else ['SSC_CGL', 'RAILWAYS'])
+    kinds = [name.lower() for name in parts(q.get('question_type'))]
+    kinds = [k for k in kinds if k in TYPES and k != 'statement']
+    q['question_type'] = 'statement' if statement else (kinds or ['factual'])[0]
+    levels = [name.lower() for name in parts(q.get('difficulty'))]
+    q['difficulty'] = next((k for k in levels if k in LEVELS), 'medium')
+
 def validate_question(q, source):
     require(isinstance(q, dict), 'question must be an object')
     index = q.get('correct_option_index')
     require(type(index) is int and 0 <= index < 4, 'invalid answer index')
-    require(q.get('difficulty') in ('easy', 'medium', 'hard'), 'invalid difficulty')
+    require(q.get('difficulty') in LEVELS, 'invalid difficulty')
     require(q.get('question_type') in TYPES, 'invalid question type')
     tags = q.get('exam_tags')
     require(isinstance(tags, list) and bool(tags) and all(t in EXAMS for t in tags), 'invalid exam tags')
@@ -357,6 +388,7 @@ class Generator:
         stems=[]
         rejects=[]
         def keep(q):
+            if isinstance(q,dict):tidy_labels(q)
             validate_question(q,source)
             if precision:verify_question(q,article)
             stem=stem_key(q)

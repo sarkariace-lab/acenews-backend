@@ -153,8 +153,6 @@ def run(
                 context_id=selected,
                 connection=goal["connection"],
             )
-        if prompt == study.PLAIN_HINDI:
-            prompt = study.HINDI
         if prompt == study.HINDI and isinstance(hi, list):
             return deepcopy(hi.pop(0))
         if prompt == study.EDIT and isinstance(edit, list):

@@ -92,21 +92,48 @@ def test_sound_local_translation_needs_no_remote_call():
     assert study.translate(gen, EN, ["Asha Menon"]) == HI and gen.asked == []
 
 
-def test_repair_starts_with_a_fresh_translation_and_then_uses_markers():
+def test_a_repair_asks_only_for_the_wrong_field_and_says_what_is_wrong():
     wrong = dict(HI, title="न्यायालय में अब 83 न्यायाधीश")
     gen = Desk({}, wrong, HI)
     assert study.translate(gen, EN, ["Asha Menon"]) == HI
-    assert [p for p, _ in gen.asked] == [study.PLAIN_HINDI, study.HINDI]
-    # Only the field that was still wrong is asked for again.
-    assert gen.asked[1][1]["return_only"] == ["title"]
+    first, second = (data for _, data in gen.asked)
+    assert first["problems"] == {} and second["return_only"] == ["title"]
+    assert second["english"] == {"title": EN["title"]}
+    assert "Missing in Hindi: 38." in second["problems"]["title"]
 
 
 def test_name_that_stays_unconfirmed_goes_to_the_audit_after_two_tries():
     other = dict(HI, key_facts=["न्यायमूर्ति मेनन ने सोमवार को शपथ ली।"])
-    gen = Desk({}, other, other, other)
+    gen = Desk({}, other, other)
     unsure = []
     assert study.translate(gen, EN, ["Asha Menon"], unsure) == other
-    assert unsure == ["Asha Menon"] and len(gen.asked) == 3
+    assert unsure == ["Asha Menon"] and len(gen.asked) == 2
+
+
+def test_english_words_left_in_the_hindi_get_one_more_try():
+    english = dict(HI, key_facts=["न्यायमूर्ति Asha Menon ने सोमवार को शपथ ली।"])
+    gen = Desk({}, english, HI)
+    assert study.translate(gen, EN, ["Asha Menon"]) == HI
+    assert gen.asked[1][1]["problems"] == {"key_facts": "Write Asha Menon in Devanagari as Hindi newspapers do."}
+    # Readable all the same, so it does not end the article or need the audit.
+    gen, unsure = Desk({}, english, english), []
+    assert study.translate(gen, EN, ["Asha Menon"], unsure) == english and unsure == []
+
+
+@pytest.mark.parametrize(
+    "hi, left",
+    [
+        ("Ministry of Defence ने अनुबंध किया।", "Ministry of Defence"),
+        ("State-owned Bharat Electronics Ltd के साथ", "State-owned Bharat Electronics Ltd"),
+        ("यह 1.57 lakh crore रुपये है।", "lakh crore"),
+        ("EW Systems की खरीद", "EW Systems"),
+        ("रक्षा मंत्रालय ने BEL के साथ ₹440 करोड़ का अनुबंध किया।", ""),
+        ("75 MSME और RBI, SEBI ने भाग लिया।", ""),
+        ("March में 79 नतीजे मिले।", ""),
+    ],
+)
+def test_english_words_are_found_but_acronyms_may_stay(hi, left):
+    assert study.english_words(hi) == left
 
 
 def test_changed_figure_never_passes_however_often_it_is_repeated():

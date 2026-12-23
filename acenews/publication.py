@@ -8,8 +8,8 @@ from bs4 import BeautifulSoup
 from acenews import config as C, editor as E, storage as S, pipeline as P
 from acenews.fetch import Crawler, Restricted, canonical, feed_text, page_text
 from education import Unavailable
-from .research import Research
-from . import history as H
+from .research import Research, independent, keywords, reprint
+from . import dates, history as H
 from .reporting import Report
 from .acebrain import AceBrain
 
@@ -327,6 +327,7 @@ class Run:
                 self.report.record(row, "duplicate", ["already_seen"])
                 continue
             metrics = {}
+            text = ""
             if history:
                 # Paywalls are per article: a paid story is skipped on its own
                 # (preflight "restricted") and the next one is always tried.
@@ -382,7 +383,7 @@ class Run:
                     )
                 self.report.record(row, "preflight", [reason], **metrics)
                 if reason not in {"blocked", "below_reader_threshold"}:
-                    rescued = self.rescue(row, reason)
+                    rescued = self.rescue(row, reason, text)
                     if rescued:
                         yield rescued
                 continue
@@ -390,23 +391,27 @@ class Run:
                 history.streak[row["source"]] = 0
             yield dict(candidate, _prepared_text=text)
 
-    def rescue(self, row, reason="thin_source"):
+    def rescue(self, row, reason="thin_source", first=""):
         """A thin or closed report is replaced by an open one of the same event from
         another outlet (a clustered sibling), which must pass the same access and
         reader checks. The first one is then cited as also reporting it."""
         from .study import reader_score
 
         siblings = row.get("_siblings") or []
+        short = [(row, first)] if reason == "thin_source" and first else []
         for sib in siblings:
             if sib.get("id") in self.seen:
                 continue
+            text = ""
             try:
                 text = evidence(self.crawl, sib, self.blocks)
                 candidate = dict(
                     sib, category=sib.get("_predicted_category", ""), _metrics={}
                 )
                 reader_score(candidate, text)
-            except Exception:
+            except Exception as exc:
+                if text and str(exc) == "thin_source":
+                    short.append((sib, text))
                 continue
             others = [s for s in siblings if s is not sib]
             candidate["_cluster"] = [
@@ -421,6 +426,52 @@ class Run:
                 sib["source"],
             )
             return dict(candidate, _prepared_text=text)
+        return self.together(row, short)
+
+    def together(self, row, short):
+        """An important event that two outlets each give only a few sentences: the longer
+        report leads, the other one is its second source, and both are cited."""
+        from .study import reader_score
+
+        short = sorted(short, key=lambda item: -len(item[1].split()))
+        for i, (lead, text) in enumerate(short):
+            for other, more in short[i + 1 :]:
+                about = set(keywords(lead["title"], [])) & set(E.norm(more).split())
+                if (
+                    len(more.split()) < C.SHORT_REPORT
+                    or len(about) < 2
+                    or reprint(text, more)
+                    or not independent(
+                        *(dict(label=r["source"], url=r["link"]) for r in (lead, other))
+                    )
+                ):
+                    continue
+                when = other["datetime"]
+                candidate = dict(
+                    lead,
+                    category=lead.get("_predicted_category", ""),
+                    _metrics={},
+                    _joined=dates.dated(
+                        dict(
+                            label=other["source"],
+                            url=other["link"],
+                            date=when.date().isoformat(),
+                            text=more,
+                        ),
+                        when,
+                    ),
+                )
+                try:
+                    reader_score(candidate, text)
+                except ValueError:
+                    continue
+                rest = [r for r in [row, *(row.get("_siblings") or [])] if r["id"] != lead["id"]]
+                candidate["_cluster"] = [
+                    dict(label=r["source"], url=r["link"], date=r.get("date", "")) for r in rest
+                ]
+                candidate["_siblings"] = [r for r in rest if r["id"] not in (row["id"], other["id"])]
+                print("SHORT REPORTS JOINED", lead["source"], "+", other["source"])
+                return dict(candidate, _prepared_text=text)
         return None
 
     def second_report(self, row, reason):

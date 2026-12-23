@@ -138,6 +138,37 @@ def longest_body(refs, plan):
     return int(plan.get("primary_words", len(refs[0]["text"].split())) * 0.75)
 
 
+_WEEKDAY = r"(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day,?\s+)?"
+_ASKS_WHEN = re.compile(r"\b(?:when|dates?|days?)\b", re.I)
+
+
+def undate(edit, refs, plan):
+    """The editor adds the day of publication to a report that names no day: "regained
+    the top spot on December 22, 2026". Without that phrase the sentence is right."""
+    for field, obj, k, _, v, _, _ in list(repairs(edit, refs, plan)):
+        if not isinstance(v.value, F.Date) or not v.value.month:
+            continue
+        if field == "revision" and _ASKS_WHEN.search(obj.get("question", "")):
+            continue
+        text = F.clean(obj[k])
+        phrase = re.compile(
+            rf"(?P<before>,)?(?:^|(?<=\s)|\s)(?:{'on|dated' if v.value.day else 'in'})\s+{_WEEKDAY}"
+            rf"{re.escape(v.raw)}(?![\w%])(?!\s*(?:and|or|to|-|–)\s*\d)(?P<after>,)?",
+            re.I,
+        )
+        m = phrase.search(text)
+        if not m:
+            continue
+        head, tail = text[: m.start()].rstrip(), text[m.end() :].lstrip()
+        if not head or head[-1] in ".!?":
+            tail = tail[:1].upper() + tail[1:]
+        elif m["after"] and not m["before"]:
+            head += ","
+        if len(F.sentence(text, v).split()) - len(m.group().split()) >= 5:
+            obj[k] = re.sub(r"\s+([.,;:!?])", r"\1", f"{head} {tail}".strip())
+            print("DROPPED DATE", field, v.raw)
+
+
 def _gives(detail, text):
     return F.contains(detail, text) or F.named(detail, text)
 
