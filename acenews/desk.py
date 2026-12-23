@@ -26,6 +26,12 @@ GROUP_BATCH = C.setting("desk_group_batch", 90)
 FINAL_LIMIT = C.setting("desk_events", 300)
 FINAL_BATCH = C.setting("desk_final_batch", 75)
 QUEUE_LIMIT = C.setting("desk_queue", 160)
+# The complete lists of more outlets hold thousands of reports. Those whose event no rated
+# headline has are rated as well, if keywords or a second outlet speak for them.
+UNSEEN_LIMIT = C.setting("desk_unseen", 750)
+UNSEEN_VALUE = C.setting("desk_unseen_value", 55)
+# So many reports from these lists are considered for one strong event.
+MORE_REPORTS = C.setting("desk_more_reports", 5)
 # Events that only closed outlets report are tried too, but only the best few.
 CLOSED_LIMIT = C.setting("desk_closed", 10)
 CATEGORIES = ("National", "Economy", "International", "Science", "Sports")
@@ -250,6 +256,10 @@ def _tokens(title):
     return {w for w in words if not YEAR.fullmatch(w)}
 
 
+# Two headlines that are this alike may name one event.
+SAME_EVENT = 0.42
+
+
 class Likeness:
     """How much of the rarer words two headlines share, from 0 to 1."""
 
@@ -265,19 +275,27 @@ class Likeness:
             for w in bag:
                 self.where.setdefault(w, []).append(i)
 
+    def near(self, i, inside, low, shared=2, common=400):
+        """{j: likeness} for the headlines in a range that are at least this alike to i."""
+        found = {}
+        for j in {j for w in self.bags[i] if len(self.where[w]) <= common for j in self.where[w]}:
+            if j == i or j not in inside:
+                continue
+            both = self.bags[i] & self.bags[j]
+            least = min(self.total[i], self.total[j])
+            like = sum(self.weight[w] for w in both) / least if least else 0
+            if len(both) >= shared and like >= low:
+                found[j] = like
+        return found
+
     def pairs(self, low, shared=2):
         """Pairs that are at least this alike, the most alike first."""
-        found = {}
-        for i, bag in enumerate(self.bags):
-            common = Counter(
-                j for w in bag if len(self.where[w]) <= 60 for j in self.where[w] if j > i
-            )
-            for j in common:
-                both = bag & self.bags[j]
-                least = min(self.total[i], self.total[j])
-                like = sum(self.weight[w] for w in both) / least if least else 0
-                if len(both) >= shared and like >= low:
-                    found[i, j] = like
+        count = len(self.bags)
+        found = {
+            (i, j): like
+            for i in range(count)
+            for j, like in self.near(i, range(i + 1, count), low, shared, 60).items()
+        }
         return sorted(found, key=lambda p: -found[p])
 
 
@@ -407,6 +425,78 @@ def _named(pairs):
     return [[names[k] for k in g] for g in groups if len(g) > 1]
 
 
+def unseen(rated, further):
+    """The events of the complete lists that no rated headline names, one report for each."""
+    import current_affairs as news
+
+    rows, first = [r for r in further if readable(r)], len(rated)
+    like = Likeness([r["title"] for r in [*rated, *rows]])
+    found = []
+    for i, row in enumerate(rows, first):
+        near = like.near(i, range(len(like.bags)), SAME_EVENT)
+        if min(near, default=first) < first:
+            continue
+        outlets = len({S.source_group(rows[j - first]["source"]) for j in (i, *near)})
+        value = rule_value(row)[0]
+        if value >= UNSEEN_VALUE or outlets > 1:
+            rank = news.SOURCE_PRIORITY.get(row["source"], 40)
+            found.append((outlets, value, rank, i, near, row))
+    found.sort(key=lambda item: item[:3], reverse=True)
+    known, chosen = set(), []
+    for *_, i, near, row in found:
+        if known.isdisjoint(near):
+            known.add(i)
+            chosen.append(row)
+    return chosen[:UNSEEN_LIMIT]
+
+
+def reinforce(gen, run, events, further, prefer):
+    """Give the strong events, and those without an open report, more reports from the complete
+    lists. An event was lost when its only report was paid, too short or did not pass the checks."""
+    heads = [event(rows) for rows in events]
+    wanted = [n for n, h in enumerate(heads) if h["_desk_value"] >= C.HERO or closed(h)]
+    own = [(n, r["title"]) for n in wanted for r in events[n]]
+    further = [r for r in further if readable(r)]
+    like = Likeness([t for _, t in own] + [r["title"] for r in further])
+    alike = {}
+    for i, (n, _) in enumerate(own):
+        for j, score in like.near(i, range(len(own), len(like.bags)), 0.5, shared=3).items():
+            alike[n, j] = max(score, alike.get((n, j), 0))
+    every, batches, sure = [], [], set()
+    for n in wanted:
+        links = {r["link"] for r in events[n]}
+        outlets = {r["source"] for r in events[n] if not closed(r)}
+        picks = {}
+        for score, j in sorted(((s, j) for (m, j), s in alike.items() if m == n), reverse=True):
+            row = further[j - len(own)]
+            if row["link"] not in links and row["source"] not in outlets:
+                picks.setdefault(row["source"], (score, row))
+        picks = list(picks.values())[:MORE_REPORTS]
+        if not picks:
+            continue
+        first = len(every)
+        every += [dict(heads[n], _at=n), *(dict(row, _at=n) for _, row in picks)]
+        sure |= {first + k for k, (score, _) in enumerate(picks, 1) if score >= 0.6}
+        if not batches or sum(map(len, batches[-1])) + len(picks) >= GROUP_BATCH:
+            batches.append([])
+        batches[-1].append(list(range(first, len(every))))
+    found = []
+    for batch in batches:
+        groups = separate(gen, batch, every, prefer)
+        if groups is None:
+            # Without an answer only very similar headlines count, as everywhere on the desk.
+            groups = [[c[0], *(i for i in c[1:] if i in sure)] for c in batch]
+        firsts = {c[0] for c in batch}
+        found += [every[i] for g in groups if firsts & set(g) for i in g if i not in firsts]
+    result = [list(rows) for rows in events]
+    for row in run.fresh(found):
+        # Its own headline was never judged, so it neither leads nor changes the event's value.
+        event_rows = result[row.pop("_at")]
+        category = event_rows[0]["_predicted_category"]
+        event_rows.append(dict(row, _desk_value=0, _further=True, _predicted_category=category))
+    return result
+
+
 def closed(row):
     """This page, or practically every page of its outlet, refused to be read."""
     return bool(row.get("_closed") or row.get("_outlet_closed"))
@@ -414,7 +504,7 @@ def closed(row):
 
 def worth(rows, value):
     """The event's value with a little for every further outlet that carries it."""
-    outlets = {S.source_group(r["source"]) for r in rows}
+    outlets = {S.source_group(r["source"]) for r in rows if not r.get("_further")}
     flagship = any(r["source"] in FLAGSHIP for r in rows)
     return min(100, round(value) + min(6, 2 * (len(outlets) - 1)) + 2 * flagship)
 
@@ -461,6 +551,8 @@ def event(rows):
         return (
             not closed(row),
             row.get("_feed_words", Q.MIN_PRIMARY_WORDS) >= Q.MIN_PRIMARY_WORDS,
+            # An article from this report failed our checks in an earlier edition.
+            not row.get("_tried"),
             # Not the preview of the event or a side story on it.
             row["_desk_value"] >= top - 10,
             news.SOURCE_PRIORITY.get(row["source"], 40),
@@ -471,7 +563,9 @@ def event(rows):
     ranked = sorted(rows, key=readiness, reverse=True)
     best = max(rows, key=lambda r: (r.get("_final_value", 0), r["_desk_value"]))
     value = worth(rows, best.get("_final_value", best["_desk_value"]))
-    shared = dict(_desk_value=value, _predicted_category=best["_predicted_category"])
+    shared = dict(
+        _desk_value=value, _predicted_category=best["_predicted_category"], _event=ranked[0]["id"]
+    )
     ranked = [dict(r, **shared) for r in ranked]
     primary = ranked[0]
     others = {}
@@ -523,13 +617,25 @@ def shortlist(events, most, low=0):
     return [h["_rows"] for h in arrange([h for h in heads if h["_desk_value"] >= low])[:most]]
 
 
-def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
-    """The writer's queue for today, most useful events first."""
+def safely(step, instead):
+    """More outlets must never cost the edition that the others already carry."""
+    try:
+        return step()
+    except Exception as exc:
+        print("::warning::EXAM DESK complete lists failed", type(exc).__name__)
+        return instead
+
+
+def plan(gen, run, rows, prefer=lambda *names: nullcontext(), further=()):
+    """The writer's queue for today, most useful events first. further holds the reports of the
+    complete lists, which are too many to rate."""
     import current_affairs as news
 
     stories = sorted(
         (r for r in rows if readable(r)), key=lambda r: r["datetime"], reverse=True
     )[:READ_LIMIT]
+    more = safely(lambda: run.fresh(unseen(stories, further)), []) if further else []
+    stories += more
     with prefer(*news.GEMINI_FIRST_LOOK):
         read = rate(gen, stories)
     # Wide coverage and the comparison can still lift a story that is just below the bar.
@@ -540,7 +646,9 @@ def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
     with prefer(*news.GEMINI_SCARCE_MODELS):
         compared = compare(gen, events)
     chosen = shortlist(events, QUEUE_LIMIT + 40, MIN_VALUE)
-    events = settle(gen, chosen, prefer)
+    events = settled = settle(gen, chosen, prefer)
+    if further:
+        events = safely(lambda: reinforce(gen, run, settled, further, prefer), settled)
     ready = list(map(event, events))
     shut = [r for r in ready if closed(r)]
     # A page already known to refuse is not tried again. Others of closed outlets may be free.
@@ -550,12 +658,14 @@ def plan(gen, run, rows, prefer=lambda *names: nullcontext()):
     queue = arrange([r for r in ready if not closed(r)] + tried)[:QUEUE_LIMIT]
     counts = dict(
         headlines=len(rows),
+        unseen=len(more),
         read=len(stories),
         read_by_gemini=read,
         important=len(important),
         already_published=len(published),
         compared=compared,
         joined_late=len(chosen) - len(events),
+        more_reports=sum(map(len, events)) - sum(map(len, settled)),
         events=len(ready),
         closed_only=len(shut),
         queue=len(queue),

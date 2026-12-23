@@ -32,8 +32,11 @@ def key(row):
 
 
 def skip(record):
+    """True for a page that is not worth another try by this version of the code. A report whose
+    article failed our checks gets one more: the next edition writes it anew."""
     return record and (
-        record["reason"] in PERMANENT or record.get("code_version") == VERSION
+        record["reason"] in PERMANENT
+        or (record.get("code_version") == VERSION and record.get("tries") != 1)
     )
 
 
@@ -66,7 +69,7 @@ class History:
             (
                 "_rejected_urls",
                 {key(r) for r in rows},
-                ["reason", "code_version"],
+                ["reason", "code_version", "tries"],
                 self.rejected,
             ),
         ]:
@@ -90,6 +93,10 @@ class History:
             return
         uid = key(row)
         record = dict(hash=uid, reason=reason, code_version=VERSION)
+        if not preflight and reason != "unique":
+            before = self.rejected.get(uid) or {}
+            same = before.get("code_version") == VERSION
+            record["tries"] = before.get("tries", 0) + 1 if same else 1
         self.rejected[uid] = record
         self.write("_rejected_urls", uid, record)
 

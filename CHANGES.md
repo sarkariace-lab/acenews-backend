@@ -79,6 +79,15 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - 21 of 53 articles had English in their Hindi: "Rs 24.77 lakh crore", "September 30, 2026", "Ministry of Commerce and Industry". The quiz writer had even been told that names may stay in Latin letters. acenews/hindi.py now writes amounts, dates and units in Hindi and takes the names of ministries and institutions from acenews/config/hindi_names.json. The ministries are those of the Hindi text of the Allocation of Business Rules. Other names of two or more words go through the local translator, and an answer with other figures or English left in it is not used. Acronyms, single names such as SpaceX and a name in brackets stay.
 - The check after that clean-up still asked for the Latin letters of an acronym, so "14 अरब डॉलर" for "USD 14 billion" or "संयुक्त राष्ट्र महासभा" for "UN General Assembly" sent right Hindi back. The two runs of the day asked for 14 such repairs. A currency or unit beside a figure is now left to the number check, which compares it anyway, and UN, US, ODI, BC and some 20 other acronyms may be written out as newspapers do. A missing one still fails.
 
+## No big story missed (23 December, evening)
+
+- The desk now also reads the complete lists of 20 more open outlets, about 3,300 reports a day: Economic Times and its trade desks, ThePrint, India Today, Business Today, Outlook, The Statesman, Times Now, Free Press Journal, ABP Live, Bar and Bench, Devdiscourse, Asianet Newsable and the full lists of Mint, LiveLaw and BusinessLine (`OPEN_SITEMAPS`). All answered GitHub's machines. PIB, RBI, Business Standard and the Express group refuse automated readers and stay out.
+- Of these, only events that no other headline reports are rated by Gemini (about 700, 15 requests): keywords or a second outlet must speak for them. On 23 December this found the Coir scheme, the PLI for autos, NITI Aayog's IP policy, SEBI's new rules and five shipbuilding clusters.
+- Strong events (70 and more), and events that only paid pages report, get up to five more open reports from these lists. Gemini confirms that they tell the same event (2 to 5 requests). They are the replacement when the first report is paid, too short or its article fails our checks. On 23 December 51 strong events would have had 124 more reports.
+- A report whose article failed our checks is tried once more in the next edition, after the event's other reports.
+- The log and the summary of a run now name every story of value 80 or more that got no article, and why (`BIG STORY MISSED`).
+- Paid press releases in the frame of a news page are refused, and from Devdiscourse only what PTI, ANI and Reuters wrote is taken. Asianet's headlines are machine-made, so it is never the only source.
+
 ## Two editions a day (23 December, evening)
 
 - The news runs twice a day: 50 articles at midnight in India and 25 at 13:30, when Gemini's free requests for the day have just been renewed. The Cloudflare Worker starts both (mode nightly and mode midday). GitHub's own schedule at 00:00 and 13:40 is only the fallback and publishes nothing if the Worker's edition of that time already ran.

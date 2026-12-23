@@ -6,14 +6,14 @@ from urllib.parse import urlsplit
 import feedparser
 from bs4 import BeautifulSoup
 from acenews import config as C, editor as E, storage as S, pipeline as P
-from acenews.fetch import Crawler, Restricted, canonical, feed_text, page_text
+from acenews.fetch import AGENCY_AUTHOR, Crawler, Restricted, canonical, feed_text, page_text
 from education import Unavailable
 from .research import Research, independent, keywords, reprint
 from . import dates, history as H, sitemaps
 from .reporting import Report
 from .acebrain import AceBrain
 
-from current_affairs import FULL_TEXT_FEEDS, NEWS_SITEMAPS, RSS_SOURCES
+from current_affairs import AGENCY_COPIES, FULL_TEXT_FEEDS, NEWS_SITEMAPS, OPEN_SITEMAPS, RSS_SOURCES
 
 publish_gate = P.publish_gate
 FIRESTORE_COLLECTION = "current_affairs"
@@ -22,8 +22,8 @@ FIRESTORE_COLLECTION = "current_affairs"
 def registry():
     override = C.setting("sources", {})
     result = {}
-    for name, feed, *sections in [*RSS_SOURCES, *NEWS_SITEMAPS]:
-        kind = "sitemaps" if sections else "feeds"
+    lists = [("feeds", RSS_SOURCES), ("sitemaps", NEWS_SITEMAPS), ("further", OPEN_SITEMAPS)]
+    for kind, (name, feed, *sections) in ((kind, row) for kind, rows in lists for row in rows):
         entry = (feed, *sections) if sections else feed
         if name in result:
             result[name][kind].append(entry)
@@ -36,7 +36,9 @@ def registry():
             base_url=base,
             feeds=[],
             sitemaps=[],
+            further=[],
             full_text_feed=name in FULL_TEXT_FEEDS,
+            agency_only=name in AGENCY_COPIES,
             fetch_mode="rss_summary" if name.startswith("Google News") else "full_text",
             blocked=False,
         )
@@ -62,7 +64,7 @@ def crawler(blocks):
         urlsplit(url).hostname
         for s in registry().values()
         if active(s, blocks)
-        for url in (s["base_url"], *s["feeds"], *(url for url, _ in s["sitemaps"]))
+        for url in (s["base_url"], *s["feeds"], *(url for url, _ in [*s["sitemaps"], *s["further"]]))
     }
     # A feed on www.newsonair.gov.in links to newsonair.gov.in, and the reverse.
     hosts |= {
@@ -144,14 +146,17 @@ def full_text(entry):
     return max(parts, key=len, default="")
 
 
-def entries(crawl, s, blocks, failures=None):
+def entries(crawl, s, blocks, failures=None, further=False):
+    """The recent reports of an outlet. further asks for those of its complete list, which the
+    exam desk does not rate one by one."""
     if not active(s, blocks):
         return
     found = {}
     shut = 0
     # The feeds come first: their entries also have a summary.
     feeds = s["feeds"] if "feeds" in s else [s["feed"]]
-    for url, sections in [*((url, None) for url in feeds), *s.get("sitemaps", ())]:
+    lists = s["further"] if further else [*((url, None) for url in feeds), *s.get("sitemaps", ())]
+    for url, sections in lists:
         items = read_feed(crawl, s, url, failures, sections)
         if items is None:
             # An outlet that stays closed must not hold up the night for each feed.
@@ -231,7 +236,10 @@ def evidence(crawl, row, blocks):
             if "<p" in row["source_text"]
             else row["source_text"]
         )
-    return page_text(crawl.get(row["link"]).text, row.setdefault("_headings", []))
+    page = crawl.get(row["link"]).text
+    if s.get("agency_only") and not AGENCY_AUTHOR.search(page):
+        raise ValueError("unreliable_page")
+    return page_text(page, row.setdefault("_headings", []))
 
 
 def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
@@ -276,6 +284,7 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
             "below_reader_threshold",
             "incomplete_generation",
             "thin_source",
+            "unreliable_page",
             "source_unavailable",
             "host_backoff",
             "oversize",
@@ -371,6 +380,7 @@ class Run:
                         "oversize",
                         "redirect_limit",
                         "thin_source",
+                        "unreliable_page",
                         "below_reader_threshold",
                     }
                     else (
@@ -528,6 +538,27 @@ class Run:
         rows = list(entries(self.crawl, source, self.blocks, self.failed_feeds))
         if isinstance(self.gen, AceBrain) and source["fetch_mode"] == "full_text":
             self.gen.research.index(rows)
+        return self.fresh(rows)
+
+    def further(self):
+        """The reports of the day from the complete lists of more open outlets."""
+        rows, outlets = [], 0
+        for name, source in registry().items():
+            if not source["further"]:
+                continue
+            try:
+                found = list(entries(self.crawl, source, self.blocks, self.failed_feeds, further=True))
+            except Exception as error:
+                # One outlet that cannot be read must not cost the edition.
+                print("::warning::SOURCE SKIPPED", name, type(error).__name__)
+                continue
+            rows += [row for row in found if row["id"] not in self.seen]
+            outlets += bool(found)
+        print("FURTHER REPORTS", len(rows), "from", outlets, "outlets")
+        return rows
+
+    def fresh(self, rows):
+        """Those that are no article yet. Marks the pages that refused to be read before."""
         self.seen.update(
             S.existing_articles(
                 self.db, (row["id"] for row in rows if row["id"] not in self.seen)
@@ -540,6 +571,8 @@ class Run:
             record = self.history.rejected.get(H.key(row))
             if H.skip(record):
                 row["_closed"] = record["reason"]
+            elif record and record.get("tries"):
+                row["_tried"] = True
         return fresh
 
     def process(self, row):

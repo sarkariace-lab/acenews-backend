@@ -367,15 +367,31 @@ SOURCE_PRIORITY = {
     "Mint": 79,
     "UN News": 78,
     "Deccan Herald": 76,
+    "ET Government": 75,
+    "ET BFSI": 75,
+    "ET EnergyWorld": 75,
+    "ET Infra": 75,
+    "ET HealthWorld": 75,
+    "Bar and Bench": 75,
     "The Tribune": 74,
     "NDTV": 72,
+    "India Today": 71,
     "Hindustan Times": 70,
+    "Business Today": 69,
     "Times of India": 65,
+    "The Statesman": 64,
+    "Outlook India": 62,
     "Indian Express Sports": 60,
+    "Free Press Journal": 56,
     "Hindustan Times Sports": 55,
+    "Times Now": 54,
+    "ABP Live": 52,
     "BBC World": 50,
     "Al Jazeera": 48,
     "BBC Sport": 45,
+    "Devdiscourse": 44,
+    # Its headlines and summaries are machine-made, so it never is the only source.
+    "Asianet Newsable": 20,
 }
 
 
@@ -526,6 +542,79 @@ NEWS_SITEMAPS = [
         r"/news/(?:india|world|defence|health|science-technology)/",
     ),
 ]
+
+# (outlet, news sitemap, sections). The complete lists of more open outlets, about 4,000 reports
+# a day. The exam desk does not rate them all, see desk.unseen and desk.reinforce: it takes from
+# them the events that no headline above reports, and an open report for a strong event whose own
+# report is paid, too short or could not be written. All open to GitHub's machines (December 2026).
+_ET_LIST = _ET + "etstatic/sitemaps/et/news/sitemap-"
+_ET_NEWS = (
+    r"/(?:news/(?!short-videos|sports|elections|company|international/us)|industry/|small-biz/|tech/|environment"
+    r"|world/(?!us/|real-estate)|markets/stocks/news)"
+)
+
+
+def _et_desk(name):
+    """The trade desks of the Economic Times each have a list of the last 48 hours."""
+    return f"https://{name}.economictimes.indiatimes.com/jcms-sitemaps/{name}/48hours/sitemap-48hours.xml"
+
+
+OPEN_SITEMAPS = [
+    ("Economic Times", _ET_LIST + "today.xml", _ET_NEWS),
+    ("Economic Times", _ET_LIST + "yesterday.xml", _ET_NEWS),
+    ("ET Government", _et_desk("government"), r"/news/"),
+    ("ET BFSI", _et_desk("bfsi"), r"/(?:news|articles)/"),
+    ("ET EnergyWorld", _et_desk("energy"), r"/news/"),
+    ("ET Infra", _et_desk("infra"), r"/news/"),
+    ("ET HealthWorld", _et_desk("health"), r"/news/"),
+    (
+        "ThePrint",
+        "https://theprint.in/googlenews.xml",
+        r"/(?:india|economy|defence|diplomacy|judiciary|science|environment|health|world|sport)/",
+    ),
+    (
+        "The Hindu BusinessLine",
+        _BL + "sitemap/googlenews/all/all.xml",
+        r"/(?:economy|money-and-banking|news|companies|info-tech)/",
+    ),
+    (
+        "Mint",
+        "https://www.livemint.com/sitemap/today.xml",
+        r"/(?:news(?!/us-news)|industry|economy|politics|science|environment)",
+    ),
+    ("LiveLaw", "https://www.livelaw.in/news-sitemap-daily.xml", r"/(?:supreme-court|high-court|top-stories|news-updates|sc-judgments)"),
+    ("Bar and Bench", "https://www.barandbench.com/news_sitemap.xml", r"/news/"),
+    (
+        "India Today",
+        "https://www.indiatoday.in/news-it-sitemap.xml",
+        r"/(?:india/(?:story|law-news)|world/story|science|health|business/story|environment|sports)/",
+    ),
+    (
+        "Business Today",
+        "https://www.businesstoday.in/rssfeeds/news-sitemap.xml",
+        r"/(?:india|latest/(?:economy|world)|world/story|union-budget|industry)/",
+    ),
+    ("Outlook India", "https://www.outlookindia.com/oisitemap-news.xml", r"/(?:national|international|sports)/"),
+    ("The Statesman", "https://www.thestatesman.com/googlenews.xml", r"/(?:india|world|business|sports|science|technology)/"),
+    (
+        "Free Press Journal",
+        "https://www.freepressjournal.in/google-news-sitemap.xml",
+        r"/(?:india|business|world|sports)/",
+    ),
+    (
+        "Times Now",
+        "https://www.timesnownews.com/google-news-sitemap-en.xml",
+        r"/(?:india|world(?!/us)|business-economy/economy|technology-science|health|sports)/",
+    ),
+    ("ABP Live", "https://news.abplive.com/google-news-sitemap.xml", r"/(?:news|business|health|science|sports)/"),
+    # The reports of the agencies PTI, ANI and Reuters in full, see AGENCY_COPIES.
+    ("Devdiscourse", "https://www.devdiscourse.com/rss/googlenews", r"/article/(?!entertainment|lifestyle|games)"),
+    ("Asianet Newsable", "https://newsable.asianetnews.com/news/sitemap.xml", r"/(?:india|business|world|sports)/"),
+]
+
+# Only what the agencies wrote is taken from these outlets, not what their own desk makes of
+# a press release.
+AGENCY_COPIES = frozenset({"Devdiscourse"})
 
 # These feeds carry the complete story. Their web pages often do not.
 FULL_TEXT_FEEDS = {"Akashvani News", "DD News"}
@@ -4579,7 +4668,7 @@ def main():
     # EXAM DESK: VALUE EVERY HEADLINE, ONE ROW PER EVENT
     # ========================================================
 
-    processing_queue = desk.plan(generation, run, all_articles, prefer_gemini_models)
+    processing_queue = desk.plan(generation, run, all_articles, prefer_gemini_models, run.further())
 
     print_source_summary(processing_queue)
     print(
@@ -5058,6 +5147,7 @@ def main():
 
     print("ACEBRAIN SUMMARY", " ".join(f"{k}={n}" for k,n in sorted(generation.stats.items())))
     reason = "article_limit" if len(processed_articles)>=MAX_ARTICLES else run.stop_reason
+    run.report.missed(processing_queue)
     run.report.finish(len(processed_articles),generation,reason)
     run.history.flush()
     internal_errors=any(item["stage"]=="internal_error" for item in run.report.data["items"])
