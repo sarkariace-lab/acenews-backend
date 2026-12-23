@@ -8,7 +8,7 @@ import pytest
 
 import current_affairs as news
 import education as edu
-from acenews import acebrain, mcq, precision
+from acenews import acebrain, facts, mcq, precision
 from test_education import examiner, fixture, replies
 
 ASK_EN = "Which of the statements given above is/are correct?"
@@ -416,3 +416,17 @@ def test_the_request_asks_for_statements_that_can_change_places():
         assert wanted in edu.QUIZ_PROMPT
     fields = edu.QUIZ_REVIEW_SCHEMA["properties"]["results"]["items"]["properties"]
     assert fields["answers"]["items"]["enum"] == ["false", "not_given", "true"]
+
+
+@pytest.mark.parametrize("text, dates", [
+    ("1. The laboratory accepted 79 readings in March.\n2. Testing removes nothing.", []),
+    ("1. The rules apply from May.\n3. They end in Dec.", []),
+    ("The scheme starts in April. 15 states have joined.", []),
+    ("It was launched on Dec. 22, 2026 in Pune.", ["Dec. 22, 2026"]),
+    ("It was launched on 22 Dec. 2026 in Pune.", ["22 Dec. 2026"]),
+    ("It was launched on May 3 and ended on 5 June.", ["May 3", "5 June"]),
+])
+def test_a_month_at_the_end_of_a_statement_takes_no_number(text, dates):
+    """"... in March." and the "2." of the next statement were read as March 2. The Hindi has
+    no such date, so a right question was thrown away."""
+    assert [s.raw for s in facts.spans(text) if isinstance(s.value, facts.Date)] == dates

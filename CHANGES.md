@@ -39,6 +39,12 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - The standing sentence about the eight core industries at the end of the monthly report describes the old series and is left out when the report is read. Numbers written as they are read on the radio ("one thousand 660 crore") become 1,660 crore.
 - Articles write December 22 instead of 22 Dec. A headline may not present a plan as done. Sentences about "the evidence" or "a research paper", and a replaced law in the article, get one repair and never cost the article.
 
+## Corrections of published articles (23 December)
+
+- Five of the 28 articles had facts or answers that were wrong when they went live. acenews/config/corrections/2026-12-23.json holds the exact old and new wording of each, the reason and the pages it was checked against. acenews/corrections.py replaces the wording in every copy, renews the hashes, runs the checks of a new article and writes the article and its questions in one transaction. A withdrawn, blocked or meanwhile changed article is left alone, and a second run changes nothing.
+- Start the workflow "AceNews corrections" by hand. Without apply it only lists what would change. For a new correction add a file to that folder; to undo one, add a file with old and new exchanged.
+- A month at the end of a statement no longer takes the number of the next one. "... in March." followed by "2." was read as March 2, which the Hindi does not have, so a right question was thrown away.
+
 ## After run 118
 
 - The newsroom now cleans both references before extracting facts. It removes bylines, disclosures, related links, calendars, market widgets and reading controls. The article plan keeps at most eight required values and names through every edit and replay. The shared English and Hindi parser handles equivalent monetary amounts, units, number words, ranges and partial dates. Unsupported values and coverage below 60% still block publication. Headline rewording, name case and absent currency labels receive separate treatment. See EDUCATION.md for the full policy.
