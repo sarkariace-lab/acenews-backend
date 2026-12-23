@@ -79,6 +79,19 @@ def test_only_the_named_question_changes():
     assert {k for k in b if b[k] != a[k]} == {"quiz"}
 
 
+def test_english_left_in_the_hindi_leaves_the_english_text_alone():
+    a = story()
+    third = dict(KEY["quiz"]["q03"], hi=[["March में", "मार्च में"]])
+    b = K.corrected(a, dict(hi=[["परिषद", "council"]], quiz=dict(q03=third)))
+    assert "council" in str(b["localizations"]["hi"]) and "परिषद" not in str(b["localizations"]["hi"])
+    assert b["localizations"]["en"] == a["localizations"]["en"]
+    third = [q for q in b["quiz"] if q["question_id"] == "q03"][0]["localizations"]
+    assert "मार्च में 79" in third["hi"]["question"] and "March" not in str(third["hi"])
+    assert "in March." in third["en"]["question"]
+    with pytest.raises(ValueError, match="wording_not_found"):
+        K.corrected(a, dict(KEY, hi=[["The local council does.", "नगर पालिका"]]))
+
+
 @pytest.mark.parametrize("change, fault", [
     (dict(text=[["These words are nowhere", "New words"]]), "wording_not_found"),
     (dict(text=[["moving from periodic reports", "moving from 12 reports"]]), "numbers and dates must match"),

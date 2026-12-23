@@ -109,6 +109,10 @@ GEMINI_MAX_ATTEMPTS_PER_MODEL = 3
 # the whole edition. Seconds between the attempts.
 GEMINI_PATIENT_PAUSES = (8, 16, 32)
 
+# The seconds of one run that may go to overloaded models this way. On 23 December
+# all three were busy, and four requests of the exam desk took 20 minutes.
+GEMINI_PATIENT_LIMIT = 480
+
 GEMINI_INITIAL_RETRY_DELAY_SECONDS = 0.9
 
 GEMINI_RETRYABLE_STATUS_CODES = {
@@ -2718,6 +2722,14 @@ def parse_json_response(
 _last_reviewer = None
 _preferred_models = ()
 _busy_seconds = 0
+_patient_seconds = 0
+
+
+def patience(seconds):
+    """Count the time lost with a busy scarce model. False when the limit is reached."""
+    global _patient_seconds
+    _patient_seconds += seconds
+    return _patient_seconds < GEMINI_PATIENT_LIMIT
 
 
 @contextmanager
@@ -3012,15 +3024,18 @@ def ask_gemini_models(
             + ":generateContent"
         )
 
+        patient = model in _preferred_models and model in GEMINI_SCARCE_MODELS
         pauses = (
             GEMINI_PATIENT_PAUSES
-            if model in _preferred_models and model in GEMINI_SCARCE_MODELS
+            if patient
             else tuple(map(get_gemini_retry_delay, range(GEMINI_MAX_ATTEMPTS_PER_MODEL - 1)))
         )
 
         for attempt in range(
             len(pauses) + 1
         ):
+
+            began = time.monotonic()
 
             try:
 
@@ -3134,6 +3149,7 @@ def ask_gemini_models(
                         attempt
                         <
                         len(pauses)
+                        and (not patient or patience(time.monotonic() - began + pauses[attempt]))
                     ):
 
                         delay = pauses[attempt]
@@ -3204,6 +3220,7 @@ def ask_gemini_models(
                     attempt
                     <
                     len(pauses)
+                    and (not patient or patience(time.monotonic() - began + pauses[attempt]))
                 ):
 
                     delay = pauses[attempt]

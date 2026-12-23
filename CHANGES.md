@@ -46,10 +46,42 @@ All 28 articles and 132 questions of the first long night were read. The stories
 - The Tribune is new. Its pages are open, and it has the agency reports in full. Indian Express and Financial Express answer 403 to GitHub's machines. The place and "(ANI)" at the start of such a report and the note at its end are taken off.
 - The desk reads up to 2,400 headlines instead of 1,400. An edition has about 1,900, which costs about 11 more requests.
 
+## Days, counts, Houses and studies that no report gives (23 December)
+
+- An article on rare diseases was dated December 23, the day its report came out. The policy had changed the day before. The value check accepted the date because the source had the year 2026 in "2026-27". A date must now be given as exactly as the article states it. Only the year may be added to a day and month.
+- "This financial support" was read as the financial year 2026-27, and "over the previous year" was counted from today even if the sentence spoke of 2025-26. Both are fixed in acenews/dates.py.
+- A day stays only if a sentence or the headline of a report speaks of it. The day on which the second report came out no longer counts. "The RBI warned on December 22" also needs a report in which the RBI spoke that day: it had taken the day of the UN weather agency. Otherwise the day is taken out and the sentence kept. The log says DROPPED DATE.
+- Of 141 days in the articles that were live, this takes out the wrong ones only.
+- "Sorts diseases into two groups" is taken out if no report gives that number. The report had only named Group 1 and Group 2 for five new diseases. The log says DROPPED COUNT.
+- "Parliament Approves Additional Funding" was the headline of a report in which only the Lok Sabha had approved it. If the reports know of one House only, the headline and the summary name that House. The log says RIGHT HOUSE.
+- Hindi: "common trap" had become "सामान्य जाल" (a net) in 15 of 42 articles and "High Commissioner" "उच्च आयुक्त". Articles and quizzes now say "आम गलती" and "उच्चायुक्त".
+- A research paper found by its words alone is no second source. It is looked for only if the report itself is about research. The four articles that had such a paper had long enough reports without it.
+- "Ten trade agreements covering 39 countries" had become "39 trade agreements", with a quiz question on it. The value check only sees that 39 is in the report. The auditor now gets every day, and every number that stands before another word than in the report, together with the report's own sentence (values_to_check). Over 46 live articles that is about two days per article and nine numbers in all.
+- "In 2026" had become "2026 Fiscal Year", which means 2025-26 in India. A fiscal year is now written as the report writes it. The log says RIGHT YEAR.
+- A page with live updates mixes many events and changes all day. Such pages are left out when the reports are collected.
+- Static facts have to be about something the story names or deals with, and for an index, award or day they say first who publishes or gives it. A tourism index had come with the Indian Forest Act.
+- A quiz called "The Secretary approved the guidelines on December 20" correct. The article has a review on December 20 and an approval without a day. A statement that the key calls right now has to share a word for its event with a sentence of the article on that day, otherwise the question is asked for again (day_of_another_event). Among 246 live questions it finds this one only.
+- "The report does not state that ..." is no answer for a student. The editor gets one chance to write it anew, as for other talk about sources.
+- Hindi: millets are "श्री अन्न". "बाजरा" is pearl millet only.
+
+## Big stories that small things cost, and English in the Hindi (23 December, afternoon)
+
+- The run of the afternoon reached its 25 articles, but seven stories with an exam value above 80 fell on the way. Each reason is now gone or costs one repair instead of the story:
+  - "two" as a word in a report was a missing figure for the India-Germany summit. A bare small count may now be missing or written as a digit.
+  - "Mandhana, 30," and "30 वर्षीय" are the same age. The value check saw a number without its unit.
+  - A detail of the second source that is cited but not explained costs one repair, never the article.
+  - If the auditor refuses the second source as context, the article is written again from the main report alone. The log says SECOND SOURCE DROPPED.
+  - Notes of the editor that are refused are asked for a second time, with the reasons. The log says EDITOR NOTES refused.
+  - The shortest report has 154 words instead of 174 (body_margin 25). The three open reports on the new head of BSNL had 158 to 163.
+- The exam desk waited 20 minutes for three overloaded models. All waiting of this kind together may now take 8 minutes, after that the next model is asked.
+- The auditor writes a verdict on every sentence, with the words of the report that settle it, before it decides. It had approved "39 trade agreements" from a report on ten agreements with 39 countries, because it had to answer "approved" first. Tried on real articles with their reports and on five with one fact turned round: it finds the 39 agreements in all four places, a Security Council that "appoints" instead of recommending, and a wrong city, and it approves the right articles as before. One reversed statement of a politician still gets through. An edition with a contradicted sentence never passes, and the editor gets the sentence beside the words of the report.
+- "Introduced the Bill on December 23" had the day of the debate, the Bill had come two days earlier. A step such as introduced, passed or signed keeps no day if the reports put the same step on another day. In 48 live articles this finds that Bill only. The log says DROPPED DATE.
+- 21 of 53 articles had English in their Hindi: "Rs 24.77 lakh crore", "September 30, 2026", "Ministry of Commerce and Industry". The quiz writer had even been told that names may stay in Latin letters. acenews/hindi.py now writes amounts, dates and units in Hindi and takes the names of ministries and institutions from acenews/config/hindi_names.json. The ministries are those of the Hindi text of the Allocation of Business Rules. Other names of two or more words go through the local translator, and an answer with other figures or English left in it is not used. Acronyms, single names such as SpaceX and a name in brackets stay.
+
 ## Corrections of published articles (23 December)
 
 - Five of the 28 articles had facts or answers that were wrong when they went live. acenews/config/corrections/2026-12-23.json holds the exact old and new wording of each, the reason and the pages it was checked against. acenews/corrections.py replaces the wording in every copy, renews the hashes, runs the checks of a new article and writes the article and its questions in one transaction. A withdrawn, blocked or meanwhile changed article is left alone, and a second run changes nothing.
-- Start the workflow "AceNews corrections" by hand. Without apply it only lists what would change. For a new correction add a file to that folder; to undo one, add a file with old and new exchanged.
+- Start the workflow "AceNews corrections" by hand. Without apply it only lists what would change. For a new correction add a file to that folder; to undo one, add a file with old and new exchanged. Pairs under "hi" change the Hindi side only.
 - A month at the end of a statement no longer takes the number of the next one. "... in March." followed by "2." was read as March 2, which the Hindi does not have, so a right question was thrown away.
 
 ## Old articles out of the app (23 December)

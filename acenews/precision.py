@@ -625,8 +625,11 @@ def plan_problems(en, ids, plan):
         for idx, fact in zip(ids, en["key_facts"])
     ):
         yield "key_facts", "missing_context_fact", f"Explain the specific finding containing [{detail}] from reference {source}. Cite it and retain the exact date or study year."
-    if not any(
-        F.contains(detail, v) or F.named(detail, v)
-        for v in (en["background"], en["content"])
-    ):
-        yield "background", "unused_context", f"Explain why [{detail}] matters for this event. Respect the date, scope and limitations of reference {source}."
+
+
+def unexplained_context(en, plan):
+    """The advice for the background if it leaves out the detail of the second report."""
+    detail = plan["context_source"] and plan["context_detail"]
+    if detail and not any(F.contains(detail, v) or F.named(detail, v) for v in (en["background"], en["content"])):
+        return f"Explain why [{detail}] matters for this event. Respect the date, scope and limitations of reference {plan['context_source']}."
+    return ""

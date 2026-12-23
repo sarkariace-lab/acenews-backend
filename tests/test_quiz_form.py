@@ -430,3 +430,66 @@ def test_a_month_at_the_end_of_a_statement_takes_no_number(text, dates):
     """"... in March." and the "2." of the next statement were read as March 2. The Hindi has
     no such date, so a right question was thrown away."""
     assert [s.raw for s in facts.spans(text) if isinstance(s.value, facts.Date)] == dates
+
+
+def test_a_quiz_uses_the_words_of_hindi_newspapers():
+    hi = dict(question="भारत के उच्च आयुक्त कौन हैं?", options=["उप उच्च आयुक्त", "क", "ख", "ग"], explanation="एक सामान्य जाल यह है।")
+    q = dict(localizations=dict(en=dict(question="", options=[], explanation="A common trap."), hi=hi))
+    mcq.tidy(q)
+    assert (hi["question"], hi["options"][0]) == ("भारत के उच्चायुक्त कौन हैं?", "उप उच्चायुक्त")
+    assert "आम गलती" in hi["explanation"]
+
+
+# --- a day belongs to its event ------------------------------------------------------
+
+CENTRES = (
+    "The initiative follows a review by the Union Health Secretary on December 20, 2026. The Union Health Secretary has "
+    "already approved these operational guidelines. Training starts at six institutions."
+)
+
+
+@pytest.mark.parametrize("statement, wrong", [
+    ("The Union Health Secretary approved the operational guidelines on December 20, 2026.", True),
+    ("The Union Health Secretary carried out a review on December 20, 2026.", False),
+    ("The Union Health Secretary reviewed the initiative on 20 December 2026.", False),
+    ("The Union Health Secretary approved the operational guidelines in December 2026.", False),
+    ("The Union Health Secretary has approved the operational guidelines.", False),
+])
+def test_an_undated_event_does_not_take_the_day_of_another(statement, wrong):
+    other = "The training of health workers starts at sixteen institutions."
+    q = stated([statement, other], ["क", "ख"], ("", ""))
+    assert mcq.day_of_another_event(q, edu.is_statement_question, CENTRES) == (statement if wrong else "")
+
+
+def test_a_false_statement_may_have_any_day():
+    q = stated(["Training starts at six institutions of the country.",
+                "The Union Health Secretary approved the operational guidelines on December 20, 2026."], ["क", "ख"], ("", ""))
+    assert mcq.day_of_another_event(q, edu.is_statement_question, CENTRES) == ""
+
+
+def test_a_direct_question_may_use_its_own_words_for_the_event():
+    q = direct_question("On which date did the Union Health Secretary inspect the plan?", "December 20, 2026",
+                        "The initiative follows a review by the Union Health Secretary on December 20, 2026.")
+    assert mcq.day_of_another_event(q, edu.is_statement_question, CENTRES) == ""
+    q = direct_question("What did the Union Health Secretary approve on December 20, 2026?", "operational guidelines",
+                        "The Union Health Secretary has already approved these operational guidelines.")
+    assert mcq.day_of_another_event(q, edu.is_statement_question, CENTRES)
+
+
+def direct_question(question, answer, evidence):
+    return dict(correct_option_index=0, source_evidence=evidence,
+                localizations=dict(en=dict(question=question, options=[answer, "x", "y", "z"], explanation="")))
+
+
+def test_a_quiz_leaves_out_a_day_of_another_event():
+    article, _, questions = fixture()
+    article["background"] = CENTRES
+    wrong = "The Union Health Secretary approved the operational guidelines on December 20, 2026."
+    right = "Training for the new centres starts at six institutions."
+    q = stated([right, wrong], ["नए केंद्रों के लिए प्रशिक्षण छह संस्थानों में शुरू होता है।",
+                                "केंद्रीय स्वास्थ्य सचिव ने 20 दिसंबर, 2026 को परिचालन दिशानिर्देशों को मंजूरी दी।"],
+               ("Both statements are correct.", "दोनों कथन सही हैं।"), index=2)
+    q["source_evidence"] = "Training starts at six institutions."
+    g = generator(dict(status="ready", questions=[q, *deepcopy(questions)]), examiner(questions))
+    asked = [x["localizations"]["en"]["question"] for x in g.quiz(article)]
+    assert len(asked) == 5 and not any("December 20" in question for question in asked)

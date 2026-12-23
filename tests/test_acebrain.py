@@ -84,7 +84,7 @@ HI = dict(
     why_it_matters="समय से सूचना मिलने पर लोग दूसरा सुरक्षित स्रोत तलाश सकते हैं।",
     exam_relevance="जाँच और शोधन का अंतर समझें। जाँच प्रदूषण बताती है और शोधन उसे हटाता है।",
     key_facts=[
-        "March में प्रयोगशाला ने 79 नतीजे स्वीकार किए।",
+        "मार्च में प्रयोगशाला ने 79 नतीजे स्वीकार किए।",
         "नदी के पास छह केंद्र नमूने लेंगे।",
         "मासिक रिपोर्ट की जगह अब तत्काल सूचना मिलेगी।",
     ],
@@ -119,7 +119,7 @@ def run(
     )
     g.translator.translate.side_effect = lambda s: "प्रारूप"
 
-    def ask(prompt, data, schema):
+    def ask(prompt, data, schema, **options):
         if prompt.startswith("Repair this one sentence"):
             assert set(data) == {"sentence", "source_sentence", "expected"}
             return {"sentence": data["sentence"]}
@@ -157,6 +157,8 @@ def run(
             return deepcopy(hi.pop(0))
         if prompt == study.EDIT and isinstance(edit, list):
             return deepcopy(edit.pop(0))
+        if prompt == study.AUDITOR and isinstance(review, list):
+            return deepcopy(review.pop(0))
         return deepcopy(
             {
                 study.EDIT: EDIT if edit is None else edit,

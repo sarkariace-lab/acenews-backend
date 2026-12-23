@@ -30,9 +30,14 @@ _MONTH = re.compile(
     r"[\s-]+(?P<month>" + "|".join(MONTHS[1:]) + r")\b(?!\s*,?\s*\d|\s+Day\b)"
     r"(?:\s+(?P<year>this|last|next)\s+year\b)?"
 )
+# "This financial support" and "this fiscal deficit" name no year.
 _PERIOD = re.compile(
-    r"\b(?P<which>this|current|last|previous|next)\s+(?P<span>month|year|fiscal|financial)\b", re.I
+    r"\b(?P<which>this|current|last|previous|next)\s+(?P<span>month|year|financial(?=\s+year\b)"
+    r"|fiscal(?!\s+(?:burden|consolidation|deficit|discipline|gap|health|management|measure|package|policy"
+    r"|position|prudence|slippage|space|stimulus|support|target)))\b",
+    re.I,
 )
+_NAMED = re.compile(r"\b(?:(?:1[89]|20|21)\d\d|FY ?\d\d|" + "|".join(MONTHS[1:]) + r")\b")
 _AHEAD = re.compile(
     r"\b(?:will|shall|would|may|can|could|scheduled|slated|set to|due|(?:un)?likely|expect(?:s|ed)?|plans? to"
     r"|to be|is to|are to)\b",
@@ -91,7 +96,7 @@ def _read(sentence, earlier, day):
             gap = -((day.weekday() - target) % 7 or 7 * (m["which"] == "last"))
         yield m["day"], full(day + timedelta(gap))
     for m in _MONTH.finditer(sentence):
-        month, year = MONTHS.index(m["month"]), day.year
+        month, year, past = MONTHS.index(m["month"]), day.year, False
         if m["year"]:
             year += {"last": -1, "this": 0, "next": 1}[m["year"]]
         elif m["lead"] == "this":
@@ -100,14 +105,20 @@ def _read(sentence, earlier, day):
             year += month < day.month
         elif _PAST.search(sentence):
             year -= month > day.month
+            past = True
         else:
             # "In April the region enters its lean season" may be last year or next.
             continue
-        # "In 2021 he was held, and freed in May" is not about this year.
+        # "In 2021 he was held, and freed in May" is not about this year. A year to come says
+        # nothing about the past: "He will retire in 2034. The strength was raised in May."
         others = {int(y) for y in _YEAR.findall(earlier + " " + sentence)} - {year}
+        others = {y for y in others if not past or y < year}
         if m["year"] or not others:
             yield m["month"], f"{m['month']} {year}"
     for m in _PERIOD.finditer(sentence):
+        # "In 2025-26 filings grew 37.5% over the previous year" counts back from 2025-26.
+        if m["which"].lower() == "previous" and _NAMED.search(earlier + " " + sentence):
+            continue
         by = {"last": -1, "previous": -1, "next": 1}.get(m["which"].lower(), 0)
         span = m["span"].lower()
         word = " ".join(m.group().lower().split())

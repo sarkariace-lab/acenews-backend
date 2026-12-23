@@ -176,6 +176,7 @@ TALK = dict(question="Does the evidence prove that rivers are clean?", answer="N
     "The second source confirms the financial scale of the contract.",
     "A 2025 research paper identifies the approach as a strategy.",
     "Research indicates that the medal haul rose.",
+    "The report does not state that these centres replace private clinics.",
 ])
 def test_talk_about_sources_is_found(text):
     [(key, code, advice)] = study.wording(dict(key_facts=["The council met.", text]))
@@ -188,6 +189,7 @@ def test_talk_about_sources_is_found(text):
     "Where is the source of the Cauvery?",
     "The court found no evidence of fraud.",
     "The committee will report within three months.",
+    "The report states that sea levels rose by 4 mm.",
     "Researchers at the institute published a study on malaria.",
     "The survey document was signed in Delhi.",
 ])

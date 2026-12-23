@@ -123,7 +123,7 @@ def test_unconnected_secondary_fact_and_missing_quantity_are_repaired():
         ),
     )
     translated["key_facts"] = [
-        HI["key_facts"][0].replace("March में ", "").replace("79 ", ""),
+        HI["key_facts"][0].replace("मार्च में ", "").replace("79 ", ""),
         *HI["key_facts"][1:],
     ]
     gen, article, _ = run(
@@ -136,7 +136,7 @@ def test_unconnected_secondary_fact_and_missing_quantity_are_repaired():
 
 def test_hindi_retains_original_date_in_the_same_fact():
     bad = deepcopy(HI)
-    bad["key_facts"][0] = bad["key_facts"][0].replace("March", "मार्च")
+    bad["key_facts"][0] = bad["key_facts"][0].replace("मार्च", "March")
     g, article, _ = run(hi=[bad, {"key_facts": HI["key_facts"]}])
     assert g.stats["hindi_retry"] == 0 and article["status"] == "published"
     assert g.ask.call_args_list[2].args[0] == study.HINDI

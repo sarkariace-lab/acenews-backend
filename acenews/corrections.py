@@ -42,8 +42,11 @@ def _scopes(a, change):
     quiz = {q["question_id"]: q for q in a.get("quiz") or []}
     quoted = [(q, "source_evidence") for q in quiz.values()]
     yield [*((a, k) for k in COPIES if k in a), *quoted], change.get("text", [])
+    # "Rs 440 crore" is right in the English text and wrong in the Hindi one.
+    yield [(holder, "hi") for holder in (a["localizations"], a.get("static_gk")) if holder], change.get("hi", [])
     for name, fix in change.get("quiz", {}).items():
         yield [(quiz[name], "localizations"), (quiz[name], "source_evidence")], fix.get("text", [])
+        yield [(quiz[name]["localizations"], "hi")], fix.get("hi", [])
 
 
 def corrected(article, change):

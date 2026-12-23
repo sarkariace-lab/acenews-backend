@@ -644,6 +644,48 @@ def in_name(text, s):
     )
 
 
+# Words after which a number's noun has ended: "39 countries | in the last six years".
+_NOT_COUNTED = frozenset(
+    "a about across after against ago all along also an and are around as at be been before being below between"
+    " but by can could did do does during each for from had has have he her his i if in including into is it its"
+    " may might more must not of on only onto or over per she should since so than that the their them then there"
+    " these they this those to under until up upon was were what when where which while who whom whose will with"
+    " within without would yet".split()
+)
+_WORD_NEXT = re.compile(r"[ \t-]*([A-Za-z][\w']*)")
+# T+2, 2026-27, Group 2, Flight 16: the number is part of a name.
+_NAMED_SO = re.compile(r"(?:\+|\d[-–/]|\b(?:Batch|Booster|Class|Day|Flight|Group|Model|Part|Round|Ship|Type|Unit|Version|Volume)\s)$")
+
+
+def counted(text, s):
+    """What a bare number counts, as stems: {trade, agreement} for 39 trade agreements.
+    Empty for an amount, a date, a name such as HTT-40 or a number that stands alone."""
+    v = s.value
+    if not isinstance(v, Quantity) or v.unit or v.currency or v.value < 2 or v.value % 1 or in_name(text, s):
+        return set()
+    text, at, things = clean(text), s.end, set()
+    if s.raw.endswith(".0") or _NAMED_SO.search(text[: s.start]):
+        return set()
+    while len(things) < 5 and (m := _WORD_NEXT.match(text, at)) and m[1].lower() not in _NOT_COUNTED:
+        word = re.sub(r"'s?$", "", m[1].lower())
+        things.add(re.sub(r"(?<!s)s$", "", re.sub(r"ies$", "y", word)))
+        at = m.end()
+    return things
+
+
+def _age(a, b):
+    """True for 30 and 30 years. "Mandhana, 30," and "women aged 50 and 59" are
+    "30 वर्षीय" and "50 और 59 वर्ष की" in Hindi, which cannot leave out the word."""
+    return (
+        isinstance(a, Quantity)
+        and isinstance(b, Quantity)
+        and a.value == b.value
+        and 0 < a.value <= 120
+        and {a.unit, b.unit} == {"", "year"}
+        and not (a.currency or b.currency)
+    )
+
+
 def differences(en, hi):
     """The values Hindi lost and the values it added, both as printed.
 
@@ -657,7 +699,9 @@ def differences(en, hi):
     remaining = list(found)
     lost = []
     for item in sorted(spans(en), key=lambda s: len(s.raw), reverse=True):
-        match = next((s for s in remaining if same(item.value, s.value, False)), None)
+        match = next((s for s in remaining if same(item.value, s.value, False)), None) or next(
+            (s for s in remaining if _age(item.value, s.value)), None
+        )
         if match is not None:
             remaining.remove(match)
         elif not (
@@ -746,11 +790,21 @@ def sentence(text, s):
     return text[start:]
 
 
+def _finer(draft, source):
+    """True if a date says more than its source: 2026 does not support December 23, 2026.
+    Only the year may be added to a day and month."""
+    return isinstance(draft, Date) and bool(
+        (draft.day and not source.day) or (draft.month and not source.month)
+    )
+
+
 def match_values(text, source):
     """Match every draft span, requiring a single source sentence for a range."""
     values = spans(source)
     draft = spans(text)
-    candidates = [[c for c in values if same(c.value, d.value)] for d in draft]
+    candidates = [
+        [c for c in values if same(c.value, d.value) and not _finer(d.value, c.value)] for d in draft
+    ]
     for i, (a, b) in enumerate(zip(draft, draft[1:])):
         if (
             adjacent(clean(text), a, b)
@@ -894,10 +948,17 @@ def freeze(title, source):
     )
 
 
+def weighty(raw):
+    """False for a bare count such as two in "the two countries". Leaving it out is no fault."""
+    return not all(_small(s.value) for s in spans(raw))
+
+
 def missing(required, article):
     absent = []
     for raw in required:
         targets = spans(raw)
+        if targets and not weighty(raw) and all(_mentions(int(s.value.value), article) for s in targets):
+            continue
         matches = [
             [s for s in spans(article) if same(item.value, s.value)] for item in targets
         ]

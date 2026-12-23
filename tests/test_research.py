@@ -155,7 +155,7 @@ def test_missing_index_result_tries_second_research_catalog(client):
     docs = client.lookup(TITLE, NOTES, "economy")
     client.lookup = Mock(side_effect=[[], docs])
     row = dict(title=TITLE, source="Independent", link="https://example.org/story")
-    assert client.for_story(row, "Prices in Yemen", NOTES, "science") == docs
+    assert client.for_story(row, "A study of prices in Yemen", NOTES, "science") == docs
     assert [call.args[-1] for call in client.lookup.call_args_list] == [
         "science",
         "economy",

@@ -392,7 +392,7 @@ class Generator:
         facts and audited static GK, quoted verbatim, all direct questions."""
         source = grounding(article)
         precision = article.get("explanation_mode") == "acebrain_study"
-        exact = (" Write whole sentences in natural Devanagari Hindi. Only numbers, acronyms and proper names may stay in Latin. Translate ordinary words. Retain values and units. Avoid title case. Use simple language." if precision else "")
+        exact = (" Write whole sentences in natural Devanagari Hindi. Only numbers and acronyms such as RBI stay in Latin letters. Write every name of a person, place, body, law, scheme or award in Devanagari as Hindi newspapers do (World Trade Organization → विश्व व्यापार संगठन), also in the options. Translate ordinary words. Retain values and units. Avoid title case. Use simple language." if precision else "")
         lead = ('FALLBACK: write every question from verified_facts only; source_evidence is an exact quotation of one verified fact. '
                 'Prefer direct one-line questions; statement questions are optional. ') if focus else ''
         response = self.ask(lead + QUIZ_PROMPT + exact, {'source': source, 'category': article.get('category', ''),
@@ -413,11 +413,13 @@ class Generator:
                 try:
                     if is_statement_question(q):fault=mcq.arrange(q)
                     mcq.tidy(q)
+                    self.hindi_names(q)
                 except (KeyError,TypeError,IndexError,AttributeError):pass  # validate_question names it
             validate_question(q,source)
             require(not fault,fault)
             facts=[q["source_evidence"],*(mcq.true_statements(q) if is_statement_question(q) else [])]
             require(not any(map(recent.outdated,facts)),"outdated_fact")
+            require(not mcq.day_of_another_event(q,is_statement_question,source),"day_of_another_event")
             if precision:verify_question(q,article)
             stem=stem_key(q)
             require(all(SequenceMatcher(None,stem,other).ratio()<.88 for other in stems),"duplicate_question")
@@ -468,6 +470,9 @@ class Generator:
         # Spread again: chance may have left the chosen ones with the same place.
         validate_quiz(mcq.spread(qs,is_statement_question),source)
         return [{**q, 'question_id': f'q{i+1:02}', 'schema_version': VERSION} for i, q in enumerate(qs)]
+
+    def hindi_names(self, q):
+        """Where there is a translator, names that stayed English in the Hindi are written in Hindi."""
 
     def second_opinion(self):
         """Where there is a choice, another model than the writer checks the quiz."""
