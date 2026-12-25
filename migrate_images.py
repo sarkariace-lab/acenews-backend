@@ -1,7 +1,7 @@
 """Dry-run first. Rebuild all image fields without fetching a single publisher asset."""
 
 import argparse, collections
-from acenews import storage as S, media as M, editor as E
+from acenews import feed, storage as S, media as M, editor as E
 
 
 def replacement(collection, uid, row):
@@ -95,6 +95,8 @@ def run(db, apply=False, path=None, limit=None):
             if len(pending) >= 40:
                 flush()
         flush()
+    if apply:
+        feed.rebuild(db)
     print("APPLY" if apply else "DRY RUN", dict(totals))
     return totals
 

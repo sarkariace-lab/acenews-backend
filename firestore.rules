@@ -18,6 +18,12 @@ service cloud.firestore {
         allow write: if false;
       }
     }
+    // The live articles in bundles (acenews/feed.py), so that a start of the app costs a few
+    // reads and not one for every article. They hold nothing that current_affairs does not show.
+    match /feed/{bundle} {
+      allow get: if true;
+      allow list, write: if false;
+    }
     match /science_facts/{day} {
       allow read: if true;
       allow write: if false;

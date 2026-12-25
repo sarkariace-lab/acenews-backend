@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 import current_affairs as news
-from acenews import desk, history, publication as pub, storage, study
+from acenews import desk, feed, history, publication as pub, storage, study
 from test_acebrain import ROW, run
 from test_bottlenecks import eligible_run
 
@@ -79,6 +79,13 @@ def test_every_article_is_saved_once_and_verified(nightly, capsys):
     out = capsys.readouterr().out
     assert sorted(db.saved) == ["one", "two"] and write.call_count == 2
     assert "TOTAL ARTICLES SAVED 2" in out and out.count("FIRESTORE VERIFIED") == 2
+
+
+def test_the_app_gets_every_article_at_the_end_of_the_run(nightly, monkeypatch):
+    calls = []
+    monkeypatch.setattr(feed, "refresh", lambda db, ids: calls.extend(ids))
+    news.main()
+    assert sorted(calls) == ["one", "two"]
 
 
 def test_article_that_could_not_be_saved_is_tried_again_at_the_end(nightly, monkeypatch, capsys):

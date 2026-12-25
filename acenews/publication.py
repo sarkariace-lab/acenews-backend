@@ -9,7 +9,7 @@ from acenews import config as C, editor as E, photos, storage as S, pipeline as 
 from acenews.fetch import AGENCY_AUTHOR, Crawler, Restricted, canonical, feed_text, page_text
 from education import Unavailable
 from .research import Research, independent, keywords, reprint
-from . import dates, history as H, sitemaps
+from . import dates, feed, history as H, sitemaps
 from .reporting import Report
 from .acebrain import AceBrain
 
@@ -314,6 +314,7 @@ class Run:
         self.stop_reason = "queue_complete"
         self.position = 0
         self.saved = set()
+        self.feed = feed.Later(db)
 
     def save(self, row):
         """Save an accepted article at once. A run takes hours, and what it has written
@@ -326,6 +327,7 @@ class Run:
             print("::warning::ARTICLE NOT SAVED YET", row["id"], failure(exc))
             return
         self.saved.add(row["id"])
+        self.feed.add(row["id"])
         print("ARTICLE SAVED", row["id"], "|", len(self.saved))
 
     def eligible(self, rows):
@@ -677,6 +679,8 @@ def commit_selected(db, articles, edition=False, before=0):
     print("TOTAL ARTICLES SAVED", before + len(saved))
     if failed and not saved and not before:
         raise failed[0]
+    if saved:
+        feed.follow(db, [row["id"] for row in saved])
     return saved
 
 

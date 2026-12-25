@@ -13,7 +13,7 @@ from pathlib import Path
 from firebase_admin import firestore
 
 import education as edu
-from . import editor, mcq, quality, recent, storage, study
+from . import editor, feed, mcq, quality, recent, storage, study
 from .precision import verify_question
 
 FOLDER = Path(__file__).parent / "config" / "corrections"
@@ -147,6 +147,9 @@ def run(db, changes, apply=False):
         except (ValueError, KeyError) as exc:
             failed += 1
             print("CORRECTION failed", uid, type(exc).__name__, exc)
+    if apply:
+        # Also those that a run before has corrected, in case it ended before this line.
+        feed.refresh(db, changes)
     return failed
 
 

@@ -1,7 +1,7 @@
 """Offline hygiene only. This does not certify legacy copy or claim a rewrite."""
 
 import argparse, collections, hashlib
-from acenews import storage as S, config as C, editor as E
+from acenews import storage as S, config as C, editor as E, feed
 
 
 def patch(row, counts):
@@ -68,6 +68,8 @@ def run(db, apply=False, backup=None):
             if len(pending) >= 40:
                 flush()
         flush()
+    if apply:
+        feed.rebuild(db)
     print("APPLY" if apply else "DRY RUN", dict(counts))
 
 

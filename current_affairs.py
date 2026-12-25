@@ -5247,6 +5247,7 @@ def main():
         before=len(run.saved),
     )
     done = run.saved | {row["id"] for row in late}
+    run.feed.flush()
     processed_articles = [row for row in processed_articles if row["id"] in done]
     mismatched = []
     for row in processed_articles:

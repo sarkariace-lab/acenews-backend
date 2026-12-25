@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 import education as edu
-from . import budget, editor, quality, storage, study
+from . import budget, editor, feed, quality, storage, study
 from .precision import verify_question
 
 
@@ -76,7 +76,7 @@ def write_quiz(tx, db, snap, update):
 def backfill(db, gen, limit=10):
     if os.getenv("ACENEWS_PUBLISH") != "1":
         return 0
-    count = 0
+    done = []
     query = db.collection("current_affairs").where(
         filter=FieldFilter("quiz_status", "==", "pending")
     )
@@ -100,11 +100,13 @@ def backfill(db, gen, limit=10):
                 if firestore.transactional(write_quiz)(
                     db.transaction(), db, snap, update
                 ):
-                    count += 1
+                    done.append(snap.id)
         except (edu.Unavailable, ValueError, KeyError, TypeError) as exc:
             print("QUIZ BACKFILL deferred", snap.id, type(exc).__name__)
-    print("QUIZ BACKFILL ready", count)
-    return count
+    print("QUIZ BACKFILL ready", len(done))
+    if done:
+        feed.follow(db, done)
+    return len(done)
 
 
 if __name__ == "__main__":

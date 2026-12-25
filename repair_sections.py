@@ -3,7 +3,7 @@
 from collections import Counter
 import argparse, re
 from google.cloud.firestore_v1.base_query import FieldFilter
-from acenews import config as C, editor as E, storage as S
+from acenews import config as C, editor as E, feed, storage as S
 import education as edu
 
 VERSION = 1
@@ -215,6 +215,8 @@ def run(db, apply=False, path=None):
         if len(pending) >= 30:
             flush()
     flush()
+    if apply:
+        feed.rebuild(db)
     print("APPLY" if apply else "DRY RUN", dict(counts))
 
 

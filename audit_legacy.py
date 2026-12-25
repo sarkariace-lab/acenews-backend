@@ -2,7 +2,7 @@
 
 from collections import Counter
 import argparse, re
-from acenews import config as C, editor as E, storage as S
+from acenews import config as C, editor as E, feed, storage as S
 
 
 def issues(item, story=False):
@@ -120,6 +120,8 @@ def run(db, apply=False, path=None):
             if len(queue) >= 40:
                 flush()
         flush()
+    if apply:
+        feed.rebuild(db)
     print("APPLY" if apply else "DRY RUN", dict(counts))
 
 
