@@ -273,6 +273,18 @@ def test_a_photo_that_another_run_took_is_exchanged_for_the_next(world, monkeypa
     assert world.data["current_affairs/a"]["image_subject"] == "Lake"
 
 
+@pytest.mark.parametrize("args, writes", [(["--check", "--limit", "400"], False), (["--limit", "150"], True)])
+def test_the_script_logs_in_like_the_other_jobs(world, monkeypatch, args, writes):
+    # photos.yml hands the login over in the environment, the edition in a file. storage.database takes both.
+    put(world, "a", M.legacy(M.generated("polity", "a")), 1)
+    service(monkeypatch, ["Lake"])
+    monkeypatch.setattr(job.S, "database", lambda: world)
+    monkeypatch.setattr(job.time, "sleep", lambda _: None)
+    monkeypatch.setattr("sys.argv", ["repair_images.py", *args])
+    job.main()
+    assert (world.data["current_affairs/a"]["image"]["source"] == "wikimedia") == writes
+
+
 def test_only_image_fields_can_change(world):
     put(world, "a", photo("Gate"), 1)
     with pytest.raises(ValueError):

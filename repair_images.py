@@ -125,19 +125,14 @@ def repair(db, limit=150, apply=True, pause=1.0):
 
 
 def main():
-    import current_affairs
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--limit', type=int, default=150)
     p.add_argument('--check', action='store_true', help='only count, write nothing')
     args = p.parse_args()
     if not 1 <= args.limit <= 1000:
         p.error('limit must be 1..1000')
-    current_affairs.initialize_firebase()
-    from firebase_admin import firestore
-    db = firestore.client()
-    if db.project != 'acenews-a8c01':
-        raise SystemExit('Unexpected Firebase project')
-    report = repair(db, args.limit, apply=not args.check)
+    # The login comes from the environment (photos.yml) or from the file that the edition writes.
+    report = repair(S.database(), args.limit, apply=not args.check)
     if report['still_missing'] or report['conflict'] or report['taken']:
         # The edition is out. The next run tries these stories again.
         print('::warning::Some stories still wait for their photo; see IMAGE COVERAGE')
