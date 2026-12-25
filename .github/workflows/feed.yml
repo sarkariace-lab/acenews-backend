@@ -1,0 +1,42 @@
+name: AceNews feed bundles
+
+# Makes the bundles that the app reads (acenews/feed.py) again from all live articles. Every job
+# that changes an article does this for its own articles, so this is for the first time and after a
+# change by hand in the Firebase console. First "check", which only tells what is not in step.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check only tells which bundles are not in step"
+        type: choice
+        options: [check, rebuild]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acenews-feed
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sarkariace-lab/acenews-backend'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Check or rebuild
+        env:
+          CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL || 'sarkariace@gmail.com' }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          ACTION: ${{ inputs.action }}
+        run: python -u -m acenews.feed "$ACTION"

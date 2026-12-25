@@ -105,6 +105,8 @@ def main():
     if args.apply or args.restore:
         plan=json.loads(path.read_text(),object_hook=json_object_hook)
         print(json.dumps(apply_plan(db,plan,restore=args.restore)))
+        from acenews import feed
+        feed.refresh(db,[row['id'] for row in plan['rows']])
     else:
         if path.exists(): raise SystemExit('Choose a new plan path; never overwrite a rollback backup')
         plan=build_plan(db,args.limit)

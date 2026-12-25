@@ -1,7 +1,7 @@
 """Block first, then hide legacy reads. No media bytes or source pages live on disk."""
 
 import argparse, time
-from . import storage as S
+from . import feed, storage as S
 
 
 def take(db, *, url=None, source=None, id=None, reason="requested", backup=None):
@@ -37,6 +37,11 @@ def take(db, *, url=None, source=None, id=None, reason="requested", backup=None)
             )
         batch.commit()
 
+    def withdraw(items):
+        """An article leaves the app when its copy in the bundles is gone, too."""
+        update(items)
+        feed.refresh(db, [snap.id for snap, _ in items])
+
     pending = []
     if id:
         snap = col.document(id).get()
@@ -46,7 +51,7 @@ def take(db, *, url=None, source=None, id=None, reason="requested", backup=None)
                 for k in snap.to_dict()
                 if k.startswith("image") or k in {"source_text", "raw_text", "photo_id"}
             }
-            update(
+            withdraw(
                 [
                     (
                         snap,
@@ -93,9 +98,9 @@ def take(db, *, url=None, source=None, id=None, reason="requested", backup=None)
         pending.append((snap, changes))
         count += 1
         if len(pending) >= 100:
-            update(pending)
+            withdraw(pending)
             pending = []
-    update(pending)
+    withdraw(pending)
     pending = []
     for snap in S.pages(db.collection("science_facts")):
         row = snap.to_dict()

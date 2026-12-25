@@ -6,7 +6,7 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime
 import requests
 from google.cloud.firestore_v1.base_query import FieldFilter
-from acenews import config as C, media as M, storage as S, editor as E
+from acenews import config as C, feed, media as M, storage as S, editor as E
 
 
 def candidates(cat):
@@ -166,6 +166,7 @@ def run(db, apply=False, path=None):
                 option=db.write_option(last_update_time=snap.update_time),
             )
         batch.commit()
+    feed.refresh(db, [snap.id for snap, _ in changes])
     print("Updated documents", len(changes))
 
 

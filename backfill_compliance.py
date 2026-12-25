@@ -3,7 +3,7 @@
 import argparse, json, os
 from collections import Counter
 from pathlib import Path
-from acenews import publication as P, storage as S, media as M, editor as E
+from acenews import feed, publication as P, storage as S, media as M, editor as E
 from education import Unavailable
 from acenews.acebrain import AceBrain
 from current_affairs import request_gemini_with_fallback, GEMINI_API_KEY
@@ -103,6 +103,8 @@ def run(db, gen, limit=None, apply=False, after="", backup=None, resume=False):
         state.write_text(snap.id)
         if limit and totals["processed"] >= limit:
             break
+    if apply:
+        feed.rebuild(db)
     print(
         "APPLY" if apply else "DRY RUN",
         "generation" if gen.enabled else "offline audit, no rewrites",

@@ -1,4 +1,4 @@
-"""The Firestore rules against the Firestore emulator: who may read the exam questions, and when.
+"""The Firestore rules against the Firestore emulator: who may read the articles and the exam questions.
 
 Runs only where an emulator answers, for example:
 
@@ -224,3 +224,36 @@ def test_hand_over_rules_are_unchanged(reader):
     assert write("someone-else", path, stamp="requested_at", purchase_token=TOKEN) == 403
     assert write(reader, path, stamp="requested_at", purchase_token=TOKEN) == 200
     assert write(reader, path, stamp="requested_at", purchase_token=TOKEN) == 403      # one in 20 seconds
+
+
+def query(uid, collection, live=None):
+    """Status and ids of a query of the app, for all documents or for the live ones."""
+    asked = {"from": [{"collectionId": collection}]}
+    if live is not None:
+        asked["where"] = {"fieldFilter": {"field": {"fieldPath": "is_active"}, "op": "EQUAL", "value": {"booleanValue": live}}}
+    r = requests.post(f"http://{HOST}/v1/{ROOT}:runQuery", headers=bearer(uid), json={"structuredQuery": asked}, timeout=20)
+    rows = r.json() if r.status_code == 200 else []
+    return r.status_code, [row["document"]["name"].split("/")[-1] for row in rows if "document" in row]
+
+
+def test_everybody_reads_the_bundles_and_nobody_writes_or_lists_them(reader):
+    admin("feed/index", format=1)
+    admin("feed/2026-12-25a", version="v1", count=50)
+    for uid in (None, reader):
+        assert read(uid, "feed/index") == 200 and read(uid, "feed/2026-12-25a") == 200
+        assert read(uid, "feed/not-there") == 404
+        assert query(uid, "feed")[0] == 403
+        for path in ("feed/index", "feed/2026-12-25a", "feed/new"):
+            assert write(uid, path, version="v2") == 403
+            gone = requests.delete(f"http://{HOST}/v1/{ROOT}/{path}", headers=bearer(uid), timeout=20)
+            assert gone.status_code == 403
+
+
+def test_older_versions_of_the_app_still_read_every_live_article(reader):
+    admin("current_affairs/live", title="Live", is_active=True)
+    admin("current_affairs/hidden", title="Hidden", is_active=False)
+    for uid in (None, reader):
+        assert query(uid, "current_affairs", live=True) == (200, ["live"])
+        assert query(uid, "current_affairs")[0] == 403 and query(uid, "current_affairs", live=False)[0] == 403
+        assert read(uid, "current_affairs/live") == 200 and read(uid, "current_affairs/hidden") == 403
+        assert write(uid, "current_affairs/live", title="Changed", is_active=True) == 403

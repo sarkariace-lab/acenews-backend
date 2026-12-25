@@ -8,7 +8,7 @@ from datetime import datetime
 from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from . import storage
+from . import feed, storage
 
 STATE = ("status", "publish_state")  # the oldest articles have neither
 BATCH = 100
@@ -58,6 +58,7 @@ def run(db, action, before, expect=None, ids=()):
                 option=db.write_option(last_update_time=snap.update_time),
             )
         batch.commit()
+        feed.refresh(db, [snap.id for snap in rows[start : start + BATCH]])
         print("DONE", action, min(start + BATCH, len(rows)), "of", len(rows))
     return len(rows)
 

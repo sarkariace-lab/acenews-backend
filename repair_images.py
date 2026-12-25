@@ -13,23 +13,23 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from acenews import media as M, photos, storage as S
+from acenews import feed, media as M, photos, storage as S
 from image_client import IMAGE_VERSION
 from refresh_images import content_fingerprint, image_fields, save_plan
 
 
 def live(db, limit):
-    """The newest stories in the app, newest first."""
-    from google.cloud.firestore_v1.base_query import FieldFilter
+    """The newest stories in the app, newest first, with what sort_out() needs. A whole story has
+    30 KB, and there are more of them every day."""
+    from firebase_admin import firestore
 
-    rows = db.collection('current_affairs').where(filter=FieldFilter('is_active', '==', True)).stream()
-    found = [(doc.id, doc.to_dict() or {}) for doc in S.quota_read(lambda: list(rows))]
-    found = [
+    rows = (db.collection('current_affairs').order_by('published_at_millis', direction=firestore.Query.DESCENDING)
+            .limit(limit).select(['is_active', 'image', 'link', 'published_at_millis', 'quality_report.passed']))
+    found = [(doc.id, doc.to_dict() or {}) for doc in S.quota_read(lambda: list(rows.stream()))]
+    return [
         (uid, a) for uid, a in found
-        if a.get('quality_report', {}).get('passed') and uid != 'acenews-test-001' and a.get('link')
+        if a.get('is_active') and a.get('quality_report', {}).get('passed') and uid != 'acenews-test-001' and a.get('link')
     ]
-    found.sort(key=lambda row: str(row[1].get('published_at_millis') or 0).zfill(20), reverse=True)
-    return found[:limit]
 
 
 def sort_out(stories):
@@ -103,11 +103,11 @@ def repair(db, limit=150, apply=True, pause=1.0):
     if apply:
         report['recorded'] = record(db, owners)
         book = photos.Photos.load(db)
-        by_id, rows = dict(stories), []
+        by_id, rows, app = dict(stories), [], feed.Later(db)
         exchangeable = [uid for uid in owners.values() if slow(by_id[uid]['image'])]
         # The oldest first, as an edition would have done it.
         for uid in (*reversed(needed), *exchangeable):
-            a = by_id[uid]
+            a = db.collection('current_affairs').document(uid).get().to_dict() or {}
             for _ in range(photos.TRIES):
                 after = book.resolve({**a, 'id': uid, 'article_id': uid}, refresh=True)
                 if uid in exchangeable and (slow(after['image']) or not photos.is_photo(after['image'])):
@@ -121,10 +121,12 @@ def repair(db, limit=150, apply=True, pause=1.0):
                     break
             counts[result] += 1
             if result == 'updated':
+                app.add(uid)
                 rows.append({'id': uid, 'title': a.get('title', ''), 'content_fingerprint': content_fingerprint(a),
                              'before': image_fields(a), 'after': after})
             # The catalogues answer a limited number of requests a minute.
             time.sleep(pause)
+        app.flush()
         if rows:
             # refresh_images.py --plan FILE --restore brings the former pictures back.
             path = Path('image-repair-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f') + '.json')

@@ -44,3 +44,10 @@ def test_free_checks_belong_to_their_reader():
     block = RULES[RULES.index("match /free_checks/{uid}"):RULES.index("// Premium purchase check without the Blaze plan")]
     assert "request.auth.uid == uid" in block and "allow list, delete: if false" in block
     assert "hasOnly(['at', 'articles'])" in block
+
+
+def test_the_bundles_are_public_one_by_one_and_read_only():
+    block = RULES[RULES.index("match /feed/{bundle}"):RULES.index("match /science_facts/{day}")]
+    assert "allow get: if true;" in block and "allow list, write: if false;" in block
+    # Older versions of the app go on reading the articles themselves.
+    assert "allow read: if resource.data.is_active == true;" in RULES

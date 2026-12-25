@@ -68,15 +68,24 @@ class DB:
         return Mock(update=lambda ref, fields, option: writes.append((ref, fields, option)), commit=commit)
 
 
-def test_only_live_articles_from_before_the_line_are_hidden(capsys):
+@pytest.fixture(autouse=True)
+def app(monkeypatch):
+    """The articles that the bundles of the app have been brought in step with."""
+    calls = []
+    monkeypatch.setattr(H.feed, "refresh", lambda db, ids: calls.append(ids))
+    return calls
+
+
+def test_only_live_articles_from_before_the_line_are_hidden(capsys, app):
     db = DB()
-    assert H.run(db, "check", LINE) == 2 and db.commits == 0
+    assert H.run(db, "check", LINE) == 2 and db.commits == 0 and not app
     assert "ARTICLES 2 live and saved before 2026-12-22T00:00:00+05:30" in capsys.readouterr().out
     H.run(db, "hide", LINE, expect=2)
     assert [uid for uid, doc in db.docs.items() if doc["is_active"]] == ["d"]
     assert db.docs["c"] == OLD["c"] and db.docs["d"] == NEW["d"]
     assert db.docs["b"]["title"] == "Story of 21 December", "nothing is deleted"
     assert db.docs["b"]["publish_state"] == "hidden", "the app drops every other state than published"
+    assert app == [["a", "b"]], "they leave the bundles of the app, too"
     assert H.run(db, "check", LINE) == 0
 
 

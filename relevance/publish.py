@@ -5,6 +5,7 @@
   exam_analysis/{id}     premium: score, level, reasons, terms, matches with question text
   concepts/{slug}        premium: every PYQ that names a term, upserted for terms the job touches
   current_affairs/{id}   free teaser only: relevance_level, pyq_count (update, never set)
+  feed/{bundle}          the same teaser in the bundles that the app reads (acenews/feed.py)
 
 An article is analysed again when its text changes (translation_content_hash) or, within
 REANALYSE_DAYS, when the index changes. Three failed attempts mark it error until its text
@@ -27,6 +28,9 @@ MAX_ATTEMPTS = 3
 REANALYSE_DAYS = 30
 CONCEPT_QUESTIONS = 30
 TEASER = ("relevance_level", "pyq_count")
+# What decide() looks at. An article has 30 KB, the job looks at 200 of them seven times a day, and
+# Firestore's free plan has 10 GiB of downloads a month for the app and all jobs together.
+DECIDE = ("is_active", "status", "published_at_millis", "translation_content_hash", *TEASER)
 
 
 def slug(name):
@@ -122,11 +126,12 @@ def failed_state(state, content_hash, error):
 # ---------------------------------------------------------------- Firestore
 
 def work(db, index_version, limit, window=200):
-    """Recent active articles that need work, newest first: [(snapshot, state, action)]."""
+    """Recent active articles that need work, newest first: [(snapshot, state, action)]. Only the
+    ones to analyse are complete."""
     from google.cloud.firestore_v1 import Query
 
     snaps = list(db.collection(ARTICLES).order_by("published_at_millis", direction=Query.DESCENDING)
-                 .limit(window).stream())
+                 .limit(window).select(DECIDE).stream())
     snaps = [s for s in snaps if (s.to_dict() or {}).get("is_active") is True
              and s.to_dict().get("status") == "published"]
     refs = [db.collection(STATE).document(s.id) for s in snaps]
@@ -137,7 +142,8 @@ def work(db, index_version, limit, window=200):
         if action:
             out.append((s, states.get(s.id), action))
     analyse = [w for w in out if w[2] == "analyse"][:limit]
-    return analyse + [w for w in out if w[2] == "teaser"]
+    full = {s.id: s for s in db.get_all([w[0].reference for w in analyse]) if s.exists} if analyse else {}
+    return [(full[s.id], *rest) for s, *rest in analyse if s.id in full] + [w for w in out if w[2] == "teaser"]
 
 
 def save(db, article_id, content_hash, result, clusters):
@@ -194,7 +200,7 @@ def cleanup(db, limit=300):
     hidden (acenews/hide.py) keeps its analysis, because it can come back."""
     states = list(db.collection(STATE).limit(limit).stream())
     refs = [db.collection(ARTICLES).document(s.id) for s in states]
-    docs = {d.id: d.to_dict() or {} for d in db.get_all(refs) if d.exists}
+    docs = {d.id: d.to_dict() or {} for d in db.get_all(refs, field_paths=["is_active", "hidden"]) if d.exists}
     live = {i for i, doc in docs.items() if doc.get("is_active") is True or doc.get("hidden")}
     removed = 0
     for s in states:
@@ -207,16 +213,21 @@ def cleanup(db, limit=300):
 
 def run_job(db, idx, models, analyse, limit, budget_seconds, log=print):
     """Analyse pending articles until the limit or the time budget. Never raises for one article."""
+    from acenews import feed
+
     clusters = {c["cluster_id"]: c for c in idx.clusters}
     started = time.perf_counter()
     counts = {"done": 0, "failed": 0, "changed": 0, "teaser": 0}
     streak = 0
+    app = feed.Later(db)     # the teaser fields reach the app in its bundles
     todo = work(db, idx.version, limit)
     log(f"PENDING {sum(a == 'analyse' for _, _, a in todo)} | TEASER REPAIR "
         f"{sum(a == 'teaser' for _, _, a in todo)} | INDEX {idx.version}")
     for snap, state, action in todo:
         if action == "teaser":
-            counts["teaser"] += save_teaser(db, snap.id)
+            if save_teaser(db, snap.id):
+                counts["teaser"] += 1
+                app.add(snap.id)
             continue
         if time.perf_counter() - started > budget_seconds:
             log("TIME BUDGET reached")
@@ -229,6 +240,8 @@ def run_job(db, idx, models, analyse, limit, budget_seconds, log=print):
             result = analyse(article, idx, models)
             ok = save(db, snap.id, article["content_hash"], result, clusters)
             counts["done" if ok else "changed"] += 1
+            if ok:
+                app.add(snap.id)
             log(f"RELEVANCE {snap.id[:12]} {result['level']} score={result['score']} "
                 f"matches={result['pyq_count']} terms={len(result['terms'])} "
                 f"{'saved' if ok else 'article changed, skipped'} {time.perf_counter() - t0:.0f}s")
@@ -239,8 +252,10 @@ def run_job(db, idx, models, analyse, limit, budget_seconds, log=print):
             streak = streak + 1 if type(e).__name__ != "QwenError" else 0
             log(f"RELEVANCE {snap.id[:12]} FAILED {reason} {time.perf_counter() - t0:.0f}s")
             if streak >= 2:      # the same kind of crash twice: the runtime is broken, not the article
+                app.flush()
                 raise RuntimeError("relevance job stopped after repeated crashes") from e
         else:
             streak = 0
+    app.flush()
     counts["removed"] = cleanup(db)
     return counts

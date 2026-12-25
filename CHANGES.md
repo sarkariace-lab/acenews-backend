@@ -1,5 +1,15 @@
 # AceNews publishing and media changes
 
+## A start of the app costs a handful of reads (25 December 2026)
+
+- The app read every live article by itself. On 25 December that was 142 reads and 4.8 MB for every start, and more every day. The free plan of Firestore has 50,000 reads a day and 10 GiB of downloads a month for everything together, so about 70 starts a day would have used up the downloads, and Firestore then stays off until the month ends.
+- acenews/feed.py writes the live articles into bundles, one for each half of a day in India, as gzipped JSON with the fields that the app shows. feed/index lists them with a version. The app (from 1.9 on) listens to the index and downloads only bundles with a new version: 7 reads and 0.6 MB for the first start, 2 reads for the next one, 3 after a new edition.
+- current_affairs stays as it is. Older versions of the app read it, and a newer one does when there is no index or a bundle cannot be read.
+- Everything that changes an article brings its bundle in step: the edition (every 15 minutes and at the end), the photo repair, the relevance job, the quiz backfill, corrections, hide, takedown and the tools that are started by hand. tests/test_feed.py finds a new tool that forgets it.
+- At its end every edition looks again at the articles of the last 24 hours, in case a job died in between. feed.yml checks or rebuilds all bundles by hand, for example after a change in the Firebase console.
+- The rules let everybody read a bundle by its name. Nobody can list or write them.
+- The jobs share the same 10 GiB, and they used 78 MB a day, more than a fifth of it, because they read whole articles to look at one or two fields. relevance/publish.py and repair_images.py now ask only for the fields they need: 7 MB a day together with the bundles, and no longer more with every new article.
+
 ## Instant Premium, free checks and one photo per story (25 December 2026)
 
 - A purchase opens Premium at once. The app hands the purchase token over as before, and the rules now open the exam questions for 15 minutes while premium/job.py asks Google Play. A refused purchase stays closed, and after a made-up one the reader waits for every answer for a day. Before, a reader waited for the job (27 seconds in the middle, up to five minutes), and at the end of each paid period the app showed a lock until the job had looked again.

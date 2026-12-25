@@ -103,6 +103,12 @@ def test_a_faulty_correction_is_refused(change, fault):
         K.corrected(story(), change)
 
 
+@pytest.fixture(autouse=True)
+def app(monkeypatch):
+    """The bundles of the app have their own tests (test_feed.py)."""
+    monkeypatch.setattr(K.feed, "refresh", lambda db, ids: None)
+
+
 def database(article):
     db, snap = Mock(), Mock()
     snap.to_dict.return_value = article

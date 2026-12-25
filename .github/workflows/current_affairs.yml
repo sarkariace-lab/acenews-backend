@@ -257,6 +257,14 @@ jobs:
           set -o pipefail
           python -u repair_images.py --limit 150 2>&1 | tee -a publisher.log
 
+      # The app reads its articles in bundles. The run renews them itself; this looks again at every
+      # article of the last day, also when the run or the relevance job before it broke off.
+      - name: Bring the bundles of the app in step
+        if: always() && env.ACENEWS_PUBLISH == '1' && steps.publisher.outcome != 'skipped'
+        run: |
+          set -o pipefail
+          python -u -m acenews.feed recent 2>&1 | tee -a publisher.log
+
       - name: Verify live image pipeline without publishing news
         if: inputs.mode == 'image-check'
         env:
@@ -282,7 +290,7 @@ jobs:
             echo "Model cache hit: ${{ steps.models.outputs.cache-hit || 'false' }}"
             if test -f publisher.log; then
               echo '~~~'
-              grep -E '^(EXAM DESK|FURTHER REPORTS|BIG STOR|NO OPEN REPORT|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STUDY AUDIT|STUDY MEND|STILL PLANNED|DATA DESK|Gemini daily requests used up|  REFUSED|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|RuntimeError|DRY RUN)' publisher.log || true
+              grep -E '^(EXAM DESK|FURTHER REPORTS|BIG STOR|NO OPEN REPORT|RUN REPORT|STUDY HINDI|STUDY CHECKED|STUDY EDIT|STUDY AUDIT|STUDY MEND|STILL PLANNED|DATA DESK|Gemini daily requests used up|  REFUSED|STATIC GK|SAME-EVENT CLUSTERS|TARGET REACHED|SCRAPER RUN RECORDED|ACEBRAIN SUMMARY|TOTAL ARTICLES SAVED|STUDY VERIFIED|FIRESTORE VERIFIED|IMAGE COVERAGE|FEED|RuntimeError|DRY RUN)' publisher.log || true
               grep '^QUALITY REJECTED:' publisher.log | cut -d'|' -f1 | sort | uniq -c || true
               echo '~~~'
             fi
