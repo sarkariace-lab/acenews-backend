@@ -5,6 +5,7 @@ category card, or when a newer story has the same photo. The photos of all other
 and all of them go into the record (acenews/photos.py), so that no later story gets one again.
 A photo from Pixabay is exchanged as soon as another library has one: it is served by our own
 image server, which sleeps when nobody asks, and the first reader would wait a minute for it.
+Addresses of Pexels that do not name a format get WebP (media.as_webp). The photo stays the same.
 """
 import argparse
 import json
@@ -46,6 +47,17 @@ def sort_out(stories):
 
 def slow(m):
     return photos.is_photo(m) and m['source'] == 'pixabay'
+
+
+def as_webp(value):
+    """The same image fields with addresses that every phone can open."""
+    if isinstance(value, dict):
+        return {k: as_webp(v) for k, v in value.items()}
+    return M.as_webp(value)
+
+
+def outdated(m):
+    return photos.is_photo(m) and as_webp(m) != m
 
 
 def record(db, owners):
@@ -99,12 +111,26 @@ def repair(db, limit=150, apply=True, pause=1.0):
     owners, needed = sort_out(stories)
     counts = Counter()
     report = {'stories': len(stories), 'own_photo': len(owners), 'need_photo': len(needed),
-              'slow_photo': sum(slow(a.get('image')) for _, a in stories)}
+              'slow_photo': sum(slow(a.get('image')) for _, a in stories),
+              'old_link': sum(outdated(a.get('image')) for _, a in stories)}
     if apply:
         report['recorded'] = record(db, owners)
         book = photos.Photos.load(db)
         by_id, rows, app = dict(stories), [], feed.Later(db)
         exchangeable = [uid for uid in owners.values() if slow(by_id[uid]['image'])]
+
+        def done(uid, a, after):
+            app.add(uid)
+            rows.append({'id': uid, 'title': a.get('title', ''), 'content_fingerprint': content_fingerprint(a),
+                         'before': image_fields(a), 'after': after})
+
+        for uid in [uid for uid in owners.values() if outdated(by_id[uid]['image'])]:
+            a = db.collection('current_affairs').document(uid).get().to_dict() or {}
+            after = as_webp(image_fields(a))
+            result = exchange(db, uid, a, after) if M.valid(after.get('image')) else 'conflict'
+            counts['new_link' if result == 'updated' else result] += 1
+            if result == 'updated':
+                done(uid, a, after)
         # The oldest first, as an edition would have done it.
         for uid in (*reversed(needed), *exchangeable):
             a = db.collection('current_affairs').document(uid).get().to_dict() or {}
@@ -121,9 +147,7 @@ def repair(db, limit=150, apply=True, pause=1.0):
                     break
             counts[result] += 1
             if result == 'updated':
-                app.add(uid)
-                rows.append({'id': uid, 'title': a.get('title', ''), 'content_fingerprint': content_fingerprint(a),
-                             'before': image_fields(a), 'after': after})
+                done(uid, a, after)
             # The catalogues answer a limited number of requests a minute.
             time.sleep(pause)
         app.flush()
@@ -132,7 +156,7 @@ def repair(db, limit=150, apply=True, pause=1.0):
             path = Path('image-repair-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f') + '.json')
             save_plan(path, {'version': IMAGE_VERSION, 'project': db.project,
                              'created_at': datetime.now(timezone.utc).isoformat(), 'rows': rows})
-    report.update({k: counts[k] for k in ('updated', 'conflict', 'taken', 'still_missing', 'still_slow')})
+    report.update({k: counts[k] for k in ('updated', 'new_link', 'conflict', 'taken', 'still_missing', 'still_slow')})
     print('IMAGE COVERAGE ' + json.dumps(report), flush=True)
     return report
 

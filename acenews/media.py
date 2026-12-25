@@ -132,6 +132,18 @@ def valid(m):
     )
 
 
+def as_webp(url):
+    """Pexels sends the format that the address names. Without one it sends AVIF to every app that
+    says it can read it (AceNews 1.9 and 1.10), and not every phone can open these files."""
+    if (
+        not isinstance(url, str)
+        or not url.startswith("https://images.pexels.com/")
+        or re.search(r"[?&]fm=", url)
+    ):
+        return url
+    return url + ("&" if "?" in url else "?") + "fm=webp"
+
+
 def candidate(p, query, video=False):
     if not relevant(p, query):
         return None
@@ -148,7 +160,7 @@ def candidate(p, query, video=False):
         url, name, author = file["link"], p["user"]["name"], p["user"]["url"]
     else:
         url, name, author = (
-            p["src"].get("large2x") or p["src"]["large"],
+            as_webp(p["src"].get("large2x") or p["src"]["large"]),
             p["photographer"],
             p["photographer_url"],
         )
