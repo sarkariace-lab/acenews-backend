@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import feedparser
 from bs4 import BeautifulSoup
-from acenews import config as C, editor as E, storage as S, pipeline as P
+from acenews import config as C, editor as E, photos, storage as S, pipeline as P
 from acenews.fetch import AGENCY_AUTHOR, Crawler, Restricted, canonical, feed_text, page_text
 from education import Unavailable
 from .research import Research, independent, keywords, reprint
@@ -242,7 +242,7 @@ def evidence(crawl, row, blocks):
     return page_text(page, row.setdefault("_headings", []))
 
 
-def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
+def generate(crawl, row, gen, prior, blocks, stored=None, preview=False, resolve=None):
     private = dict(
         link=row["link"],
         source=row["source"],
@@ -260,7 +260,7 @@ def generate(crawl, row, gen, prior, blocks, stored=None, preview=False):
         opts = (
             {"resolve": lambda a: P.M.legacy(P.M.generated(a["topic"], a["id"]))}
             if preview
-            else {}
+            else {"resolve": resolve} if resolve else {}
         )
         if isinstance(gen, AceBrain):
             if getattr(gen, "research", None) is None:
@@ -304,6 +304,7 @@ class Run:
         if isinstance(gen, AceBrain):
             gen.research = Research(self.blocks, self.crawl)
         self.prior = S.prior_articles(db)
+        self.photos = photos.Photos.load(db)
         self.seen = set(self.prior)
         self.apply = os.getenv("ACENEWS_PUBLISH") == "1"
         self.report = Report(self.apply)
@@ -596,6 +597,7 @@ class Run:
             self.prior.values(),
             self.blocks,
             preview=not self.apply,
+            resolve=self.photos.resolve if hasattr(self, "photos") else None,
         )
         if isinstance(self.gen, AceBrain):
             for key in ("qwen_calls", "model_calls", "qwen_drafts"):

@@ -52,19 +52,90 @@ service cloud.firestore {
       allow list, update: if false;
     }
     // Exam relevance (RELEVANCE_PLAN.md section 10). The relevance job writes with the
-    // Admin SDK, which bypasses these rules. premium_until is a custom claim (ms epoch).
-    function isPremium() {
-      return request.auth != null
-          && request.auth.token.premium_until is number
+    // Admin SDK, which bypasses these rules. Three ways open it for a signed-in reader:
+    //   paid        the premium_until claim (ms epoch) in the ID token, or the same date in
+    //               premium_status, which reaches the phone before a new token does
+    //   justPaid    a purchase handed over a moment ago, while the check job asks Google Play
+    //   freeCheck   one of the two stories that everybody may open each day
+    function claimed() {
+      return request.auth.token.premium_until is number
           && request.time.toMillis() < request.auth.token.premium_until;
     }
+    function paid() {
+      let status = /databases/$(database)/documents/premium_status/$(request.auth.uid);
+      return claimed() || (exists(status) && get(status).data.state == 'active'
+          && get(status).data.premium_until > request.time.toMillis());
+    }
+    // Keep the 15 minutes in step with HANDOVER_MS in the app (PremiumPolicy.kt).
+    function justPaid() {
+      let handed = /databases/$(database)/documents/premium_requests/$(request.auth.uid);
+      return exists(handed)
+          && get(handed).data.requested_at > request.time - duration.value(15, 'm')
+          && !refused(get(handed).data.purchase_token);
+    }
+    // Google Play has already said no to this purchase. After a made-up one the reader waits
+    // for the answer to every purchase for a day.
+    function refused(token) {
+      let status = /databases/$(database)/documents/premium_status/$(request.auth.uid);
+      return exists(status) && get(status).data.state == 'rejected'
+          && (get(status).data.get('token_key', '') == hashing.sha256(token).toHexString().lower()
+              || (get(status).data.reason in ['invalid_token', 'bad_token', 'bad_request', 'wrong_product']
+                  && get(status).data.checked_at > request.time - duration.value(1, 'd')));
+    }
+    // The number of the day in India (UTC+5:30) that a time falls on.
+    function indiaDay(time) {
+      return math.floor((time.toMillis() + 19800000) / 86400000);
+    }
+    function checkedToday() {
+      let checks = /databases/$(database)/documents/free_checks/$(request.auth.uid);
+      return exists(checks) && indiaDay(get(checks).data.at) == indiaDay(request.time);
+    }
+    function freeCheck(id) {
+      return checkedToday()
+          && id in get(/databases/$(database)/documents/free_checks/$(request.auth.uid)).data.articles;
+    }
     match /exam_analysis/{id} {
-      allow read: if isPremium();
+      allow get: if request.auth != null && (claimed() || freeCheck(id) || paid() || justPaid());
+      allow list: if request.auth != null && claimed();
       allow write: if false;
     }
     match /concepts/{id} {
-      allow read: if isPremium();
+      allow get: if request.auth != null && (claimed() || checkedToday() || paid() || justPaid());
+      allow list: if request.auth != null && claimed();
       allow write: if false;
+    }
+    // The stories that a reader without Premium has opened today: {at, articles}, at most two.
+    // The first one of a new day replaces those of the day before, so no history builds up.
+    match /free_checks/{uid} {
+      function mine() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+      function shape() {
+        return request.resource.data.keys().hasOnly(['at', 'articles'])
+          && request.resource.data.at == request.time
+          && request.resource.data.articles is list;
+      }
+      // Only a story that has an analysis can use up a check.
+      function real(article) {
+        return article is string && article.size() > 0 && article.size() <= 64
+          && exists(/databases/$(database)/documents/exam_analysis/$(article));
+      }
+      function first() {
+        return request.resource.data.articles.size() == 1
+          && real(request.resource.data.articles[0]);
+      }
+      function second() {
+        return resource.data.articles.size() == 1
+          && request.resource.data.articles.size() == 2
+          && request.resource.data.articles[0] == resource.data.articles[0]
+          && request.resource.data.articles[1] != resource.data.articles[0]
+          && real(request.resource.data.articles[1]);
+      }
+      allow get: if mine();
+      allow create: if mine() && shape() && first();
+      allow update: if mine() && shape()
+        && (indiaDay(resource.data.at) < indiaDay(request.time) ? first() : second());
+      allow list, delete: if false;
     }
     // Premium purchase check without the Blaze plan (premium/job.py, run by premium.yml).
     // The app hands over its Play purchase token; only the job (Admin SDK) writes the result

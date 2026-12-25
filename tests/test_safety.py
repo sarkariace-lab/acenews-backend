@@ -77,7 +77,8 @@ def test_backfill_dry_resume(monkeypatch, tmp_path):
         job.run(db, gen, apply=True)
 
 
-def test_rolling_media_cap(monkeypatch):
+def test_a_photo_belongs_to_one_story_for_good(monkeypatch):
+    # The user's wish of 2026-12-25: a photo that was used is never used again in the app.
     db = DB()
     m = {"source": "pexels", "asset_id": "photo-42"}
     now = [100.0]
@@ -89,9 +90,9 @@ def test_rolling_media_cap(monkeypatch):
         tx.commit()
         return allowed
 
-    assert add("a") and add("b") and add("b") and not add("c")
-    now[0] += 7 * 86400 + 1
-    assert add("c")
+    assert add("a") and add("a") and not add("b")
+    now[0] += 400 * 86400
+    assert add("a") and not add("b")
 
 
 def test_redirect_and_robots_cache(monkeypatch):

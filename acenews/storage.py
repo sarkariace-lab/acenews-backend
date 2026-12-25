@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from firebase_admin import firestore, credentials, initialize_app, get_app
 from google.api_core.exceptions import ResourceExhausted
-from . import config as C, media as M
+from . import media as M, photos
 from .fetch import canonical
 
 
@@ -120,20 +120,21 @@ def blocked(blocks, url, source):
 
 
 def reserve(db, tx, m, story):
-    """Durable rolling limit shared by both publishers, even on ephemeral hosts."""
-    if m["source"] == "generated":
+    """Gives a photo to one story for good. False when another story has it (photos.py)."""
+    if not photos.is_photo(m):
         return True
-    ref = db.collection("_media_usage").document(M.digest(m["source"] + m["asset_id"]))
-    now = time.time()
-    uses = {
-        k: v
-        for k, v in (ref.get(transaction=tx).to_dict() or {}).items()
-        if v > now - C.DAYS * 86400
-    }
-    key = M.digest(story)
-    if key not in uses and len(uses) >= C.REUSE:
+    ledger = db.collection(photos.LEDGER)
+    key, mine = photos.key_of(m), M.digest(story)
+    ref, index = ledger.document(key), ledger.document(photos.INDEX)
+    owner = (ref.get(transaction=tx).to_dict() or {}).get("story")
+    keys = photos.text((index.get(transaction=tx).to_dict() or {}).get("keys"))
+    known = photos.holds(keys, key)
+    # Without an owner, the photo is from the time before this record, and some story has it.
+    if owner != mine and (owner or known):
         return False
-    tx.set(ref, {**uses, key: now})
+    tx.set(ref, {"story": mine, "at": time.time()})
+    if not known:
+        tx.set(index, {"keys": keys + key[: photos.SHORT]})
     return True
 
 
@@ -190,6 +191,7 @@ def save(db, uid, data, private, version=None, questions=()):
                 item.get("image")
             ):
                 raise ValueError("gate_required")
+            # Another run was faster. repair_images.py finds a new photo after the edition.
             if not reserve(db, tx, item["image"], uid):
                 item.update(M.legacy(M.generated(item["topic"], uid)))
         else:

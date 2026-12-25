@@ -51,9 +51,11 @@ jobs:
               return db.collection(name).where(filter=FieldFilter('uid', '==', uid))
 
           def forget(uid):
-              """Everything else that holds this account ID: Premium and the reports of wrong matches."""
+              """Everything else that holds this account ID: Premium, the free checks of the day and
+              the reports of wrong matches."""
               # The open request goes first, so that the premium check cannot write a new status.
               db.collection('premium_requests').document(uid).delete()
+              db.collection('free_checks').document(uid).delete()
               for name in RECORDS:
                   for row in rows(name, uid).stream():
                       row.reference.delete()
