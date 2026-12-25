@@ -531,7 +531,10 @@ def test_only_used_research_is_visible_and_indices_are_remapped():
     edit["background"] += " The project included 315 laboratories."
     _, a, _ = run(edit=edit, extra=extra)
     assert a["status"] == "published" and a["background"] == background
-    assert "315" not in str(a)
+    # Without the times of the run: their microseconds contain 315 now and then, and a failed
+    # test stops the edition of the day.
+    shown = {k: v for k, v in a.items() if k != "quiz_updated_at" and not k.startswith("image")}
+    assert "315" not in str(shown) and "315" not in str(a["image_label"])
     edit["evidence"][2]["fact"] = "The project included 315 laboratories with monthly reports."
     gen, held, _ = run(edit=edit, extra=extra)
     assert held["status"] == "held" and gen.stats["unsupported_number"]

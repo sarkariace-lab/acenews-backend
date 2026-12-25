@@ -1,5 +1,15 @@
 # AceNews publishing and media changes
 
+## Instant Premium, free checks and one photo per story (25 December 2026)
+
+- A purchase opens Premium at once. The app hands the purchase token over as before, and the rules now open the exam questions for 15 minutes while premium/job.py asks Google Play. A refused purchase stays closed, and after a made-up one the reader waits for every answer for a day. Before, a reader waited for the job (27 seconds in the middle, up to five minutes), and at the end of each paid period the app showed a lock until the job had looked again.
+- The rules also read the end date in premium_status, which reaches the phone before a new ID token does.
+- An error while a purchase is acknowledged no longer rejects a paying reader.
+- Every signed-in reader opens the exam questions of two stories a day free. free_checks/{uid} holds the stories of the day, the rules count them in Indian time, and the account cleanup deletes the document with the account.
+- No photo comes twice. acenews/photos.py keeps a record of every photo that a story has had and sends it to the image service with each request. Before, a photo was used twice within seven days, and the story after that got a category card.
+- repair_images.py runs after every edition and gives each story with a card, or with the photo of a newer story, one of its own. photos.yml starts it by hand.
+- tests/test_rules_emulator.py checks the rules against the Firestore emulator.
+
 ## Exam-first selection
 
 - The feed list covers PIB, Akashvani News and DD News, more sections of The Hindu, Indian Express and BusinessLine, and further open outlets. One outlet may have several feeds. Akashvani and DD News carry the whole story in the feed, so their pages are not fetched. PIB refuses crawlers in robots.txt and The Hindu's reports are behind its subscription. Neither is worked around. Their events are written from open outlets.

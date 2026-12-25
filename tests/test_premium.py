@@ -105,8 +105,8 @@ def test_play_errors_split_into_final_and_retry():
 
 
 class FakePlay:
-    def __init__(self, sub=None, error=None):
-        self.sub, self.error, self.acked = sub, error, []
+    def __init__(self, sub=None, error=None, ack_error=None):
+        self.sub, self.error, self.ack_error, self.acked = sub, error, ack_error, []
 
     def get(self, token):
         if self.error:
@@ -114,6 +114,8 @@ class FakePlay:
         return self.sub
 
     def acknowledge(self, product, token):
+        if self.ack_error:
+            raise self.ack_error
         self.acked.append(product)
 
 
@@ -125,16 +127,100 @@ class FakeAccounts:
         self.claims[uid] = until
 
 
-def test_activate_binds_acknowledges_and_sets_the_claim(monkeypatch):
+def test_activate_binds_and_sets_the_claim(monkeypatch):
     bound = {}
     monkeypatch.setattr(J, "bind", lambda db, uid, token, until, now: bound.setdefault(P.token_key(token), uid) == uid)
-    play, accounts = FakePlay(sub(acknowledgementState="ACKNOWLEDGEMENT_STATE_PENDING")), FakeAccounts()
-    until = J.activate(None, accounts, play, "user-a", TOKEN, PRODUCTS, NOW)
+    play, accounts = FakePlay(sub()), FakeAccounts()
+    _, until = J.activate(None, accounts, play, "user-a", TOKEN, PRODUCTS, NOW)
     assert until == P.millis("2027-01-22T10:00:00.123Z") and accounts.claims == {"user-a": until}
-    assert play.acked == ["premium_monthly"]
     with pytest.raises(P.Rejected) as e:
         J.activate(None, accounts, play, "user-b", TOKEN, PRODUCTS, NOW)
     assert str(e.value) == "used_by_another_account" and "user-b" not in accounts.claims
+
+
+class Request:
+    """premium_requests/{uid} and premium_status/{uid} of one reader, and what happens to them."""
+
+    id, update_time = "user-a", "version-1"
+
+    def __init__(self, data=None):
+        self.data = {"purchase_token": TOKEN, "requested_at": object()} if data is None else data
+        self.log = []
+        self.reference = self
+
+    def to_dict(self):
+        return self.data
+
+    def delete(self, option):
+        self.log.append("request removed")
+
+    def collection(self, name):
+        assert name == J.STATUS
+        return self
+
+    def document(self, uid):
+        assert uid == self.id
+        return self
+
+    def set(self, fields):
+        assert set(fields) <= {"state", "reason", "premium_until", "token_key", "checked_at"}
+        self.log.append({k: v for k, v in fields.items() if k != "checked_at"})
+
+
+def answer(monkeypatch, play, request, owner=True):
+    monkeypatch.setattr(J, "bind", lambda *a: owner)
+    accounts = FakeAccounts()
+    try:
+        return J.handle_request(request, accounts, play, request, PRODUCTS, NOW), accounts
+    except J.Retry:
+        return "retry", accounts
+
+
+PENDING = {"acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING"}
+
+
+def test_a_confirmed_purchase_is_answered_before_the_request_goes(monkeypatch):
+    # The rules open Premium with the request or with the answer: one of them must always be there.
+    play, request = FakePlay(sub(**PENDING)), Request()
+    state, accounts = answer(monkeypatch, play, request)
+    until = P.millis("2027-01-22T10:00:00.123Z")
+    assert state == "active" and accounts.claims == {"user-a": until} and play.acked == ["premium_monthly"]
+    assert request.log == [{"state": "active", "premium_until": until, "token_key": P.token_key(TOKEN)}, "request removed"]
+
+
+def test_an_error_while_acknowledging_costs_nobody_premium(monkeypatch):
+    # Google refuses, for example because somebody else has acknowledged the purchase meanwhile.
+    request = Request()
+    state, accounts = answer(monkeypatch, FakePlay(sub(**PENDING), ack_error=P.Rejected("invalid_token")), request)
+    assert state == "active" and "user-a" in accounts.claims
+    assert request.log[0]["state"] == "active" and request.log[-1] == "request removed"
+    # Google cannot be reached: Premium is open, and the next run acknowledges the purchase.
+    request = Request()
+    state, accounts = answer(monkeypatch, FakePlay(sub(**PENDING), ack_error=J.Retry("play_503")), request)
+    assert state == "retry" and "user-a" in accounts.claims
+    assert [r["state"] for r in request.log] == ["active"]
+
+
+def test_a_refusal_names_its_purchase(monkeypatch):
+    # The rules keep that purchase closed and still open a new one at once.
+    request = Request()
+    state, accounts = answer(monkeypatch, FakePlay(sub("SUBSCRIPTION_STATE_EXPIRED")), request)
+    assert state == "rejected" and not accounts.claims
+    assert request.log == [{"state": "rejected", "reason": "not_active", "token_key": P.token_key(TOKEN)}, "request removed"]
+    request = Request()
+    assert answer(monkeypatch, FakePlay(sub()), request, owner=False)[0] == "rejected"
+    assert request.log[0]["reason"] == "used_by_another_account"
+    request = Request({"purchase_token": "bad token " * 5})
+    assert answer(monkeypatch, FakePlay(sub()), request)[0] == "rejected"
+    assert request.log[0] == {"state": "rejected", "reason": "bad_token", "token_key": P.token_key("bad token " * 5)}
+    for data in (None, {}, {"purchase_token": 5}):
+        assert P.request_key(data) == ""
+
+
+def test_an_outage_keeps_the_request_and_gives_no_answer(monkeypatch):
+    request = Request()
+    assert answer(monkeypatch, FakePlay(error=J.Retry("play_503")), request)[0] == "retry"
+    assert request.log == []
 
 
 def test_activate_rejects_without_touching_the_account():

@@ -35,7 +35,9 @@ def image_update(result):
     return M.legacy(m)
 
 
-def resolve_article_image(article, *, refresh=False):
+def resolve_article_image(article, *, refresh=False, used="", recent=()):
+    """used: the keys of all photos that stories have had (acenews/photos.py), recent: the
+    subjects of the latest ones. The service leaves out the first and avoids the second."""
     token = os.getenv("ACENEWS_IMAGE_API_TOKEN", "").strip()
     story = str(
         article.get("article_id")
@@ -51,6 +53,10 @@ def resolve_article_image(article, *, refresh=False):
         "max_images": 1,
         "refresh": refresh,
     }
+    if used:
+        payload["used"] = used
+    if recent:
+        payload["recent"] = [str(s)[:200] for s in recent][-100:]
     if token and C.BASE.startswith("https://"):
         for attempt in range(2):
             try:

@@ -1,43 +1,147 @@
-"""Retry missing images after publication; never touch news text or erase a photo."""
+"""Give every live story its own photo; never touch news text.
+
+Runs after each edition and by hand (photos.yml). A story gets a new photo when it has only a
+category card, or when a newer story has the same photo. The photos of all other stories stay,
+and all of them go into the record (acenews/photos.py), so that no later story gets one again.
+"""
 import argparse
 import json
+import time
+from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime,timezone
-from refresh_images import image_fields,content_fingerprint,save_plan,apply_plan
-from image_client import IMAGE_VERSION,resolve_article_image
+
+from acenews import media as M, photos, storage as S
+from image_client import IMAGE_VERSION
+from refresh_images import content_fingerprint, image_fields, save_plan
 
 
-def repair(db,limit=150):
+def live(db, limit):
+    """The newest stories in the app, newest first."""
     from google.cloud.firestore_v1.base_query import FieldFilter
-    rows=[]; missing=[]; ready=0
-    docs=list(db.collection('current_affairs').where(filter=FieldFilter('is_active','==',True)).limit(limit).stream())
-    for doc in docs:
-        a=doc.to_dict() or {}
-        if not a.get('quality_report',{}).get('passed'):continue
-        if doc.id=='acenews-test-001' or not a.get('link'):continue
-        if a.get('image_url') and a.get('image_status')=='ready':ready+=1;continue
-        update=resolve_article_image({**a,'article_id':doc.id},refresh=True)
-        if update.get('image_status')!='ready':missing.append(doc.id);continue
-        rows.append({'id':doc.id,'title':a.get('title',''),'content_fingerprint':content_fingerprint(a),
-                     'before':image_fields(a),'after':update})
-    plan={'version':IMAGE_VERSION,'project':db.project,'created_at':datetime.now(timezone.utc).isoformat(),'rows':rows}
-    path=Path('image-repair-'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')+'.json')
-    save_plan(path,plan)
-    counts=apply_plan(db,plan)
-    report={'already_ready':ready,**counts,'still_missing':len(missing),'missing_ids':missing}
-    print('IMAGE COVERAGE '+json.dumps(report),flush=True)
+
+    rows = db.collection('current_affairs').where(filter=FieldFilter('is_active', '==', True)).stream()
+    found = [(doc.id, doc.to_dict() or {}) for doc in S.quota_read(lambda: list(rows))]
+    found = [
+        (uid, a) for uid, a in found
+        if a.get('quality_report', {}).get('passed') and uid != 'acenews-test-001' and a.get('link')
+    ]
+    found.sort(key=lambda row: str(row[1].get('published_at_millis') or 0).zfill(20), reverse=True)
+    return found[:limit]
+
+
+def sort_out(stories):
+    """(photos that stay, by story; ids of the stories that need a new one)."""
+    owners, needed = {}, []
+    for uid, a in stories:
+        m = a.get('image')
+        if not photos.is_photo(m) or not M.valid(m) or photos.key_of(m) in owners:
+            needed.append(uid)
+        else:
+            owners[photos.key_of(m)] = uid
+    return owners, needed
+
+
+def record(db, owners):
+    """Write the photos that stay into the record, which began after they were chosen."""
+    from firebase_admin import firestore
+
+    ledger = db.collection(photos.LEDGER)
+    index = ledger.document(photos.INDEX)
+
+    @firestore.transactional
+    def write(tx):
+        keys = photos.text((index.get(transaction=tx).to_dict() or {}).get('keys'))
+        new = [key for key in owners if not photos.holds(keys, key)]
+        for key in new:
+            tx.set(ledger.document(key), {'story': M.digest(owners[key]), 'at': time.time()})
+        if new:
+            tx.set(index, {'keys': keys + ''.join(key[:photos.SHORT] for key in new)})
+        return len(new)
+
+    # A transaction takes 500 writes.
+    total, items = 0, list(owners.items())
+    for start in range(0, len(items), 400):
+        owners = dict(items[start:start + 400])
+        total += write(db.transaction())
+    return total
+
+
+def exchange(db, uid, before, after):
+    """'updated', or why nothing was written: 'conflict' (the story changed) or 'taken'."""
+    from firebase_admin import firestore
+
+    ref = db.collection('current_affairs').document(uid)
+    if any(not (k.startswith('image_') or k in ('photo_id', 'image')) for k in after):
+        raise ValueError('only image fields may change')
+
+    @firestore.transactional
+    def write(tx):
+        a = ref.get(transaction=tx).to_dict() or {}
+        if content_fingerprint(a) != content_fingerprint(before) or image_fields(a) != image_fields(before):
+            return 'conflict'
+        if not S.reserve(db, tx, after['image'], uid):
+            return 'taken'
+        tx.update(ref, {**{k: firestore.DELETE_FIELD for k in image_fields(a) if k not in after}, **after})
+        return 'updated'
+
+    return write(db.transaction())
+
+
+def repair(db, limit=150, apply=True, pause=1.0):
+    stories = live(db, limit)
+    owners, needed = sort_out(stories)
+    counts = Counter()
+    report = {'stories': len(stories), 'own_photo': len(owners), 'need_photo': len(needed)}
+    if apply:
+        report['recorded'] = record(db, owners)
+        book = photos.Photos.load(db)
+        by_id, rows = dict(stories), []
+        # The oldest first, as an edition would have done it.
+        for uid in reversed(needed):
+            a = by_id[uid]
+            for _ in range(photos.TRIES):
+                after = book.resolve({**a, 'id': uid, 'article_id': uid}, refresh=True)
+                if not photos.is_photo(after['image']):
+                    result = 'still_missing'
+                    break
+                result = exchange(db, uid, a, after)
+                if result != 'taken':
+                    break
+            counts[result] += 1
+            if result == 'updated':
+                rows.append({'id': uid, 'title': a.get('title', ''), 'content_fingerprint': content_fingerprint(a),
+                             'before': image_fields(a), 'after': after})
+            # The catalogues answer a limited number of requests a minute.
+            time.sleep(pause)
+        if rows:
+            # refresh_images.py --plan FILE --restore brings the former pictures back.
+            path = Path('image-repair-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f') + '.json')
+            save_plan(path, {'version': IMAGE_VERSION, 'project': db.project,
+                             'created_at': datetime.now(timezone.utc).isoformat(), 'rows': rows})
+    report.update({k: counts[k] for k in ('updated', 'conflict', 'taken', 'still_missing')})
+    print('IMAGE COVERAGE ' + json.dumps(report), flush=True)
     return report
 
 
 def main():
     import current_affairs
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--limit',type=int,default=150);args=p.parse_args()
-    if not 1<=args.limit<=500:p.error('limit must be 1..500')
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--limit', type=int, default=150)
+    p.add_argument('--check', action='store_true', help='only count, write nothing')
+    args = p.parse_args()
+    if not 1 <= args.limit <= 1000:
+        p.error('limit must be 1..1000')
     current_affairs.initialize_firebase()
     from firebase_admin import firestore
-    db=firestore.client()
-    if db.project!='acenews-a8c01':raise SystemExit('Unexpected Firebase project')
-    report=repair(db,args.limit)
-    if report['still_missing'] or report['conflict']:
-        raise SystemExit('Some image assignments need another retry; see IMAGE COVERAGE')
-if __name__=='__main__':main()
+    db = firestore.client()
+    if db.project != 'acenews-a8c01':
+        raise SystemExit('Unexpected Firebase project')
+    report = repair(db, args.limit, apply=not args.check)
+    if report['still_missing'] or report['conflict'] or report['taken']:
+        # The edition is out. The next run tries these stories again.
+        print('::warning::Some stories still wait for their photo; see IMAGE COVERAGE')
+
+
+if __name__ == '__main__':
+    main()

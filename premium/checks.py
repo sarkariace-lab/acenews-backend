@@ -31,6 +31,12 @@ def token_key(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def request_key(data):
+    """token_key() of whatever a request holds, so that the answer names the purchase it is about."""
+    token = data.get("purchase_token") if isinstance(data, dict) else None
+    return token_key(token) if isinstance(token, str) else ""
+
+
 def millis(rfc3339):
     """Google's RFC 3339 time ('2027-01-22T10:00:00.123Z') as epoch milliseconds."""
     text = re.sub(r"\.(\d{1,6})\d*Z$", lambda m: "." + m.group(1).ljust(6, "0") + "+00:00", rfc3339)

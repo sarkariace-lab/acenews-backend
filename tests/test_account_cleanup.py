@@ -46,6 +46,7 @@ def world():
     tables = {
         "premium_requests": Table("premium_requests", log, dummy={}, other={}),
         "premium_status": Table("premium_status", log, dummy={"state": "active"}, other={"state": "active"}),
+        "free_checks": Table("free_checks", log, dummy={"articles": ["a"]}, other={"articles": ["b"]}),
         "_purchases": Table("_purchases", log, a={"uid": "dummy"}, b={"uid": "dummy"}, c={"uid": "other"}),
         "match_reports": Table("match_reports", log, x={"uid": "dummy"}, y={"uid": "other"}),
     }
@@ -67,13 +68,14 @@ def world():
 
 
 def untouched(world):
-    return not world.log and [len(t) for t in world.tables.values()] == [2, 2, 3, 2]
+    return not world.log and [len(t) for t in world.tables.values()] == [2, 2, 2, 3, 2]
 
 
 def test_every_record_of_the_account_goes_and_nobody_elses(world):
     world.run()
     assert {name: set(t) for name, t in world.tables.items()} == {
-        "premium_requests": {"other"}, "premium_status": {"other"}, "_purchases": {"c"}, "match_reports": {"y"},
+        "premium_requests": {"other"}, "premium_status": {"other"}, "free_checks": {"other"}, "_purchases": {"c"},
+        "match_reports": {"y"},
     }
     world.auth.delete_user.assert_called_once_with("dummy")
     world.doc.reference.delete.assert_called_once_with(option=CUTOFF)

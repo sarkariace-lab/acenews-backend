@@ -2,8 +2,9 @@
 
 A free alternative to a Cloud Function (no Blaze plan): the app writes
 premium_requests/{uid} = {purchase_token, requested_at}. This job checks the token with the
-Google Play Developer API, binds it to that account, acknowledges it, sets the premium_until
-custom claim (read by the Firestore rules) and writes premium_status/{uid} for the app.
+Google Play Developer API, binds it to that account, sets the premium_until custom claim,
+writes premium_status/{uid} and acknowledges the purchase. The Firestore rules open Premium with
+the hand-over already, so this answer confirms it or takes it back (firestore.rules, justPaid).
 It also re-checks purchases that end soon, so renewals carry on without the app.
 
 The Actions log is public: it gets counts and short codes only, never tokens or account ids.
@@ -112,27 +113,45 @@ def bind(db, uid, token, until, now):
 
 
 def activate(db, accounts, play, uid, token, prods, now):
+    """Unlocks the account and returns (subscription, premium_until)."""
     sub, until = verify(play, token, prods, now)
     if not bind(db, uid, token, until, now):
         raise P.Rejected("used_by_another_account")
+    accounts.set_premium(uid, until)
+    return sub, until
+
+
+def acknowledge(play, sub, token, prods):
+    """Google refunds a purchase that nobody acknowledges within three days. An error here must
+    not cost a paying reader the subscription that Google Play has just confirmed: after a
+    refusal (somebody else was faster) there is nothing to do, after an outage Retry keeps the
+    request for the next run."""
     product = P.acknowledge_product(sub, prods)
     if product:
-        play.acknowledge(product, token)
-    accounts.set_premium(uid, until)
-    return until
+        try:
+            play.acknowledge(product, token)
+        except P.Rejected:
+            pass
 
 
 def handle_request(db, accounts, play, snap, prods, now):
     """Returns 'active' or 'rejected' and removes the request; raises Retry to keep it."""
     from google.cloud.firestore_v1 import SERVER_TIMESTAMP, LastUpdateOption
 
-    uid = snap.id
+    uid, data = snap.id, snap.to_dict()
+    sub = None
     try:
-        token = P.check_request(snap.to_dict())
-        result = {"state": "active", "premium_until": activate(db, accounts, play, uid, token, prods, now)}
+        token = P.check_request(data)
+        sub, until = activate(db, accounts, play, uid, token, prods, now)
+        result = {"state": "active", "premium_until": until}
     except P.Rejected as e:
         result = {"state": "rejected", "reason": str(e)}
+    # The rules and the app tell a refused purchase from a new one by this key.
+    result["token_key"] = P.request_key(data)
+    # Before the request goes, so that a paying reader is never without either of them.
     db.collection(STATUS).document(uid).set({**result, "checked_at": SERVER_TIMESTAMP})
+    if sub:
+        acknowledge(play, sub, token, prods)
     # Only if the app has not handed in a newer token meanwhile.
     snap.reference.delete(option=LastUpdateOption(snap.update_time))
     return result["state"]
