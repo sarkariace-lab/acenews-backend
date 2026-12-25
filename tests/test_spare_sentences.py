@@ -140,7 +140,9 @@ def test_an_invented_figure_without_an_original_gets_a_second_try():
     whole section goes back to the editor instead of ending the article."""
     wrong = EDIT["what_happened"].replace("the council", "900 councils")
     g, a, _ = run(edit=[dict(EDIT, what_happened=wrong), dict(what_happened=EDIT["what_happened"])])
-    assert a["status"] == "published" and "900" not in str(a)
+    # Without the times of the run, whose microseconds can contain 900 too.
+    shown = {k: v for k, v in a.items() if k != "quiz_updated_at" and not k.startswith("image")}
+    assert a["status"] == "published" and "900" not in str(shown)
     repair = g.ask.call_args_list[2].args[1]
     assert repair["return_only"] == ["what_happened"]
     assert "900" in str(repair["problems"])
