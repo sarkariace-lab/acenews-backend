@@ -229,6 +229,32 @@ def test_the_repair_gives_every_story_its_own_photo(world, monkeypatch, capsys):
     assert not reserve(world, "Gate", "another") and not reserve(world, "Dam", "another")
 
 
+def test_a_slow_photo_is_exchanged_once_there_is_a_fast_one(world, monkeypatch):
+    def pixabay(name):
+        """As the service returns it: served by our own server."""
+        page, url = f"https://pixabay.com/photos/{name}/", f"{M.C.BASE}/api/v1/pixabay/{name}/{'a' * 32}.jpg"
+        result = response()
+        result["image"].update(source="pixabay", asset_id=name, url=url, image_url=url, credit_url=page, image_source_url=page, image_subject="port",
+                               image_type="representative_photo", image_license="Pixabay Content License",
+                               image_license_url="https://pixabay.com/service/license-summary/")
+        return image_client.image_update(result)
+
+    assert M.valid(pixabay("11")["image"])
+    put(world, "a", pixabay("11"), 1)
+    put(world, "b", photo("Gate"), 2)
+    answers = [pixabay("12"), M.legacy(M.generated("polity", "a")), photo("Lake")]
+    monkeypatch.setattr(image_client, "resolve_article_image", lambda article, **k: answers.pop(0))
+    # Another slow one is no gain, and a card would be a loss.
+    for _ in range(2):
+        report = job.repair(world, 100, pause=0)
+        assert (report["slow_photo"], report["still_slow"], report["updated"]) == (1, 1, 0)
+        assert world.data["current_affairs/a"]["photo_id"] == "11"
+    assert job.repair(world, 100, pause=0)["updated"] == 1
+    assert world.data["current_affairs/a"]["image_subject"] == "Lake"
+    report = job.repair(world, 100, pause=0)
+    assert report["slow_photo"] == report["updated"] == 0 and not answers
+
+
 def test_a_check_writes_nothing(world, monkeypatch):
     put(world, "a", M.legacy(M.generated("polity", "a")), 1)
     asked, before = service(monkeypatch, []), deepcopy(world.data)
