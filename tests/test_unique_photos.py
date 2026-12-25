@@ -255,6 +255,47 @@ def test_a_slow_photo_is_exchanged_once_there_is_a_fast_one(world, monkeypatch):
     assert report["slow_photo"] == report["updated"] == 0 and not answers
 
 
+def pexels(uid, query):
+    page, url = f"https://www.pexels.com/photo/fuel-pump-{uid}/", f"https://images.pexels.com/photos/{uid}/a.jpeg{query}"
+    result = response()
+    result["image"].update(source="pexels", asset_id=uid, url=url, image_url=url, credit_url=page, image_source_url=page, image_subject="fuel pump",
+                           image_type="representative_photo", image_license="Pexels License", image_license_url="https://www.pexels.com/license/")
+    fields = image_client.image_update(result)
+    assert M.valid(fields["image"])
+    return fields
+
+
+def test_addresses_of_pexels_get_a_format_that_every_phone_can_open(world, monkeypatch):
+    # The app 1.9 and 1.10 asked for AVIF, and on a real phone the photos stayed empty.
+    old, new = "?auto=compress&cs=tinysrgb&h=650&w=940", "?auto=compress&cs=tinysrgb&h=650&w=940&fm=webp"
+    put(world, "a", pexels("11", old), 1)
+    put(world, "b", pexels("12", new), 2)
+    put(world, "c", photo("Gate"), 3)
+    asked, before = service(monkeypatch, []), deepcopy(world.data)
+    assert job.repair(world, 100, apply=False)["old_link"] == 1 and world.data == before
+    saved, bundles = [], []
+    monkeypatch.setattr(job, "save_plan", lambda path, plan: saved.extend(plan["rows"]))
+    monkeypatch.setattr(job.feed, "follow", lambda db, ids: bundles.append(set(ids)) or True)
+    report = job.repair(world, 100, pause=0)
+    assert (report["old_link"], report["new_link"], report["updated"], report["conflict"], report["taken"]) == (1, 1, 0, 0, 0)
+    story = world.data["current_affairs/a"]
+    assert {k: v for k, v in story.items() if k in pexels("11", new)} == pexels("11", new)
+    assert {k: v for k, v in story.items() if not k.startswith("image") and k != "photo_id"} == {
+        k: v for k, v in before["current_affairs/a"].items() if not k.startswith("image") and k != "photo_id"}
+    assert all(world.data["current_affairs/" + uid] == before["current_affairs/" + uid] for uid in "bc")
+    # The former address is kept for a way back, the readers get the new one, and nothing is left to do.
+    assert [(row["id"], row["before"]["image_url"][-5:]) for row in saved] == [("a", "w=940")] and bundles == [{"a"}]
+    assert job.repair(world, 100, pause=0)["old_link"] == 0 and not asked
+
+
+def test_only_addresses_of_pexels_photos_are_changed():
+    start = "https://images.pexels.com/photos/1/a.jpeg"
+    assert M.as_webp(start) == start + "?fm=webp" and M.as_webp(start + "?w=9") == start + "?w=9&fm=webp"
+    for same in (start + "?fm=jpg&w=9", start + "?w=9&fm=webp", "https://videos.pexels.com/1.mp4", "https://images.unsplash.com/photo-1?w=9",
+                 "https://www.pexels.com/photo/a-1/", "", None, 5):
+        assert M.as_webp(same) == same
+
+
 def test_a_check_writes_nothing(world, monkeypatch):
     put(world, "a", M.legacy(M.generated("polity", "a")), 1)
     asked, before = service(monkeypatch, []), deepcopy(world.data)
