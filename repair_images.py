@@ -3,6 +3,8 @@
 Runs after each edition and by hand (photos.yml). A story gets a new photo when it has only a
 category card, or when a newer story has the same photo. The photos of all other stories stay,
 and all of them go into the record (acenews/photos.py), so that no later story gets one again.
+A photo from Pixabay is exchanged as soon as another library has one: it is served by our own
+image server, which sleeps when nobody asks, and the first reader would wait a minute for it.
 """
 import argparse
 import json
@@ -40,6 +42,10 @@ def sort_out(stories):
         else:
             owners[photos.key_of(m)] = uid
     return owners, needed
+
+
+def slow(m):
+    return photos.is_photo(m) and m['source'] == 'pixabay'
 
 
 def record(db, owners):
@@ -92,16 +98,21 @@ def repair(db, limit=150, apply=True, pause=1.0):
     stories = live(db, limit)
     owners, needed = sort_out(stories)
     counts = Counter()
-    report = {'stories': len(stories), 'own_photo': len(owners), 'need_photo': len(needed)}
+    report = {'stories': len(stories), 'own_photo': len(owners), 'need_photo': len(needed),
+              'slow_photo': sum(slow(a.get('image')) for _, a in stories)}
     if apply:
         report['recorded'] = record(db, owners)
         book = photos.Photos.load(db)
         by_id, rows = dict(stories), []
+        exchangeable = [uid for uid in owners.values() if slow(by_id[uid]['image'])]
         # The oldest first, as an edition would have done it.
-        for uid in reversed(needed):
+        for uid in (*reversed(needed), *exchangeable):
             a = by_id[uid]
             for _ in range(photos.TRIES):
                 after = book.resolve({**a, 'id': uid, 'article_id': uid}, refresh=True)
+                if uid in exchangeable and (slow(after['image']) or not photos.is_photo(after['image'])):
+                    result = 'still_slow'
+                    break
                 if not photos.is_photo(after['image']):
                     result = 'still_missing'
                     break
@@ -119,7 +130,7 @@ def repair(db, limit=150, apply=True, pause=1.0):
             path = Path('image-repair-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f') + '.json')
             save_plan(path, {'version': IMAGE_VERSION, 'project': db.project,
                              'created_at': datetime.now(timezone.utc).isoformat(), 'rows': rows})
-    report.update({k: counts[k] for k in ('updated', 'conflict', 'taken', 'still_missing')})
+    report.update({k: counts[k] for k in ('updated', 'conflict', 'taken', 'still_missing', 'still_slow')})
     print('IMAGE COVERAGE ' + json.dumps(report), flush=True)
     return report
 
